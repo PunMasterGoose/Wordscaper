@@ -46,3 +46,20 @@ def test_different_grid_dimensions_are_inferred_without_a_level_template():
     layout = detect_grid(image)
     assert (layout.rows, layout.cols, layout.occupied_count) == (4, 5, 10)
     assert sorted(slot.length for slot in layout.slots) == [2, 2, 4, 5]
+
+ 
+
+def test_keeps_empty_columns_as_real_crossword_gaps():
+    height, width = 1536, 709
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+    for y in range(height):
+        shade = int(105 + 35 * y / height)
+        image[y, :] = (shade, shade + 2, shade + 5)
+    # Entire middle column is empty. The two vertical words must not be joined.
+    for x in (150, 420):
+        for y in (295, 430, 565):
+            cv2.rectangle(image, (x, y), (x + 124, y + 124), (62, 61, 66), -1, cv2.LINE_AA)
+    layout = detect_grid(image)
+    assert (layout.rows, layout.cols, layout.occupied_count) == (3, 3, 6)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3]
+    assert {slot.direction for slot in layout.slots} == {"down"}
