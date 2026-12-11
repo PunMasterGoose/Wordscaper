@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from wordscaper.models import GridLayout, WordSlot
+from wordscaper.solver.lexicon import Lexicon
+
+
+@dataclass
+class SolveResult:
+    candidates: dict[str, list[str]]
+    solutions: list[dict[str, str]]
+    contradictions: list[str]
+
+
+def _intersections(slots: list[WordSlot]) -> dict[tuple[str, str], list[tuple[int, int]]]:
+    by_cell: dict[tuple[int, int], list[tuple[str, int]]] = defaultdict(list)
+    for slot in slots:
+        for index, cell in enumerate(slot.cells):
+            by_cell[(cell.row, cell.col)].append((slot.slot_id, index))
+    links: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
+    for occupants in by_cell.values():
+        for i, (slot_a, index_a) in enumerate(occupants):
+            for slot_b, index_b in occupants[i + 1 :]:
+                links[(slot_a, slot_b)].append((index_a, index_b))
+                links[(slot_b, slot_a)].append((index_b, index_a))
+    return links
+
+
+def solve_crossword(
+    layout: GridLayout,
+    letters: str,
+    lexicon: Lexicon,
+    *,
+    max_solutions: int = 25,
+) -> SolveResult:
+    """Solve all detected slots with exact-length, wheel-multiset candidates.
+
+    Candidate domains are pruned by crossing letters (arc consistency), then
+    backtracking chooses the slot with the fewest remaining candidates.
+    """
+    slots = layout.slots
+    domains = {
+        slot.slot_id: lexicon.candidates(letters, slot.length)
+        for slot in slots
+    }
+    initial = {key: list(value) for key, value in domains.items()}
+    slot_lengths = {slot.slot_id: slot.length for slot in slots}
+    contradictions = [
+        f"{slot_id}: no {slot_lengths[slot_id]}-letter words fit {letters.upper()}"
+        for slot_id, values in domains.items()
+        if not values
+    ]
+    if contradictions:
+        return SolveResult(initial, [], contradictions)
+
+    links = _intersections(slots)
+    slot_by_id = {slot.slot_id: slot for slot in slots}
+
+    def propagate(state: dict[str, list[str]]) -> bool:
+        changed = True
+        while changed:
+            changed = False
+            for (left_id, right_id), pairs in links.items():
+                left_domain = state[left_id]
+                right_domain = state[right_id]
+                allowed_left = [
+                    left_word
+                    for left_word in left_domain
+                    if any(
+                        all(left_word[left_i] == right_word[right_i] for left_i, right_i in pairs)
+                        for right_word in right_domain
+                    )
+                ]
+                if not allowed_left:
+                    return False
+                if len(allowed_left) != len(left_domain):
+                    state[left_id] = allowed_left
+                    changed = True
+        return True
+
+    solutions: list[dict[str, str]] = []
+
+    def search(state: dict[str, list[str]]) -> None:
+        if len(solutions) >= max_solutions:
+            return
+        if not propagate(state):
+            return
+        unresolved = [slot_id for slot_id, values in state.items() if len(values) > 1]
+        if not unresolved:
+            solutions.append({slot_id: values[0] for slot_id, values in state.items()})
+            return
+        # Minimum Remaining Values: branch on the most constrained slot.
+        choice = min(unresolved, key=lambda slot_id: (len(state[slot_id]), -len(slot_by_id[slot_id].cells)))
+        for candidate in state[choice]:
+            next_state = {key: list(values) for key, values in state.items()}
+            next_state[choice] = [candidate]
+            search(next_state)
+            if len(solutions) >= max_solutions:
+                return
+
+    search({key: list(value) for key, value in domains.items()})
+    if not solutions:
+        contradictions.append("No combination of dictionary words satisfies all crossword intersections.")
+    return SolveResult(initial, solutions, contradictions)
