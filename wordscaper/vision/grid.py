@@ -128,7 +128,7 @@ def detect_grid(
 
     tiles: dict[Cell, Tile] = {}
     normalized_w = int(round(np.median([b[2] for b in boxes])))
-    normalized_h = int(round(np.median([b[3] for b in boxes]))
+    normalized_h = int(round(np.median([b[3] for b in boxes])))
     for x, y, w, h in boxes:
         cx, cy = x + w / 2, y + h / 2
         col = int(round((cx - x_centers[0]) / x_spacing))
