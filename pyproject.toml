@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wordscaper"
+version = "0.1.0"
+description = "Offline screenshot-driven crossword recognition and dictionary constraint solver"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26",
+  "opencv-python>=4.9",
+  "Pillow>=10.0",
+  "pytesseract>=0.3.10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+wordscaper = "wordscaper.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wordscaper*"]
