@@ -1,0 +1,1 @@
+"""Screenshot recognition components."""
