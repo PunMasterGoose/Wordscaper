@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from wordscaper.vision.analyze import analyze_screenshot
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wordscaper",
+        description="Read a Wordscapes screenshot and solve its crossword offline.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    analyze = sub.add_parser("analyze", help="detect the grid and letter wheel, then solve")
+    analyze.add_argument("screenshot", type=Path)
+    analyze.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
+    analyze.add_argument("--max-solutions", type=int, default=25)
+    analyze.add_argument("--tesseract-cmd", type=str, default=None)
+    analyze.add_argument("--debug-image", type=Path, default=None, help="write an annotated screenshot")
+    analyze.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "analyze":
+        try:
+            result = analyze_screenshot(
+                args.screenshot,
+                args.dictionary,
+                max_solutions=args.max_solutions,
+                tesseract_cmd=args.tesseract_cmd,
+                debug_image=args.debug_image,
+            )
+        except Exception as exc:  # CLI boundary: show a useful error without traceback by default.
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result, indent=2))
+            return 0
+        print(f"Level: {result['level'] if result['level'] is not None else 'not recognized'}")
+        print(f"Wheel: {' '.join(result['letters'])}")
+        print(
+            f"Grid: {result['grid']['rows']} rows x {result['grid']['cols']} columns; "
+            f"{result['grid']['occupied_cells']} occupied cells; "
+            f"{len(result['grid']['slots'])} word slots"
+        )
+        for slot in result["grid"]["slots"]:
+            candidates = result["candidates"].get(slot["id"], [])
+            print(f"  {slot['id']} {slot['direction']} ({slot['length']}): {', '.join(candidates[:20]) or 'no candidates'}")
+        if result["solutions"]:
+            print("\nCrossword solution(s):")
+            for index, solution in enumerate(result["solutions"], 1):
+                print(f"  {index}. " + " | ".join(f"{key}={value}" for key, value in solution.items()))
+        else:
+            print("\nNo complete solution found.")
+        if result["contradictions"]:
+            print("\nNotes:")
+            for note in result["contradictions"]:
+                print(f"  - {note}")
+        if result.get("debug_image"):
+            print(f"Debug image: {result['debug_image']}")
+        print(f"\nDictionary entries loaded: {result['dictionary_words']:,}")
+        return 0 if result["solutions"] else 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
