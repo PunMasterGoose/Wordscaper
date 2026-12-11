@@ -23,7 +23,7 @@ This release is an offline puzzle-analysis tool. It does not tap, swipe, inject 
 
 ```powershell
 py -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 py -m pip install -r requirements.txt
 py scripts/get_dictionary.py
 ```
@@ -31,19 +31,19 @@ py scripts/get_dictionary.py
 ## Analyze a screenshot
 
 ```powershell
-py -m wordscaper.cli analyze .\\level.png --dictionary .\\data\\enable1.txt
+py -m wordscaper.cli analyze .\level.png --dictionary .\data\enable1.txt
 ```
 
 Machine-readable output and a visual detection overlay:
 
 ```powershell
-py -m wordscaper.cli analyze .\\level.png --dictionary .\\data\\enable1.txt --json --debug-image .\\diagnostics\\level-overlay.png
+py -m wordscaper.cli analyze .\level.png --dictionary .\data\enable1.txt --json --debug-image .\diagnostics\level-overlay.png
 ```
 
 If Tesseract is installed but not on PATH:
 
 ```powershell
-py -m wordscaper.cli analyze .\\level.png --tesseract-cmd "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
+py -m wordscaper.cli analyze .\level.png --tesseract-cmd "C:\Program Files\Tesseract-OCR\tesseract.exe"
 ```
 
 ## Solver model
