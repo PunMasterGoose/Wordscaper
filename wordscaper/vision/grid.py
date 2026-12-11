@@ -121,8 +121,18 @@ def detect_grid(
     if not x_centers or not y_centers:
         raise ValueError("Could not infer crossword row/column spacing from detected tiles.")
 
-    x_spacing = float(np.median(np.diff(x_centers))) if len(x_centers) > 1 else median_tile
-    y_spacing = float(np.median(np.diff(y_centers))) if len(y_centers) > 1 else median_tile
+    def infer_pitch(centers: list[float]) -> float:
+        if len(centers) <= 1:
+            return median_tile * 1.08
+        gaps = np.diff(centers)
+        # Prefer a one-cell gap. If a whole row/column is absent, the observed
+        # gap can be two or more pitches, so fall back to the tile-plus-gutter
+        # estimate rather than collapsing the missing crossword coordinate.
+        plausible = [gap for gap in gaps if median_tile * 0.95 <= gap <= median_tile * 1.65]
+        return float(min(plausible)) if plausible else median_tile * 1.08
+
+    x_spacing = infer_pitch(x_centers)
+    y_spacing = infer_pitch(y_centers)
     if x_spacing <= 0 or y_spacing <= 0:
         raise ValueError("Invalid inferred crossword spacing.")
 
@@ -141,8 +151,8 @@ def detect_grid(
         if cell not in tiles:
             # Snap each box to the inferred lattice. This prevents small
             # decorations/shadows from nudging a detected tile's center.
-            snapped_x = int(round(x_centers[col] - normalized_w / 2))
-            snapped_y = int(round(y_centers[row] - normalized_h / 2))
+            snapped_x = int(round(expected_x - normalized_w / 2))
+            snapped_y = int(round(expected_y - normalized_h / 2))
             tiles[cell] = Tile(cell, snapped_x, snapped_y, normalized_w, normalized_h)
 
     if len(tiles) < 2:
