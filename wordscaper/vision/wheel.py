@@ -24,31 +24,127 @@ class WheelLetter:
         return (self.x + self.width // 2, self.y + self.height // 2)
 
 
-def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+def _wheel_region_mask(image: np.ndarray) -> np.ndarray:
+    """Mask the lower-center wheel so forest texture and nearby controls are ignored."""
     height, width = image.shape[:2]
-    x0, x1 = int(width * 0.16), int(width * 0.84)
-    y0, y1 = int(height * 0.55), int(height * 0.88)
-    gray = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    cv2.ellipse(
+        mask,
+        (int(width * 0.50), int(height * 0.75)),
+        (int(width * 0.34), int(height * 0.17)),
+        0,
+        0,
+        360,
+        255,
+        -1,
+    )
+    return mask
 
-    # The wheel glyphs are bright white. Cropping tightly avoids the hint,
-    # shuffle, star and banner controls around the wheel.
-    mask = cv2.threshold(gray, 185, 255, cv2.THRESH_BINARY)[1]
-    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+
+def _intersection_over_union(
+    first: tuple[int, int, int, int],
+    second: tuple[int, int, int, int],
+) -> float:
+    x, y, w, h = first
+    ox, oy, ow, oh = second
+    ix0, iy0 = max(x, ox), max(y, oy)
+    ix1, iy1 = min(x + w, ox + ow), min(y + h, oy + oh)
+    intersection = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+    union = w * h + ow * oh - intersection
+    return intersection / union if union else 0.0
+
+
+def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Find wheel glyphs in either light-on-dark or dark-on-light themes.
+
+    Wordscapes themes vary: some wheels show white glyphs on a dark translucent
+    disc, while others show black glyphs on a pale translucent disc. Restrict
+    segmentation to the wheel ellipse and sweep both contrast polarities.
+    """
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    wheel_mask = _wheel_region_mask(image)
+
+    thresholds = (
+        ("dark", (35, 45, 55, 65, 75, 85, 95, 105, 115)),
+        ("bright", (160, 170, 180, 190, 200, 210, 220, 230, 240)),
+    )
+    candidates: list[tuple[int, int, int, int, str, int, int]] = []
+
+    for polarity, values in thresholds:
+        threshold_type = (
+            cv2.THRESH_BINARY_INV if polarity == "dark" else cv2.THRESH_BINARY
+        )
+        for threshold in values:
+            binary = cv2.threshold(gray, threshold, 255, threshold_type)[1]
+            binary = cv2.bitwise_and(binary, wheel_mask)
+            count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+            for index in range(1, count):
+                x, y, box_width, box_height, area = stats[index]
+                if not (0.018 * width <= box_width <= 0.21 * width):
+                    continue
+                if not (0.040 * height <= box_height <= 0.12 * height):
+                    continue
+                if area < 0.0008 * width * height:
+                    continue
+                aspect = box_width / max(box_height, 1)
+                if not (0.18 <= aspect <= 1.8):
+                    continue
+                candidates.append((
+                    int(x), int(y), int(box_width), int(box_height),
+                    polarity, threshold, int(area),
+                ))
+
+    # Threshold sweeps rediscover the same glyph. Keep the first, cleanest
+    # low-threshold component and discard overlapping copies.
+    candidates.sort(key=lambda item: (0 if item[4] == "dark" else 1, item[5], -item[6]))
     boxes: list[tuple[int, int, int, int]] = []
-    for index in range(1, count):
-        x, y, w, h, area = stats[index]
-        abs_x, abs_y = int(x + x0), int(y + y0)
-        if not (0.014 * width <= w <= 0.20 * width):
+    for x, y, box_width, box_height, _, _, _ in candidates:
+        box = (x, y, box_width, box_height)
+        if any(_intersection_over_union(box, kept) >= 0.35 for kept in boxes):
             continue
-        if not (0.032 * height <= h <= 0.115 * height):
-            continue
-        if area < 0.00065 * width * height:
-            continue
-        aspect = w / max(h, 1)
-        if not (0.18 <= aspect <= 1.8):
-            continue
-        boxes.append((abs_x, abs_y, int(w), int(h)))
+        boxes.append(box)
+
     return boxes
+
+
+def _read_single_glyph(
+    image: np.ndarray,
+    box: tuple[int, int, int, int],
+    *,
+    min_confidence: float = 20.0,
+) -> tuple[str, float] | None:
+    height, width = image.shape[:2]
+    x, y, box_width, box_height = box
+    pad = max(8, int(round(width * 0.018)))
+    crop = image[
+        max(0, y - pad) : min(height, y + box_height + pad),
+        max(0, x - pad) : min(width, x + box_width + pad),
+    ]
+
+    # PSM 13 handles isolated bold glyphs well, including B on the pale-wheel
+    # theme where PSM 10 can occasionally return an empty result.
+    for page_segmentation_mode in (13, 10):
+        config = (
+            f"--psm {page_segmentation_mode} "
+            "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        )
+        data = pytesseract.image_to_data(
+            crop,
+            config=config,
+            output_type=pytesseract.Output.DICT,
+        )
+        found = [
+            (text.strip().upper(), float(confidence))
+            for text, confidence in zip(data["text"], data["conf"])
+            if text.strip().isalpha() and len(text.strip()) == 1
+        ]
+        if found:
+            letter, confidence = max(found, key=lambda item: item[1])
+            if letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" and confidence >= min_confidence:
+                return letter, confidence
+
+    return None
 
 
 def detect_wheel_letters(
@@ -56,10 +152,11 @@ def detect_wheel_letters(
     *,
     tesseract_cmd: str | None = None,
 ) -> list[WheelLetter]:
-    """Segment and OCR each individual letter in the lower letter wheel.
+    """Segment and OCR each individual wheel letter, preserving duplicates.
 
-    Requires the Tesseract OCR executable in PATH. Each glyph is OCR'd
-    separately so repeated letters (e.g. the two Ls in ALLW) remain distinct.
+    Both white-on-dark and dark-on-light letter wheels are supported. OCR is
+    applied to each isolated glyph, so repeated letters remain separate and
+    retain their own screen coordinates.
     """
     if isinstance(source, (str, Path)):
         image = cv2.imread(str(source))
@@ -73,30 +170,19 @@ def detect_wheel_letters(
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
-    height, width = image.shape[:2]
     boxes = _letter_components(image)
     letters: list[WheelLetter] = []
-    for x, y, w, h in boxes:
-        pad = max(8, int(round(width * 0.018)))
-        crop = image[
-            max(0, y - pad) : min(height, y + h + pad),
-            max(0, x - pad) : min(width, x + w + pad),
-        ]
-        config = "--psm 10 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        data = pytesseract.image_to_data(
-            crop, config=config, output_type=pytesseract.Output.DICT
+    for x, y, box_width, box_height in boxes:
+        recognized = _read_single_glyph(
+            image, (x, y, box_width, box_height)
         )
-        found = [
-            (text.strip().upper(), float(conf))
-            for text, conf in zip(data["text"], data["conf"])
-            if text.strip() and text.strip().isalpha() and len(text.strip()) == 1
-        ]
-        if not found:
+        if recognized is None:
             continue
-        letter, confidence = max(found, key=lambda item: item[1])
-        if letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            letters.append(WheelLetter(letter, x, y, w, h, confidence))
+        letter, confidence = recognized
+        letters.append(WheelLetter(
+            letter, x, y, box_width, box_height, confidence
+        ))
 
-    # Stable visual order: top-to-bottom, then left-to-right. Duplicates remain.
+    # Stable visual order. Duplicates are intentional and must be preserved.
     letters.sort(key=lambda item: (item.center[1], item.center[0]))
     return letters
