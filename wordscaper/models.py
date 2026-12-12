@@ -17,6 +17,8 @@ class Tile:
     y: int
     width: int
     height: int
+    filled: bool = False
+    letter: str | None = None
 
     @property
     def center(self) -> tuple[int, int]:
@@ -58,6 +60,8 @@ class GridLayout:
                     "y": tile.y,
                     "width": tile.width,
                     "height": tile.height,
+                    "filled": tile.filled,
+                    "letter": tile.letter,
                 }
                 for cell, tile in sorted(self.tiles.items())
             ],
