@@ -459,6 +459,32 @@ def _layout_from_bright_boxes(
     inside_threshold = max(100.0, median_inside - 55.0)
     p25_threshold = max(100.0, median_p25 - 55.0)
 
+    # A board can begin with already-completed green words above the first
+    # pale row. Extend upward while a full green tile is found on the lattice.
+    while True:
+        candidate_y = int(round(geometry["origin_y"] - geometry["pitch_y"]))
+        green_columns = [
+            col for col in range(geometry["cols"])
+            if _is_green_filled_tile(
+                image,
+                int(round(geometry["origin_x"] + col * geometry["pitch_x"])),
+                candidate_y,
+                tile_size,
+            )
+        ]
+        if not green_columns:
+            break
+        geometry["origin_y"] = float(candidate_y)
+        geometry["rows"] += 1
+        geometry["seed_cells"] = {
+            (row + 1, col): box
+            for (row, col), box in geometry["seed_cells"].items()
+        }
+        seed_metrics = {
+            (row + 1, col): metrics
+            for (row, col), metrics in seed_metrics.items()
+        }
+
     # Recover a possible leftmost column when its pale face blends into foliage.
     left_x = int(round(geometry["origin_x"] - geometry["pitch_x"]))
     left_hits = []
