@@ -152,3 +152,48 @@ def test_detects_pale_translucent_tiles_over_forest_background():
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 4, 4, 5]
     assert layout.detection_polarity == "bright"
 
+
+def synthetic_partially_filled_wordscapes_board():
+    """Level 13-like board with pale empty cells and green accepted cells."""
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(44)
+    noise = rng.normal(0, 5, (height, width))
+    base = np.stack((
+        35 + 10 * np.sin(xx / 47) + noise,
+        88 + 18 * np.sin(yy / 63) + noise,
+        48 + 10 * np.cos((xx + yy) / 71) + noise,
+    ), axis=2).clip(0, 255).astype(np.uint8)
+
+    centers_x = [67, 165, 262, 360, 458, 556, 654]
+    centers_y = [360, 458, 556, 654, 752]
+    pale = {
+        (2, 0), (2, 3), (2, 4), (2, 6),
+        (3, 0), (3, 3),
+        (4, 0), (4, 1), (4, 2), (4, 3), (4, 4),
+    }
+    green = {(0, 5), (1, 5), (2, 5), (3, 5)}
+    for row, col in pale | green:
+        cx, cy = centers_x[col], centers_y[row]
+        x0, x1 = cx - 45, cx + 45
+        y0, y1 = cy - 45, cy + 45
+        if (row, col) in green:
+            cv2.rectangle(base, (x0, y0), (x1, y1), (18, 205, 20), -1, cv2.LINE_AA)
+            letter = {(0, 5): "L", (1, 5): "U", (2, 5): "S", (3, 5): "H"}[(row, col)]
+            cv2.putText(
+                base, letter, (cx - 18, cy + 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.2, (250, 250, 250), 6, cv2.LINE_AA,
+            )
+        else:
+            cv2.rectangle(base, (x0, y0), (x1, y1), (210, 225, 220), -1, cv2.LINE_AA)
+    return base
+
+
+def test_detects_prefilled_green_cells_and_remaining_pale_tiles():
+    image = synthetic_partially_filled_wordscapes_board()
+    layout = detect_grid(image)
+    assert (layout.rows, layout.cols, layout.occupied_count) == (5, 7, 15)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 4, 4, 5]
+    assert sum(tile.filled for tile in layout.tiles.values()) == 4
+    assert sum(not tile.filled for tile in layout.tiles.values()) == 11
+
