@@ -121,6 +121,49 @@ def _letter_components(
             continue
         boxes.append(box)
 
+    # Forest texture can merge with dark glyphs in a global grayscale
+    # threshold. Add low-saturation ink components as a secondary source,
+    # but never let them replace a component already found by the threshold
+    # sweep.
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(hsv)
+    color_masks = (
+        (value < 100) & (saturation < 90),
+        (value > 205) & (saturation < 90),
+    )
+    for color_mask in color_masks:
+        binary = (color_mask.astype(np.uint8) * 255)
+        binary = cv2.bitwise_and(binary, wheel_mask)
+        binary = cv2.morphologyEx(
+            binary,
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
+        )
+        count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+        for index in range(1, count):
+            x, y, box_width, box_height, area = stats[index]
+            if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
+                continue
+            if not (0.032 * height <= box_height <= 0.10 * height):
+                continue
+            if area < 0.0002 * width * height:
+                continue
+            aspect = box_width / max(box_height, 1)
+            if not (0.08 <= aspect <= 1.35):
+                continue
+            center_x = x + box_width / 2
+            center_y = y + box_height / 2
+            ellipse = (
+                ((center_x - width * 0.50) / (width * 0.29)) ** 2
+                + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
+            )
+            if ellipse > 0.94:
+                continue
+            box = (int(x), int(y), int(box_width), int(box_height))
+            if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
+                continue
+            boxes.append(box)
+
     return boxes
 
 
