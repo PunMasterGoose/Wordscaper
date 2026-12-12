@@ -101,3 +101,54 @@ def test_failure_writes_grid_roi_and_threshold_diagnostics(tmp_path):
     assert debug_path.exists()
     debug = cv2.imread(str(debug_path))
     assert debug is not None and debug.size > 0
+
+
+def synthetic_wordscapes_forest_screenshot():
+    """Pale translucent crossword tiles over a busy forest-style background."""
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(21)
+    noise = rng.normal(0, 10, (height, width))
+    blue = 35 + 18 * np.sin(xx / 45) + 8 * np.cos(yy / 38) + noise * 0.35
+    green = 85 + 38 * np.sin(xx / 57) + 22 * np.cos(yy / 71) + noise
+    red = 28 + 20 * np.sin((xx + yy) / 75) + noise * 0.45
+    image = np.stack((blue, green, red), axis=2).clip(0, 255).astype(np.uint8)
+
+    centers_x = [55, 165, 263, 360, 457, 555, 653]
+    centers_y = [335, 433, 531, 630, 726]
+    occupied = {
+        (0, 5), (1, 5),
+        (2, 0), (2, 3), (2, 4), (2, 5), (2, 6),
+        (3, 0), (3, 3), (3, 5),
+        (4, 0), (4, 1), (4, 2), (4, 3), (4, 4),
+    }
+    for row, col in occupied:
+        cx, cy = centers_x[col], centers_y[row]
+        cv2.rectangle(image, (cx - 46, cy - 44), (cx + 46, cy + 46), (15, 55, 50), -1)
+        mask = np.zeros((height, width), dtype=np.uint8)
+        cv2.rectangle(mask, (cx - 38, cy - 45), (cx + 38, cy + 45), 255, -1)
+        cv2.rectangle(mask, (cx - 45, cy - 38), (cx + 45, cy + 38), 255, -1)
+        for dx in (-38, 38):
+            for dy in (-38, 38):
+                cv2.circle(mask, (cx + dx, cy + dy), 7, 255, -1)
+        overlay = np.empty_like(image)
+        overlay[:] = (215, 230, 225)
+        alpha = (mask.astype(np.float32) / 255 * 0.83)[:, :, None]
+        image = (image * (1 - alpha) + overlay * alpha).astype(np.uint8)
+
+    # Some cells may already contain letters after earlier words were entered.
+    for cx, cy, letter in ((360, 531, "A"), (263, 726, "B"), (555, 433, "L")):
+        cv2.putText(
+            image, letter, (cx - 17, cy + 18),
+            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (30, 30, 30), 3, cv2.LINE_AA,
+        )
+    return image
+
+
+def test_detects_pale_translucent_tiles_over_forest_background():
+    image = synthetic_wordscapes_forest_screenshot()
+    layout = detect_grid(image)
+    assert (layout.rows, layout.cols, layout.occupied_count) == (5, 7, 15)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 4, 4, 5]
+    assert layout.detection_polarity == "bright"
+
