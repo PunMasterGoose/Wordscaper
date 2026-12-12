@@ -142,7 +142,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             signature = (
                 report.get("level"),
                 report["letters"],
-                tuple((tile["row"], tile["col"]) for tile in report["grid"]["tiles"]),
+                tuple(
+                    (tile["row"], tile["col"], tile.get("filled", False), tile.get("letter"))
+                    for tile in report["grid"]["tiles"]
+                ),
             )
             if signature != active_signature:
                 active_signature = signature
@@ -161,7 +164,22 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
             slots_by_id = {slot.slot_id: slot for slot in layout.slots}
             ordered = sorted(assignments.items(), key=lambda item: (-slots_by_id[item[0]].length, item[0]))
-            pending = [(slot_id, word) for slot_id, word in ordered if slot_id not in verified_slots]
+            pending = [
+                (slot_id, word)
+                for slot_id, word in ordered
+                if slot_id not in verified_slots
+                and not all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
+            ]
+            prefilled = [
+                slot_id for slot_id, _ in ordered
+                if all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
+            ]
+            if prefilled:
+                print(
+                    "Already-filled words detected; skipping swipes for "
+                    + ", ".join(prefilled) + ".",
+                    flush=True,
+                )
             if not pending:
                 print("All unambiguous words are verified. Advance to the next level, then press F12.", flush=True)
                 continue
