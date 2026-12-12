@@ -41,10 +41,20 @@ def solve_crossword(
     backtracking chooses the slot with the fewest remaining candidates.
     """
     slots = layout.slots
-    domains = {
-        slot.slot_id: lexicon.candidates(letters, slot.length)
-        for slot in slots
-    }
+    domains = {}
+    for slot in slots:
+        candidates = lexicon.candidates(letters, slot.length)
+        fixed = [
+            (index, layout.tiles[cell].letter)
+            for index, cell in enumerate(slot.cells)
+            if layout.tiles[cell].letter
+        ]
+        if fixed:
+            candidates = [
+                word for word in candidates
+                if all(word[index] == letter for index, letter in fixed)
+            ]
+        domains[slot.slot_id] = candidates
     initial = {key: list(value) for key, value in domains.items()}
     slot_lengths = {slot.slot_id: slot.length for slot in slots}
     contradictions = [
