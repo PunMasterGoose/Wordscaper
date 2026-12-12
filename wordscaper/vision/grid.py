@@ -130,7 +130,7 @@ def _layout_from_boxes(
         return None, float("-inf")
 
     normalized_w = int(round(np.median([b[2] for b in boxes])))
-    normalized_h = int(round(np.median([b[3] for b in boxes]))
+    normalized_h = int(round(np.median([b[3] for b in boxes])))
     tiles: dict[Cell, Tile] = {}
     residuals: list[float] = []
     for x, y, w, h in boxes:
