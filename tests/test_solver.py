@@ -33,3 +33,34 @@ def test_slots_are_inferred_from_occupied_cells_not_level_template():
     layout = level_five_layout()
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 4]
     assert {slot.direction for slot in layout.slots} == {"across", "down"}
+
+
+def test_prefilled_green_letters_constrain_crossword_candidates():
+    occupied = {
+        Cell(0, 5), Cell(1, 5),
+        Cell(2, 0), Cell(2, 3), Cell(2, 4), Cell(2, 5), Cell(2, 6),
+        Cell(3, 0), Cell(3, 3), Cell(3, 5),
+        Cell(4, 0), Cell(4, 1), Cell(4, 2), Cell(4, 3), Cell(4, 4),
+    }
+    filled_letters = {
+        Cell(0, 5): "L",
+        Cell(1, 5): "U",
+        Cell(2, 5): "S",
+        Cell(3, 5): "H",
+    }
+    tiles = {
+        cell: Tile(
+            cell, cell.col * 98, cell.row * 98, 90, 90,
+            filled=cell in filled_letters,
+            letter=filled_letters.get(cell),
+        )
+        for cell in occupied
+    }
+    layout = GridLayout(5, 7, tiles, build_slots(occupied))
+    lexicon = Lexicon(["bush", "blush", "hub", "bus", "lush", "hubs", "slub"])
+    result = solve_crossword(layout, "BHLUS", lexicon)
+
+    assert result.solutions
+    assert all(solution["D6.1"] == "LUSH" for solution in result.solutions)
+    assert all(solution["A5.1"] == "BLUSH" for solution in result.solutions)
+
