@@ -8,3 +8,4 @@ data/*.txt
 !data/.gitkeep
 *.log
 .DS_Store
+!data/level5-smoke-test.txt

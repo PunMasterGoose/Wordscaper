@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import json
+import math
+import time
+from collections import Counter
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from wordscaper.device.native_ios import Hotkeys, NativeIOS, PauseRequested, StopRequested
+from wordscaper.solver.lexicon import Lexicon
+from wordscaper.vision.analyze import analyze_image
+
+DIAGNOSTICS = Path("diagnostics")
+
+
+def build_wheel_path(word: str, wheel) -> list[tuple[int, int]]:
+    """Assign each character to a distinct wheel glyph, including duplicates."""
+    word = word.upper()
+    inventory = Counter(item.letter for item in wheel)
+    if Counter(word) - inventory:
+        raise ValueError(f"{word} cannot be formed from the detected wheel letters.")
+
+    best_cost = math.inf
+    best_path = None
+
+    def search(position, used, path, cost):
+        nonlocal best_cost, best_path
+        if cost >= best_cost:
+            return
+        if position == len(word):
+            best_cost, best_path = cost, list(path)
+            return
+        previous = wheel[path[-1]].center if path else None
+        choices = [
+            index for index, item in enumerate(wheel)
+            if index not in used and item.letter == word[position]
+        ]
+        if previous is not None:
+            choices.sort(key=lambda index: math.dist(previous, wheel[index].center))
+        for index in choices:
+            next_cost = cost + (math.dist(previous, wheel[index].center) if previous else 0)
+            used.add(index)
+            path.append(index)
+            search(position + 1, used, path, next_cost)
+            path.pop()
+            used.remove(index)
+
+    search(0, set(), [], 0.0)
+    if best_path is None:
+        raise ValueError(f"Could not assign distinct wheel positions for {word}.")
+    return [wheel[index].center for index in best_path]
+
+
+def verify_slot_changed(before_bgr, after_bgr, layout, slot) -> dict:
+    """Require a persistent visual change inside at least one crossword tile."""
+    fractions = []
+    deltas = []
+    changed_cells = 0
+    for cell in slot.cells:
+        tile = layout.tiles[cell]
+        px = max(4, round(tile.width * 0.19))
+        py = max(4, round(tile.height * 0.19))
+        x0, x1 = tile.x + px, tile.x + tile.width - px
+        y0, y1 = tile.y + py, tile.y + tile.height - py
+        before = cv2.cvtColor(before_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        after = cv2.cvtColor(after_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        if before.shape != after.shape or before.size == 0:
+            continue
+        diff = cv2.absdiff(before, after)
+        fraction = float(np.mean(diff > 24))
+        delta = float(np.mean(diff))
+        fractions.append(fraction)
+        deltas.append(delta)
+        if fraction >= 0.018 and delta >= 2.0:
+            changed_cells += 1
+    average_fraction = float(np.mean(fractions)) if fractions else 0.0
+    average_delta = float(np.mean(deltas)) if deltas else 0.0
+    return {
+        "accepted": changed_cells >= 1 and average_fraction >= 0.012 and average_delta >= 1.5,
+        "changed_cells": changed_cells,
+        "slot_cells": len(slot.cells),
+        "average_changed_fraction": round(average_fraction, 4),
+        "average_pixel_delta": round(average_delta, 2),
+    }
+
+
+def consensus_assignments(solutions):
+    if not solutions:
+        return {}
+    first = solutions[0]
+    return {
+        slot_id: word for slot_id, word in first.items()
+        if all(solution.get(slot_id) == word for solution in solutions)
+    }
+
+
+def pil_to_bgr(frame):
+    return cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def run_interactive(native: NativeIOS, args, stop) -> None:
+    hotkeys = Hotkeys()
+    dictionary_path = Path(args.dictionary)
+    if not dictionary_path.exists():
+        raise FileNotFoundError(
+            f"Dictionary not found: {dictionary_path}. Run scripts/get_dictionary.py first."
+        )
+    lexicon = Lexicon.from_file(dictionary_path)
+    print(f"Loaded {len(lexicon.words):,} dictionary words from {dictionary_path}.", flush=True)
+
+    active_signature = None
+    verified_slots = set()
+    while not stop.is_set():
+        if not hotkeys.wait_to_start(stop):
+            return
+        try:
+            frame = native.capture()
+            DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
+            current_path = DIAGNOSTICS / "current.png"
+            frame.save(current_path)
+            report, layout, wheel = analyze_image(
+                current_path,
+                dictionary_path,
+                max_solutions=args.max_solutions,
+                tesseract_cmd=args.tesseract_cmd,
+                debug_image=DIAGNOSTICS / "last_detection.png",
+                lexicon=lexicon,
+            )
+            print(
+                f"Level {report['level'] if report['level'] is not None else '?'} | "
+                f"wheel {' '.join(report['letters'])} | {layout.occupied_count} tiles | "
+                + ", ".join(f"{slot.slot_id}:{slot.length}" for slot in layout.slots),
+                flush=True,
+            )
+            if not report["solutions"]:
+                print("No complete crossword solution. " + " | ".join(report["contradictions"]), flush=True)
+                continue
+
+            signature = (
+                report.get("level"),
+                report["letters"],
+                tuple((tile["row"], tile["col"]) for tile in report["grid"]["tiles"]),
+            )
+            if signature != active_signature:
+                active_signature = signature
+                verified_slots.clear()
+
+            assignments = consensus_assignments(report["solutions"])
+            if len(report["solutions"]) > 1:
+                print(
+                    f"{len(report['solutions'])} possible fills; {len(assignments)} "
+                    "word(s) agree across every returned solution.",
+                    flush=True,
+                )
+            if not assignments:
+                print("Ambiguous dictionary result. No speculative swipe will be sent.", flush=True)
+                continue
+
+            slots_by_id = {slot.slot_id: slot for slot in layout.slots}
+            ordered = sorted(assignments.items(), key=lambda item: (-slots_by_id[item[0]].length, item[0]))
+            pending = [(slot_id, word) for slot_id, word in ordered if slot_id not in verified_slots]
+            if not pending:
+                print("All unambiguous words are verified. Advance to the next level, then press F12.", flush=True)
+                continue
+
+            submitted = 0
+            for slot_id, word in pending:
+                hotkeys.guard(stop)
+                slot = slots_by_id[slot_id]
+                before = native.capture()
+                before_bgr = pil_to_bgr(before)
+                path = build_wheel_path(word, wheel)
+                print(f"Submitting {word} ({slot.direction}, {slot.length} letters).", flush=True)
+                native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
+
+                after_one = native.capture_fresh(before, timeout=3.0)
+                if after_one is None:
+                    print(f"No fresh frame after {word}; stopping this pass.", flush=True)
+                    break
+                time.sleep(0.16)
+                after = native.capture_fresh(after_one, timeout=2.0) or after_one
+                verification = verify_slot_changed(before_bgr, pil_to_bgr(after), layout, slot)
+                (DIAGNOSTICS / "last_verification.json").write_text(
+                    json.dumps({"word": word, "slot": slot_id, **verification}, indent=2),
+                    encoding="utf-8",
+                )
+                if not verification["accepted"]:
+                    before.save(DIAGNOSTICS / "last_unverified_before.png")
+                    after.save(DIAGNOSTICS / "last_unverified_after.png")
+                    print(
+                        f"{word} was not visually confirmed ({verification}). "
+                        "Paused to avoid sending more words; inspect diagnostics/.",
+                        flush=True,
+                    )
+                    break
+
+                verified_slots.add(slot_id)
+                submitted += 1
+                print(
+                    f"Confirmed {word}: {verification['changed_cells']}/{verification['slot_cells']} "
+                    "crossword cells changed.",
+                    flush=True,
+                )
+                if args.max_words > 0 and submitted >= args.max_words:
+                    print(f"Test limit reached ({args.max_words} confirmed word(s)). Press F12 to continue.", flush=True)
+                    break
+
+            remaining = [slot_id for slot_id, _ in ordered if slot_id not in verified_slots]
+            if not remaining:
+                print("All unambiguous crossword words confirmed. Advance manually, then press F12.", flush=True)
+            else:
+                print("Still unverified: " + ", ".join(remaining) + ". Press F12 to retry/rescan.", flush=True)
+
+        except PauseRequested:
+            print("Paused. Any held touch was released. Press F12 to resume or Esc to exit.", flush=True)
+        except StopRequested:
+            print("Stopped. Any held touch was released.", flush=True)
+            return
+        except NativeConnectionLost:
+            raise
+        except Exception as exc:
+            print(f"Puzzle analysis stopped safely: {exc}", flush=True)
+            DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
+            try:
+                native.capture().save(DIAGNOSTICS / "last_analysis_error.png")
+            except Exception:
+                pass
+            print("Inspect diagnostics/, correct the issue, then press F12 to retry.", flush=True)

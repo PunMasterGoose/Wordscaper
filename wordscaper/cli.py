@@ -21,11 +21,26 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--tesseract-cmd", type=str, default=None)
     analyze.add_argument("--debug-image", type=Path, default=None, help="write an annotated screenshot")
     analyze.add_argument("--json", action="store_true", help="print machine-readable JSON")
+
+    ios = sub.add_parser("ios", help="connect to an iPhone over USB and play the live puzzle")
+    ios.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
+    ios.add_argument("--max-solutions", type=int, default=100)
+    ios.add_argument("--max-words", type=int, default=1,
+                     help="stop after this many confirmed words per F12 run; 0 means no limit")
+    ios.add_argument("--tesseract-cmd", type=str, default=None)
+    ios.add_argument("--udid", dest="ios_udid", type=str, default=None,
+                     help="paired iPhone UDID; omit when only one device is connected")
+    ios.add_argument("--port", dest="ios_port", type=int, default=8765)
+    ios.add_argument("--width", dest="ios_width", type=int, default=720)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "ios":
+        from wordscaper.device.native_ios import run_native
+        run_native(args)
+        return 0
     if args.command == "analyze":
         try:
             result = analyze_screenshot(

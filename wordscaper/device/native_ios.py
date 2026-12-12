@@ -1,0 +1,194 @@
+"""Wordscaper's native USB session and wheel-swipe input."""
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import socket
+import threading
+import time
+from contextlib import suppress
+from pathlib import Path
+
+from PIL import Image
+
+from .native_transport import (
+    NativeConnectionLost,
+    NativeIOS as _TransportNativeIOS,
+    VideoReader,
+    _stop_video_service,
+    normalized_point,
+)
+
+
+class PauseRequested(Exception):
+    pass
+
+
+class StopRequested(Exception):
+    pass
+
+
+class NativeIOS(_TransportNativeIOS):
+    """Add arbitrary multi-point wheel drags to the proven Indigo transport."""
+
+    def swipe_points(self, frame: Image.Image, points, *, guard=lambda: None, duration=None):
+        if len(points) < 2:
+            raise ValueError("A word swipe needs at least two wheel letters.")
+        normalized = [normalized_point(point, frame.size) for point in points]
+        distances = [
+            ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+            for a, b in zip(points, points[1:])
+        ]
+        steps_per_segment = [max(2, min(5, round(distance / 48))) for distance in distances]
+        total_steps = sum(steps_per_segment)
+        total_duration = duration if duration is not None else max(0.18, min(0.42, 0.075 * (len(points) - 1)))
+        delay = max(0.015, total_duration / max(1, total_steps))
+        current = normalized[0]
+        started = False
+        print("Native word swipe: " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
+        try:
+            guard()
+            self.send(current, self.start_event)
+            started = True
+            for start, end, steps in zip(normalized, normalized[1:], steps_per_segment):
+                for step in range(1, steps + 1):
+                    guard()
+                    fraction = step / steps
+                    current = (
+                        start[0] + (end[0] - start[0]) * fraction,
+                        start[1] + (end[1] - start[1]) * fraction,
+                    )
+                    self.send(current, self.move_event)
+                    time.sleep(delay)
+            guard()
+        except BaseException:
+            if started:
+                with suppress(NativeConnectionLost):
+                    self.send(current, self.end_event)
+            raise
+        else:
+            if started:
+                self.send(current, self.end_event)
+            time.sleep(0.12)
+
+
+class Hotkeys:
+    VK_ESCAPE = 0x1B
+    VK_F12 = 0x7B
+
+    def __init__(self):
+        if not hasattr(ctypes, "windll"):
+            raise RuntimeError("Native iPhone play controls currently require Windows.")
+        self.get_key_state = ctypes.windll.user32.GetAsyncKeyState
+        self.f12_was_down = bool(self.get_key_state(self.VK_F12) & 0x8000)
+
+    def stopped(self):
+        return bool(self.get_key_state(self.VK_ESCAPE) & 0x8000)
+
+    def f12_pressed(self):
+        down = bool(self.get_key_state(self.VK_F12) & 0x8000)
+        pressed = down and not self.f12_was_down
+        self.f12_was_down = down
+        return pressed
+
+    def wait_to_start(self, stop):
+        print("Wordscaper ready. Open Wordscapes; F12 starts/resumes, Esc exits.", flush=True)
+        while not stop.is_set():
+            if self.stopped():
+                return False
+            if self.f12_pressed():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def guard(self, stop):
+        if stop.is_set() or self.stopped():
+            raise StopRequested
+        if self.f12_pressed():
+            raise PauseRequested
+
+
+async def run_session(args):
+    from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+    from pymobiledevice3.remote.core_device.screen_stream import ScreenStreamServer
+    from pymobiledevice3.remote.core_device.hid_service import (
+        IndigoHIDService,
+        DIGITIZER_EVENT_START,
+        DIGITIZER_EVENT_POSITION,
+        DIGITIZER_EVENT_END,
+    )
+    import av  # noqa: F401 - fail early if the HEVC decoder is unavailable
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", args.ios_port))
+
+    reader = VideoReader(args.ios_port, args.ios_width, latest_only=True)
+    stop = threading.Event()
+    Path("diagnostics").mkdir(parents=True, exist_ok=True)
+    async with UserspaceRsdTunnel(serial=args.ios_udid, remotepairing_fallback=False) as rsd:
+        server = ScreenStreamServer(
+            rsd, bind="127.0.0.1", http_port=args.ios_port, audio_default_on=False
+        )
+        service = asyncio.create_task(server.serve())
+        try:
+            async with IndigoHIDService(rsd) as hid:
+                native = NativeIOS(
+                    reader,
+                    hid,
+                    asyncio.get_running_loop(),
+                    (DIGITIZER_EVENT_START, DIGITIZER_EVENT_POSITION, DIGITIZER_EVENT_END),
+                )
+                reader.start()
+                first = asyncio.create_task(asyncio.to_thread(reader.capture, 45))
+                done, _ = await asyncio.wait({first, service}, return_when=asyncio.FIRST_COMPLETED)
+                if service in done:
+                    try:
+                        await service
+                    except Exception as exc:
+                        raise NativeConnectionLost(f"Native screen service stopped during startup: {exc}") from exc
+                    raise NativeConnectionLost("Native screen service stopped during startup.")
+                try:
+                    frame = await first
+                except RuntimeError as exc:
+                    raise NativeConnectionLost(str(exc)) from exc
+                frame.save("diagnostics/last_native_frame.png")
+                print(f"Native video ready: {frame.width}x{frame.height}.", flush=True)
+
+                from .runner import run_interactive
+                worker = asyncio.create_task(asyncio.to_thread(run_interactive, native, args, stop))
+                done, _ = await asyncio.wait({worker, service}, return_when=asyncio.FIRST_COMPLETED)
+                if service in done:
+                    stop.set()
+                    reader.stop.set()
+                    await worker
+                    try:
+                        await service
+                    except Exception as exc:
+                        raise NativeConnectionLost(f"Native screen service stopped: {exc}") from exc
+                    raise NativeConnectionLost("Native screen service stopped.")
+                await worker
+                if service.done():
+                    try:
+                        await service
+                    except Exception as exc:
+                        raise NativeConnectionLost(f"Native screen service stopped: {exc}") from exc
+                    raise NativeConnectionLost("Native screen service stopped after the worker finished.")
+        finally:
+            stop.set()
+            reader.stop.set()
+            await _stop_video_service(service)
+            await asyncio.to_thread(reader.close)
+
+
+def run_native(args):
+    print("Connecting to iPhone over USB. Stop any other native mirror first.", flush=True)
+    try:
+        asyncio.run(run_session(args))
+    except KeyboardInterrupt:
+        print("Wordscaper native iPhone session stopped.", flush=True)
+    except Exception as exc:
+        raise SystemExit(
+            "Native iPhone setup failed: " + str(exc) + "\n"
+            "Check that the iPhone is unlocked, trusted by Windows, in Developer Mode, "
+            "and paired. See README.md > Native iPhone mode."
+        ) from exc

@@ -66,3 +66,82 @@ py -m pytest
 ```
 
 The test suite includes synthetic puzzles with different grid dimensions, repeated wheel letters, dictionary multiplicity checks, crossing constraints, and an end-to-end screenshot pipeline.
+
+
+## Native iPhone mode (USB)
+
+Wordscaper can connect directly to an iPhone over USB using the same PyMobileDevice3
+userspace tunnel, HEVC screen stream and Indigo digitizer input used by the user's
+Word Search Explorer setup. AirDroid and BLE are not used.
+
+### One-time Windows setup
+
+1. Install Python 3.10 or newer.
+2. Install Tesseract OCR for Windows and make sure `tesseract.exe` is on PATH.
+3. Install project and native dependencies:
+
+```powershell
+py -m pip install -r requirements.txt
+py -m pip install -r requirements-native.txt
+```
+
+4. Connect the iPhone with a data-capable USB cable, unlock it, and tap **Trust This Computer** if prompted.
+5. Enable Developer Mode on the iPhone. If the developer disk image is not mounted yet, run:
+
+```powershell
+py -m pymobiledevice3 usbmux list
+py -m pymobiledevice3 mounter auto-mount
+```
+
+6. Download the offline dictionary:
+
+```powershell
+py scripts/get_dictionary.py
+```
+
+### Start Wordscaper
+
+Open Wordscapes on the iPhone and leave it on a normal unsolved puzzle. Keep the phone
+unlocked and upright in portrait. Close any other native iPhone mirror or Word Search
+Explorer native session first, then run:
+
+```powershell
+py -m wordscaper.cli ios --dictionary data/enable1.txt --max-words 1
+```
+
+For the exact Level 5 screenshot used in the initial tests, a tiny smoke-test word list
+is included, so the first USB/touch check can run without downloading the full dictionary:
+
+```powershell
+py -m wordscaper.cli ios --dictionary data/level5-smoke-test.txt --max-words 1
+```
+
+That three-word list is only for the Level 5 ALLW puzzle; use ENABLE for other levels.
+
+If more than one paired iPhone is connected, specify its UDID with `--udid YOUR_DEVICE_UDID`.
+The console waits for **F12**. F12 starts or pauses solving; **Esc** stops the session.
+A pause or stop during a gesture always sends a touch-release event. Wordscaper captures
+the live screen, detects the current crossword and wheel, solves only exact-length words
+that fit the wheel's letter multiset, then swipes each unambiguous word through the wheel.
+
+After each swipe, the first implementation checks for a persistent visual change in the
+corresponding crossword tiles. It stops if the result cannot be confirmed rather than
+blindly continuing. Screenshots and verification reports are written to `diagnostics/`.
+The user advances to the next level manually and presses F12 again. Automatic next-level
+navigation is not part of this first live test.
+
+### First-run troubleshooting
+
+- `usbmux list` should show the paired iPhone. If it does not, check the Apple USB device
+  driver and the Trust This Computer prompt.
+- If Developer Mode or the developer disk image is unavailable, native screen streaming
+  will not start. Follow the iPhone's on-device Developer Mode prompt and retry.
+- If the native video port is occupied, stop the other screen-stream process or use
+  `--port 8766`.
+- If the crossword or wheel is not recognized, inspect `diagnostics/last_native_frame.png`
+  and `diagnostics/last_detection.png` and share them for calibration.
+- A dictionary word is only a candidate. The game may reject uncommon words that ENABLE
+  contains; unconfirmed swipes pause the solver.
+
+Use of gameplay automation may be restricted by the game's publisher terms. This project
+is an experimental local tool; use it at your own discretion.
