@@ -128,7 +128,7 @@ def _read_single_glyph(
     image: np.ndarray,
     box: tuple[int, int, int, int],
     *,
-    min_confidence: float = 45.0,
+    min_confidence: float = 25.0,
 ) -> tuple[str, float] | None:
     height, width = image.shape[:2]
     x, y, box_width, box_height = box
@@ -147,30 +147,40 @@ def _read_single_glyph(
         max(0, y - pad) : min(height, y + box_height + pad),
         max(0, x - pad) : min(width, x + box_width + pad),
     ]
-
-    # PSM 13 handles isolated bold glyphs well, including B on the pale-wheel
-    # theme where PSM 10 can occasionally return an empty result.
-    for page_segmentation_mode in (13, 10):
-        config = (
-            f"--psm {page_segmentation_mode} "
-            "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    enlarged = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    variants = [crop, enlarged]
+    for threshold in (80, 110, 140, 170, 200, 230):
+        _, binary = cv2.threshold(
+            enlarged, threshold, 255, cv2.THRESH_BINARY
         )
-        data = pytesseract.image_to_data(
-            crop,
-            config=config,
-            output_type=pytesseract.Output.DICT,
-        )
-        found = [
-            (text.strip().upper(), float(confidence))
-            for text, confidence in zip(data["text"], data["conf"])
-            if text.strip().isalpha() and len(text.strip()) == 1
-        ]
-        if found:
-            letter, confidence = max(found, key=lambda item: item[1])
-            if letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" and confidence >= min_confidence:
-                return letter, confidence
+        variants.extend((binary, cv2.bitwise_not(binary)))
 
-    return None
+    readings: list[tuple[str, float]] = []
+    for variant in variants:
+        for page_segmentation_mode in (13, 10):
+            config = (
+                f"--psm {page_segmentation_mode} "
+                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            )
+            data = pytesseract.image_to_data(
+                variant,
+                config=config,
+                output_type=pytesseract.Output.DICT,
+            )
+            for text, confidence in zip(data["text"], data["conf"]):
+                value = text.strip().upper()
+                try:
+                    score = float(confidence)
+                except (TypeError, ValueError):
+                    continue
+                if len(value) == 1 and value.isalpha() and score >= min_confidence:
+                    readings.append((value, score))
+
+    if not readings:
+        return None
+    return max(readings, key=lambda item: item[1])
+
 
 
 def detect_wheel_letters(
