@@ -31,9 +31,19 @@ class StopRequested(Exception):
 class NativeIOS(_TransportNativeIOS):
     """Add arbitrary multi-point wheel drags to the proven Indigo transport."""
 
-    def swipe_points(self, frame: Image.Image, points, *, guard=lambda: None, duration=None):
+    def swipe_points(
+        self,
+        frame: Image.Image,
+        points,
+        *,
+        guard=lambda: None,
+        duration=None,
+        start_hold=0.14,
+    ):
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
+        if start_hold < 0:
+            raise ValueError("The initial touch hold cannot be negative.")
         normalized = [normalized_point(point, frame.size) for point in points]
         distances = [
             ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
@@ -50,6 +60,16 @@ class NativeIOS(_TransportNativeIOS):
             guard()
             self.send(current, self.start_event)
             started = True
+            # The first glyph was missed on the first real-device attempt:
+            # the game accepted the remaining suffix as the bonus word LUSH.
+            # Give the digitizer a short stationary contact and explicitly
+            # publish a position event before beginning the inter-letter drag.
+            if start_hold:
+                time.sleep(start_hold * 0.5)
+                guard()
+                self.send(current, self.move_event)
+                time.sleep(start_hold * 0.5)
+                guard()
             for start, end, steps in zip(normalized, normalized[1:], steps_per_segment):
                 for step in range(1, steps + 1):
                     guard()
