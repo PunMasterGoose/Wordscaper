@@ -11,24 +11,25 @@ from wordscaper.models import Cell, GridLayout, Tile, build_slots
 
 @dataclass(frozen=True)
 class GridDetectionConfig:
-    # The board shifts slightly with puzzle dimensions and device scaling.
-    # Keep the ROI broad enough to include tall/wide layouts, but stop above
-    # the letter wheel and its circular background.
-    x_min: float = 0.025
-    x_max: float = 0.975
+    # Wordscapes boards sit in the upper-middle of the screen. Include the
+    # left screen edge because the leftmost crossword column can touch it.
+    x_min: float = 0.0
+    x_max: float = 0.99
     y_min: float = 0.10
     y_max: float = 0.60
-    min_tile_width_ratio: float = 0.055
+    min_tile_width_ratio: float = 0.065
     max_tile_width_ratio: float = 0.25
-    min_tile_height_ratio: float = 0.055
+    min_tile_height_ratio: float = 0.065
     max_tile_height_ratio: float = 0.25
     min_aspect: float = 0.76
     max_aspect: float = 1.24
-    min_fill_ratio: float = 0.40
+    min_fill_ratio: float = 0.48
     row_cluster_fraction: float = 0.48
-    # Try a range of absolute and image-relative thresholds. A single
-    # percentile threshold is brittle when video brightness/contrast changes.
+    # Keep the original dark-tile path for alternate themes and synthetic tests.
     threshold_values: tuple[int, ...] = (58, 68, 78, 88, 98, 108, 118, 128, 138, 148, 158, 168, 178)
+    # The live Wordscapes board uses pale, translucent tiles over a dark,
+    # textured background. Sweep normal (not inverted) brightness thresholds.
+    bright_threshold_values: tuple[int, ...] = (150, 160, 170, 175, 180, 185, 190, 195, 200, 210, 220)
 
 
 def _cluster_centers(values: list[float], tolerance: float) -> list[float]:
@@ -63,8 +64,14 @@ def _deduplicate_boxes(boxes: list[tuple[int, int, int, int]]) -> list[tuple[int
     return kept
 
 
-def _boxes_for_mask(mask: np.ndarray, cfg: GridDetectionConfig, width: int, x0: int, y0: int):
-    # A small close fills the rounded-corner gaps without joining adjacent tiles.
+def _boxes_for_mask(
+    mask: np.ndarray,
+    cfg: GridDetectionConfig,
+    width: int,
+    x0: int,
+    y0: int,
+) -> list[tuple[int, int, int, int]]:
+    # Original inverted-threshold detector, retained for dark-tile themes.
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=1)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -87,21 +94,21 @@ def _boxes_for_mask(mask: np.ndarray, cfg: GridDetectionConfig, width: int, x0: 
     if len(boxes) < 2:
         return boxes
 
-    # Real crossword tiles share a common size. Reject scene objects that
-    # happen to be square but are a very different scale.
     med_w = float(np.median([b[2] for b in boxes]))
     med_h = float(np.median([b[3] for b in boxes]))
-    consistent = [
+    return [
         b for b in boxes
         if abs(b[2] - med_w) <= max(5, med_w * 0.28)
         and abs(b[3] - med_h) <= max(5, med_h * 0.28)
     ]
-    return consistent
 
 
-def _layout_from_boxes(boxes: list[tuple[int, int, int, int]], cfg: GridDetectionConfig):
+def _layout_from_boxes(
+    boxes: list[tuple[int, int, int, int]],
+    cfg: GridDetectionConfig,
+) -> tuple[GridLayout | None, float]:
     if len(boxes) < 2:
-        return None, float("inf")
+        return None, float("-inf")
 
     centers_x = [x + w / 2 for x, _, w, _ in boxes]
     centers_y = [y + h / 2 for _, y, _, h in boxes]
@@ -109,7 +116,7 @@ def _layout_from_boxes(boxes: list[tuple[int, int, int, int]], cfg: GridDetectio
     x_centers = _cluster_centers(centers_x, median_tile * cfg.row_cluster_fraction)
     y_centers = _cluster_centers(centers_y, median_tile * cfg.row_cluster_fraction)
     if not x_centers or not y_centers:
-        return None, float("inf")
+        return None, float("-inf")
 
     def infer_pitch(centers: list[float]) -> float:
         if len(centers) <= 1:
@@ -120,11 +127,11 @@ def _layout_from_boxes(boxes: list[tuple[int, int, int, int]], cfg: GridDetectio
 
     x_spacing, y_spacing = infer_pitch(x_centers), infer_pitch(y_centers)
     if x_spacing <= 0 or y_spacing <= 0:
-        return None, float("inf")
+        return None, float("-inf")
 
     normalized_w = int(round(np.median([b[2] for b in boxes])))
-    normalized_h = int(round(np.median([b[3] for b in boxes])))
-    raw_tiles: dict[Cell, Tile] = {}
+    normalized_h = int(round(np.median([b[3] for b in boxes]))
+    tiles: dict[Cell, Tile] = {}
     residuals: list[float] = []
     for x, y, w, h in boxes:
         cx, cy = x + w / 2, y + h / 2
@@ -133,11 +140,11 @@ def _layout_from_boxes(boxes: list[tuple[int, int, int, int]], cfg: GridDetectio
         expected_x = x_centers[0] + col * x_spacing
         expected_y = y_centers[0] + row * y_spacing
         dx, dy = abs(cx - expected_x), abs(cy - expected_y)
-        if dx > x_spacing * 0.30 or dy > y_spacing * 0.30:
+        if dx > x_spacing * 0.28 or dy > y_spacing * 0.28:
             continue
         cell = Cell(row, col)
-        if cell not in raw_tiles:
-            raw_tiles[cell] = Tile(
+        if cell not in tiles:
+            tiles[cell] = Tile(
                 cell,
                 int(round(expected_x - normalized_w / 2)),
                 int(round(expected_y - normalized_h / 2)),
@@ -146,60 +153,364 @@ def _layout_from_boxes(boxes: list[tuple[int, int, int, int]], cfg: GridDetectio
             )
             residuals.append(dx / x_spacing + dy / y_spacing)
 
-    if len(raw_tiles) < 2:
-        return None, float("inf")
+    if len(tiles) < 2:
+        return None, float("-inf")
 
-    # Do not assume every word group touches every other group: some game
-    # layouts contain separated runs. Remove only cells that cannot participate
-    # in any across/down word, which are much more likely to be scene noise.
-    tiles = raw_tiles
     slots = build_slots(tiles)
     participating = {cell for slot in slots for cell in slot.cells}
     tiles = {cell: tile for cell, tile in tiles.items() if cell in participating}
     slots = build_slots(tiles)
     if len(tiles) < 2 or not slots:
-        return None, float("inf")
+        return None, float("-inf")
 
     rows = max(cell.row for cell in tiles) + 1
     cols = max(cell.col for cell in tiles) + 1
     layout = GridLayout(rows, cols, tiles, slots)
     residual = float(np.mean(residuals)) if residuals else 1.0
-    # Prefer the largest plausible crossword, then the tightest grid.
     score = len(tiles) * 100 + len(slots) * 5 - residual * 10
     return layout, score
 
 
-def _save_failure_debug(image: np.ndarray, cfg: GridDetectionConfig, output: str | Path) -> Path:
-    """Write one composite image that shows the ROI and threshold sweep."""
+def _find_bright_tile_boxes(
+    image: np.ndarray,
+    cfg: GridDetectionConfig,
+    threshold: int,
+) -> list[tuple[int, int, int, int]]:
+    """Find pale square tile candidates using a normal brightness threshold."""
+    height, width = image.shape[:2]
+    x0, x1 = int(width * cfg.x_min), int(width * cfg.x_max)
+    y0, y1 = int(height * cfg.y_min), int(height * cfg.y_max)
+    roi = image[y0:y1, x0:x1]
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)[1]
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+        iterations=1,
+    )
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes: list[tuple[int, int, int, int]] = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        aspect = w / max(h, 1)
+        fill = cv2.contourArea(contour) / max(w * h, 1)
+        if not (cfg.min_tile_width_ratio * width <= w <= cfg.max_tile_width_ratio * width):
+            continue
+        if not (cfg.min_tile_height_ratio * width <= h <= cfg.max_tile_height_ratio * width):
+            continue
+        if not (cfg.min_aspect <= aspect <= cfg.max_aspect):
+            continue
+        # Bright forest foliage is irregular; the tile faces are compact,
+        # near-square components with a much fuller silhouette.
+        if fill < 0.62:
+            continue
+        boxes.append((x + x0, y + y0, w, h))
+
+    boxes = _deduplicate_boxes(boxes)
+    if len(boxes) < 4:
+        return []
+
+    med_w = float(np.median([b[2] for b in boxes]))
+    med_h = float(np.median([b[3] for b in boxes]))
+    boxes = [
+        b for b in boxes
+        if abs(b[2] - med_w) <= max(5, med_w * 0.28)
+        and abs(b[3] - med_h) <= max(5, med_h * 0.28)
+    ]
+    return boxes if len(boxes) >= 4 else []
+
+
+def _bright_grid_geometry(
+    boxes: list[tuple[int, int, int, int]],
+    cfg: GridDetectionConfig,
+) -> dict | None:
+    """Infer the crossword lattice from the reliable bright tile candidates."""
+    if len(boxes) < 4:
+        return None
+    centers_x = [x + w / 2 for x, _, w, _ in boxes]
+    centers_y = [y + h / 2 for _, y, _, h in boxes]
+    tile_size = float(np.median([min(w, h) for _, _, w, h in boxes]))
+    x_centers = _cluster_centers(centers_x, tile_size * cfg.row_cluster_fraction)
+    y_centers = _cluster_centers(centers_y, tile_size * cfg.row_cluster_fraction)
+    if len(x_centers) < 2 or len(y_centers) < 2:
+        return None
+
+    def infer_pitch(centers: list[float]) -> float:
+        gaps = np.diff(centers)
+        plausible = [gap for gap in gaps if tile_size * 0.92 <= gap <= tile_size * 1.70]
+        return float(min(plausible)) if plausible else tile_size * 1.08
+
+    pitch_x, pitch_y = infer_pitch(x_centers), infer_pitch(y_centers)
+    if pitch_x <= 0 or pitch_y <= 0:
+        return None
+
+    seed_cells: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for box in boxes:
+        x, y, w, h = box
+        cx, cy = x + w / 2, y + h / 2
+        col = int(round((cx - x_centers[0]) / pitch_x))
+        row = int(round((cy - y_centers[0]) / pitch_y))
+        expected_x = x_centers[0] + col * pitch_x
+        expected_y = y_centers[0] + row * pitch_y
+        if abs(cx - expected_x) > pitch_x * 0.30 or abs(cy - expected_y) > pitch_y * 0.30:
+            continue
+        seed_cells.setdefault((row, col), box)
+
+    if len(seed_cells) < 4:
+        return None
+    return {
+        "origin_x": x_centers[0],
+        "origin_y": y_centers[0],
+        "pitch_x": pitch_x,
+        "pitch_y": pitch_y,
+        "tile_size": tile_size,
+        "tile_width": int(round(np.median([b[2] for b in boxes]))),
+        "tile_height": int(round(np.median([b[3] for b in boxes]))),
+        "seed_cells": seed_cells,
+        "rows": max(row for row, _ in seed_cells) + 1,
+        "cols": max(col for _, col in seed_cells) + 1,
+    }
+
+
+def _tile_edge_metrics(
+    gray: np.ndarray,
+    saturation: np.ndarray,
+    x: int,
+    y: int,
+    tile_size: float,
+) -> dict | None:
+    """Measure the bright tile face against the narrow gutter outside its edge."""
+    height, width = gray.shape
+    span = max(8, int(round(tile_size * 0.24)))
+    inner_start = max(2, int(round(tile_size * 0.40)))
+    inner_end = max(inner_start + 1, int(round(tile_size * 0.47)))
+    outer_start = max(inner_end + 1, int(round(tile_size * 0.52)))
+    outer_end = max(outer_start + 1, int(round(tile_size * 0.56)))
+    patch_radius = max(8, int(round(tile_size * 0.30)))
+    if (
+        x - outer_end < 0 or x + outer_end >= width
+        or y - outer_end < 0 or y + outer_end >= height
+        or x - patch_radius < 0 or x + patch_radius >= width
+        or y - patch_radius < 0 or y + patch_radius >= height
+    ):
+        return None
+
+    inside_parts = []
+    outside_parts = []
+    for offset in range(inner_start, inner_end + 1):
+        inside_parts.extend((
+            gray[y - span:y + span + 1, x - offset],
+            gray[y - span:y + span + 1, x + offset],
+            gray[y - offset, x - span:x + span + 1],
+            gray[y + offset, x - span:x + span + 1],
+        ))
+    for offset in range(outer_start, outer_end + 1):
+        outside_parts.extend((
+            gray[y - span:y + span + 1, x - offset],
+            gray[y - span:y + span + 1, x + offset],
+            gray[y - offset, x - span:x + span + 1],
+            gray[y + offset, x - span:x + span + 1],
+        ))
+
+    inside = np.concatenate(inside_parts)
+    outside = np.concatenate(outside_parts)
+    patch = gray[
+        y - patch_radius:y + patch_radius + 1,
+        x - patch_radius:x + patch_radius + 1,
+    ]
+    sat_patch = saturation[
+        y - patch_radius:y + patch_radius + 1,
+        x - patch_radius:x + patch_radius + 1,
+    ]
+    inside_mean = float(np.mean(inside))
+    outside_mean = float(np.mean(outside))
+    return {
+        "inside": inside_mean,
+        "edge": inside_mean - outside_mean,
+        "p25": float(np.percentile(patch, 25)),
+        "saturation": float(np.median(sat_patch)),
+    }
+
+
+def _refine_bright_tile_center(
+    gray: np.ndarray,
+    saturation: np.ndarray,
+    x: int,
+    y: int,
+    tile_size: float,
+) -> tuple[int, int, dict] | None:
+    """Nudge a predicted lattice point onto the strongest square-edge response."""
+    radius = max(6, int(round(tile_size * 0.14)))
+    best = None
+    for dy in range(-radius, radius + 1, 2):
+        for dx in range(-radius, radius + 1, 2):
+            cx, cy = x + dx, y + dy
+            metrics = _tile_edge_metrics(gray, saturation, cx, cy, tile_size)
+            if metrics is None:
+                continue
+            score = (
+                metrics["edge"]
+                + 0.03 * metrics["inside"]
+                + 0.01 * metrics["p25"]
+                - 0.02 * metrics["saturation"]
+            )
+            if best is None or score > best[0]:
+                best = (score, cx, cy, metrics)
+    if best is None:
+        return None
+    return best[1], best[2], best[3]
+
+
+def _layout_from_bright_boxes(
+    image: np.ndarray,
+    boxes: list[tuple[int, int, int, int]],
+    cfg: GridDetectionConfig,
+) -> tuple[GridLayout | None, float]:
+    geometry = _bright_grid_geometry(boxes, cfg)
+    if geometry is None:
+        return None, float("-inf")
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
+    tile_size = geometry["tile_size"]
+    seed_metrics: dict[tuple[int, int], dict] = {}
+    for cell, box in geometry["seed_cells"].items():
+        x, y, w, h = box
+        metrics = _tile_edge_metrics(
+            gray, saturation, int(round(x + w / 2)), int(round(y + h / 2)), tile_size
+        )
+        if metrics is not None:
+            seed_metrics[cell] = metrics
+
+    if len(seed_metrics) < 4:
+        return None, float("-inf")
+
+    median_edge = float(np.median([m["edge"] for m in seed_metrics.values()]))
+    median_inside = float(np.median([m["inside"] for m in seed_metrics.values()]))
+    median_p25 = float(np.median([m["p25"] for m in seed_metrics.values()]))
+    # Calibrate against the real tile candidates. This rejects bright foliage
+    # patches, which can be luminous but do not have a square border/gutter.
+    edge_threshold = max(22.0, median_edge * 0.35)
+    inside_threshold = max(100.0, median_inside - 55.0)
+    p25_threshold = max(100.0, median_p25 - 55.0)
+
+    tiles: dict[Cell, Tile] = {}
+    accepted_edges: list[float] = []
+    for row in range(geometry["rows"]):
+        for col in range(geometry["cols"]):
+            cell_key = (row, col)
+            if cell_key in geometry["seed_cells"]:
+                x, y, w, h = geometry["seed_cells"][cell_key]
+                cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
+                metrics = seed_metrics.get(cell_key)
+            else:
+                expected_x = int(round(geometry["origin_x"] + col * geometry["pitch_x"]))
+                expected_y = int(round(geometry["origin_y"] + row * geometry["pitch_y"]))
+                refined = _refine_bright_tile_center(
+                    gray, saturation, expected_x, expected_y, tile_size
+                )
+                if refined is None:
+                    continue
+                cx, cy, metrics = refined
+
+            if metrics is None:
+                continue
+            if (
+                metrics["edge"] < edge_threshold
+                or metrics["inside"] < inside_threshold
+                or metrics["p25"] < p25_threshold
+            ):
+                continue
+
+            cell = Cell(row, col)
+            tile_w = geometry["tile_width"]
+            tile_h = geometry["tile_height"]
+            tiles[cell] = Tile(
+                cell,
+                int(round(cx - tile_w / 2)),
+                int(round(cy - tile_h / 2)),
+                tile_w,
+                tile_h,
+            )
+            accepted_edges.append(metrics["edge"])
+
+    if len(tiles) < 4:
+        return None, float("-inf")
+
+    slots = build_slots(tiles)
+    participating = {cell for slot in slots for cell in slot.cells}
+    tiles = {cell: tile for cell, tile in tiles.items() if cell in participating}
+    slots = build_slots(tiles)
+    if len(tiles) < 4 or not slots:
+        return None, float("-inf")
+
+    rows = max(cell.row for cell in tiles) + 1
+    cols = max(cell.col for cell in tiles) + 1
+    layout = GridLayout(rows, cols, tiles, slots)
+    layout.detection_polarity = "bright"
+    layout.detection_candidates = len(geometry["seed_cells"])
+    layout.detection_edge_threshold = round(edge_threshold, 2)
+    score = len(tiles) * 100 + len(geometry["seed_cells"]) * 10 + median_edge
+    return layout, score
+
+
+def _save_failure_debug(
+    image: np.ndarray,
+    cfg: GridDetectionConfig,
+    output: str | Path,
+) -> Path:
+    """Save both threshold polarities so a failed detector is easy to diagnose."""
     height, width = image.shape[:2]
     x0, x1 = int(width * cfg.x_min), int(width * cfg.x_max)
     y0, y1 = int(height * cfg.y_min), int(height * cfg.y_max)
     roi = image[y0:y1, x0:x1]
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     panels = [cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)]
-    for threshold in (68, 88, 108, 128, 148, 168):
-        mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
-        mask = cv2.cvtColor(mask, cv2.COLOR_GRAY2RGB)
-        cv2.putText(mask, f"threshold {threshold}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .65, (255, 0, 0), 2)
-        panels.append(mask)
+    examples = (
+        ("bright 160", 160, cv2.THRESH_BINARY),
+        ("bright 185", 185, cv2.THRESH_BINARY),
+        ("bright 200", 200, cv2.THRESH_BINARY),
+        ("dark 68", 68, cv2.THRESH_BINARY_INV),
+        ("dark 108", 108, cv2.THRESH_BINARY_INV),
+        ("dark 148", 148, cv2.THRESH_BINARY_INV),
+    )
+    for label, threshold, polarity in examples:
+        mask = cv2.threshold(gray, threshold, 255, polarity)[1]
+        panel = cv2.cvtColor(mask, cv2.COLOR_GRAY2RGB)
+        cv2.putText(
+            panel, label, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 0, 0), 2
+        )
+        panels.append(panel)
+
     panel_h = 260
     resized = []
     for panel in panels:
         scale = panel_h / max(1, panel.shape[0])
-        resized.append(cv2.resize(panel, (max(1, int(panel.shape[1] * scale)), panel_h)))
-    canvas = np.zeros((panel_h, sum(p.shape[1] for p in resized) + 10 * (len(resized) - 1), 3), dtype=np.uint8)
+        resized.append(cv2.resize(
+            panel, (max(1, int(panel.shape[1] * scale)), panel_h)
+        ))
+    canvas = np.zeros((
+        panel_h,
+        sum(p.shape[1] for p in resized) + 10 * (len(resized) - 1),
+        3,
+    ), dtype=np.uint8)
     x = 0
     for panel in resized:
         canvas[:, x:x + panel.shape[1]] = panel
         x += panel.shape[1] + 10
-    # Include a full-screen ROI box above the diagnostic strip.
+
     full = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     cv2.rectangle(full, (x0, y0), (x1, y1), (255, 0, 0), 4)
     full_h = 520
     full = cv2.resize(full, (int(width * full_h / height), full_h))
     full = cv2.cvtColor(full, cv2.COLOR_RGB2BGR)
     canvas = cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR)
-    out = np.zeros((full.shape[0] + canvas.shape[0], max(full.shape[1], canvas.shape[1]), 3), dtype=np.uint8)
+    out = np.zeros((
+        full.shape[0] + canvas.shape[0],
+        max(full.shape[1], canvas.shape[1]),
+        3,
+    ), dtype=np.uint8)
     out[:full.shape[0], :full.shape[1]] = full
     out[full.shape[0]:, :canvas.shape[1]] = canvas
     output_path = Path(output)
@@ -214,7 +525,7 @@ def detect_grid(
     *,
     failure_debug_image: str | Path | None = None,
 ) -> GridLayout:
-    """Detect occupied crossword cells with a threshold sweep and grid scoring."""
+    """Detect crossword cells using both dark-tile and pale-tile strategies."""
     cfg = config or GridDetectionConfig()
     if isinstance(source, (str, Path)):
         image = cv2.imread(str(source))
@@ -230,20 +541,28 @@ def detect_grid(
     y0, y1 = int(height * cfg.y_min), int(height * cfg.y_max)
     roi = image[y0:y1, x0:x1]
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    percentile_threshold = int(np.clip(float(np.percentile(gray, 20)) + 21, 55, 180))
-    thresholds = sorted(set(cfg.threshold_values + (percentile_threshold,)))
 
-    best_layout = None
+    best_layout: GridLayout | None = None
     best_score = float("-inf")
-    best_boxes: list[tuple[int, int, int, int]] = []
     best_threshold = None
-    for threshold in thresholds:
+    best_polarity = None
+
+    # Existing inverted-threshold path for dark crossword themes.
+    for threshold in cfg.threshold_values:
         mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
         boxes = _boxes_for_mask(mask, cfg, width, x0, y0)
         layout, score = _layout_from_boxes(boxes, cfg)
         if layout is not None and score > best_score:
             best_layout, best_score = layout, score
-            best_boxes, best_threshold = boxes, threshold
+            best_threshold, best_polarity = threshold, "dark"
+
+    # New normal-threshold path for Wordscapes' pale translucent tiles.
+    for threshold in cfg.bright_threshold_values:
+        boxes = _find_bright_tile_boxes(image, cfg, threshold)
+        layout, score = _layout_from_bright_boxes(image, boxes, cfg)
+        if layout is not None and score > best_score:
+            best_layout, best_score = layout, score
+            best_threshold, best_polarity = threshold, "bright"
 
     if best_layout is None:
         debug_note = ""
@@ -253,9 +572,10 @@ def detect_grid(
         raise ValueError(
             f"No connected crossword grid detected in {width}x{height} frame "
             f"(ROI x={cfg.x_min:.2f}-{cfg.x_max:.2f}, y={cfg.y_min:.2f}-{cfg.y_max:.2f}; "
-            f"tested {len(thresholds)} thresholds).{debug_note}"
+            f"tested {len(cfg.threshold_values)} dark and "
+            f"{len(cfg.bright_threshold_values)} bright thresholds).{debug_note}"
         )
 
     best_layout.detection_threshold = best_threshold
-    best_layout.detection_candidates = len(best_boxes)
+    best_layout.detection_polarity = best_polarity
     return best_layout
