@@ -112,7 +112,7 @@ def _read_single_glyph(
     image: np.ndarray,
     box: tuple[int, int, int, int],
     *,
-    min_confidence: float = 20.0,
+    min_confidence: float = 35.0,
 ) -> tuple[str, float] | None:
     height, width = image.shape[:2]
     x, y, box_width, box_height = box
