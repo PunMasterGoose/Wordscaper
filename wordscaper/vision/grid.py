@@ -221,6 +221,48 @@ def _find_bright_tile_boxes(
     return boxes if len(boxes) >= 4 else []
 
 
+
+def _find_green_tile_boxes(
+    image: np.ndarray,
+    cfg: GridDetectionConfig,
+) -> list[tuple[int, int, int, int]]:
+    """Find already-filled bright-green Wordscapes tiles.
+
+    Filled cells use a saturated green face with a white glyph. They are
+    geometrically part of the crossword even though the pale-empty-tile
+    threshold detector cannot see them.
+    """
+    height, width = image.shape[:2]
+    x0, x1 = int(width * cfg.x_min), int(width * cfg.x_max)
+    y0, y1 = int(height * cfg.y_min), int(height * cfg.y_max)
+    roi = image[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(
+        hsv,
+        np.array((42, 135, 100), dtype=np.uint8),
+        np.array((82, 255, 255), dtype=np.uint8),
+    )
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+        iterations=1,
+    )
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes: list[tuple[int, int, int, int]] = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        aspect = w / max(h, 1)
+        fill = cv2.contourArea(contour) / max(w * h, 1)
+        if not (cfg.min_tile_width_ratio * width <= w <= cfg.max_tile_width_ratio * width):
+            continue
+        if not (cfg.min_tile_height_ratio * width <= h <= cfg.max_tile_height_ratio * width):
+            continue
+        if not (0.78 <= aspect <= 1.22) or fill < 0.62:
+            continue
+        boxes.append((x + x0, y + y0, w, h))
+    return _deduplicate_boxes(boxes)
+
 def _bright_grid_geometry(
     boxes: list[tuple[int, int, int, int]],
     cfg: GridDetectionConfig,
@@ -366,6 +408,8 @@ def _layout_from_bright_boxes(
     image: np.ndarray,
     boxes: list[tuple[int, int, int, int]],
     cfg: GridDetectionConfig,
+    *,
+    filled_boxes: list[tuple[int, int, int, int]] | None = None,
 ) -> tuple[GridLayout | None, float]:
     geometry = _bright_grid_geometry(boxes, cfg)
     if geometry is None:
@@ -374,8 +418,26 @@ def _layout_from_bright_boxes(
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
     tile_size = geometry["tile_size"]
+    filled_boxes = filled_boxes or []
+    filled_cells: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for x, y, w, h in filled_boxes:
+        cx, cy = x + w / 2, y + h / 2
+        col = int(round((cx - geometry["origin_x"]) / geometry["pitch_x"]))
+        row = int(round((cy - geometry["origin_y"]) / geometry["pitch_y"]))
+        expected_x = geometry["origin_x"] + col * geometry["pitch_x"]
+        expected_y = geometry["origin_y"] + row * geometry["pitch_y"]
+        if (
+            0 <= row < geometry["rows"]
+            and 0 <= col < geometry["cols"]
+            and abs(cx - expected_x) <= geometry["pitch_x"] * 0.30
+            and abs(cy - expected_y) <= geometry["pitch_y"] * 0.30
+        ):
+            filled_cells[(row, col)] = (x, y, w, h)
+
     seed_metrics: dict[tuple[int, int], dict] = {}
     for cell, box in geometry["seed_cells"].items():
+        if cell in filled_cells:
+            continue
         x, y, w, h = box
         metrics = _tile_edge_metrics(
             gray, saturation, int(round(x + w / 2)), int(round(y + h / 2)), tile_size
@@ -383,7 +445,7 @@ def _layout_from_bright_boxes(
         if metrics is not None:
             seed_metrics[cell] = metrics
 
-    if len(seed_metrics) < 4:
+    if len(seed_metrics) < 2:
         return None, float("-inf")
 
     median_edge = float(np.median([m["edge"] for m in seed_metrics.values()]))
@@ -400,7 +462,12 @@ def _layout_from_bright_boxes(
     for row in range(geometry["rows"]):
         for col in range(geometry["cols"]):
             cell_key = (row, col)
-            if cell_key in geometry["seed_cells"]:
+            is_filled = cell_key in filled_cells
+            if is_filled:
+                x, y, w, h = filled_cells[cell_key]
+                cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
+                metrics = None
+            elif cell_key in geometry["seed_cells"]:
                 x, y, w, h = geometry["seed_cells"][cell_key]
                 cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
                 metrics = seed_metrics.get(cell_key)
@@ -414,14 +481,15 @@ def _layout_from_bright_boxes(
                     continue
                 cx, cy, metrics = refined
 
-            if metrics is None:
-                continue
-            if (
-                metrics["edge"] < edge_threshold
-                or metrics["inside"] < inside_threshold
-                or metrics["p25"] < p25_threshold
-            ):
-                continue
+            if not is_filled:
+                if metrics is None:
+                    continue
+                if (
+                    metrics["edge"] < edge_threshold
+                    or metrics["inside"] < inside_threshold
+                    or metrics["p25"] < p25_threshold
+                ):
+                    continue
 
             cell = Cell(row, col)
             tile_w = geometry["tile_width"]
@@ -432,8 +500,10 @@ def _layout_from_bright_boxes(
                 int(round(cy - tile_h / 2)),
                 tile_w,
                 tile_h,
+                filled=is_filled,
             )
-            accepted_edges.append(metrics["edge"])
+            if metrics is not None:
+                accepted_edges.append(metrics["edge"])
 
     if len(tiles) < 4:
         return None, float("-inf")
@@ -556,10 +626,15 @@ def detect_grid(
             best_layout, best_score = layout, score
             best_threshold, best_polarity = threshold, "dark"
 
-    # New normal-threshold path for Wordscapes' pale translucent tiles.
+    # Normal-threshold path for pale empty cells, augmented with saturated
+    # green cells that have already been filled by accepted words.
+    filled_boxes = _find_green_tile_boxes(image, cfg)
     for threshold in cfg.bright_threshold_values:
-        boxes = _find_bright_tile_boxes(image, cfg, threshold)
-        layout, score = _layout_from_bright_boxes(image, boxes, cfg)
+        pale_boxes = _find_bright_tile_boxes(image, cfg, threshold)
+        boxes = _deduplicate_boxes(pale_boxes + filled_boxes)
+        layout, score = _layout_from_bright_boxes(
+            image, boxes, cfg, filled_boxes=filled_boxes
+        )
         if layout is not None and score > best_score:
             best_layout, best_score = layout, score
             best_threshold, best_polarity = threshold, "bright"
