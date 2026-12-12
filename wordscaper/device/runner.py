@@ -135,15 +135,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 + ", ".join(f"{slot.slot_id}:{slot.length}" for slot in layout.slots),
                 flush=True,
             )
-            filled_tiles = [
-                tile for tile in layout.tiles.values() if tile.filled
+            known_tiles = [
+                tile for tile in layout.tiles.values() if tile.letter
             ]
-            if filled_tiles:
+            if known_tiles:
                 recognized = " ".join(tile.letter or "?" for tile in sorted(
-                    filled_tiles, key=lambda item: (item.cell.row, item.cell.col)
+                    known_tiles, key=lambda item: (item.cell.row, item.cell.col)
                 ))
+                green_count = sum(tile.filled for tile in known_tiles)
                 print(
-                    f"Prefilled cells {len(filled_tiles)} | letters {recognized}.",
+                    f"Known tile letters {len(known_tiles)} "
+                    f"({green_count} completed) | {recognized}.",
                     flush=True,
                 )
             if not report["solutions"]:
