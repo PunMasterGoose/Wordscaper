@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-import shutil
 
 import cv2
 import numpy as np
 import pytesseract
+
+from wordscaper.vision.tesseract import resolve_tesseract_cmd
 
 
 @dataclass(frozen=True)
@@ -69,15 +70,8 @@ def detect_wheel_letters(
     if image is None or image.ndim != 3:
         raise ValueError("Expected a color screenshot (H x W x 3).")
 
-    if tesseract_cmd:
-        pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
-    if not shutil.which(pytesseract.pytesseract.tesseract_cmd) and not Path(
-        pytesseract.pytesseract.tesseract_cmd
-    ).exists():
-        raise RuntimeError(
-            "Tesseract OCR was not found. Install Tesseract and add its executable to PATH, "
-            "or pass --tesseract-cmd with the full path."
-        )
+    resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
+    pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
     height, width = image.shape[:2]
     boxes = _letter_components(image)
