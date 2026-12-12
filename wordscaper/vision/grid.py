@@ -201,24 +201,20 @@ def _find_bright_tile_boxes(
             continue
         if not (cfg.min_aspect <= aspect <= cfg.max_aspect):
             continue
-        # Bright forest foliage is irregular; the tile faces are compact,
-        # near-square components with a much fuller silhouette.
         if fill < 0.62:
             continue
         boxes.append((x + x0, y + y0, w, h))
 
     boxes = _deduplicate_boxes(boxes)
-    if len(boxes) < 4:
+    if not boxes:
         return []
-
     med_w = float(np.median([b[2] for b in boxes]))
     med_h = float(np.median([b[3] for b in boxes]))
-    boxes = [
+    return [
         b for b in boxes
         if abs(b[2] - med_w) <= max(5, med_w * 0.28)
         and abs(b[3] - med_h) <= max(5, med_h * 0.28)
     ]
-    return boxes if len(boxes) >= 4 else []
 
 
 
@@ -281,7 +277,9 @@ def _bright_grid_geometry(
     def infer_pitch(centers: list[float]) -> float:
         gaps = np.diff(centers)
         plausible = [gap for gap in gaps if tile_size * 0.92 <= gap <= tile_size * 1.70]
-        return float(min(plausible)) if plausible else tile_size * 1.08
+        # Bounding boxes can shift when letters or hint art obscure a tile edge.
+        # Median spacing prevents a single distorted gap from accumulating drift.
+        return float(np.median(plausible)) if plausible else tile_size * 1.08
 
     pitch_x, pitch_y = infer_pitch(x_centers), infer_pitch(y_centers)
     if pitch_x <= 0 or pitch_y <= 0:
@@ -404,12 +402,36 @@ def _refine_bright_tile_center(
     return best[1], best[2], best[3]
 
 
+def _is_green_filled_tile(
+    image: np.ndarray,
+    x: int,
+    y: int,
+    tile_size: float,
+) -> bool:
+    """Classify a completed green tile from a local patch at its lattice center."""
+    height, width = image.shape[:2]
+    radius = max(10, int(round(tile_size * 0.34)))
+    x0, x1 = max(0, x - radius), min(width, x + radius + 1)
+    y0, y1 = max(0, y - radius), min(height, y + radius + 1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    patch = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(patch)
+    green = (
+        (hue >= 45) & (hue <= 80)
+        & (saturation >= 150) & (value >= 140)
+    )
+    return (
+        float(np.mean(green)) >= 0.68
+        and float(np.mean(saturation)) >= 150.0
+        and float(np.mean(value)) >= 150.0
+    )
+
+
 def _layout_from_bright_boxes(
     image: np.ndarray,
     boxes: list[tuple[int, int, int, int]],
     cfg: GridDetectionConfig,
-    *,
-    filled_boxes: list[tuple[int, int, int, int]] | None = None,
 ) -> tuple[GridLayout | None, float]:
     geometry = _bright_grid_geometry(boxes, cfg)
     if geometry is None:
@@ -418,62 +440,64 @@ def _layout_from_bright_boxes(
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
     tile_size = geometry["tile_size"]
-    filled_boxes = filled_boxes or []
-    filled_cells: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    for x, y, w, h in filled_boxes:
-        cx, cy = x + w / 2, y + h / 2
-        col = int(round((cx - geometry["origin_x"]) / geometry["pitch_x"]))
-        row = int(round((cy - geometry["origin_y"]) / geometry["pitch_y"]))
-        expected_x = geometry["origin_x"] + col * geometry["pitch_x"]
-        expected_y = geometry["origin_y"] + row * geometry["pitch_y"]
-        if (
-            0 <= row < geometry["rows"]
-            and 0 <= col < geometry["cols"]
-            and abs(cx - expected_x) <= geometry["pitch_x"] * 0.30
-            and abs(cy - expected_y) <= geometry["pitch_y"] * 0.30
-        ):
-            filled_cells[(row, col)] = (x, y, w, h)
 
     seed_metrics: dict[tuple[int, int], dict] = {}
     for cell, box in geometry["seed_cells"].items():
-        if cell in filled_cells:
-            continue
         x, y, w, h = box
         metrics = _tile_edge_metrics(
             gray, saturation, int(round(x + w / 2)), int(round(y + h / 2)), tile_size
         )
         if metrics is not None:
             seed_metrics[cell] = metrics
-
     if len(seed_metrics) < 2:
         return None, float("-inf")
 
     median_edge = float(np.median([m["edge"] for m in seed_metrics.values()]))
     median_inside = float(np.median([m["inside"] for m in seed_metrics.values()]))
     median_p25 = float(np.median([m["p25"] for m in seed_metrics.values()]))
-    # Calibrate against the real tile candidates. This rejects bright foliage
-    # patches, which can be luminous but do not have a square border/gutter.
     edge_threshold = max(22.0, median_edge * 0.35)
     inside_threshold = max(100.0, median_inside - 55.0)
     p25_threshold = max(100.0, median_p25 - 55.0)
 
+    # Recover a possible leftmost column when its pale face blends into foliage.
+    left_x = int(round(geometry["origin_x"] - geometry["pitch_x"]))
+    left_hits = []
+    for row in range(geometry["rows"]):
+        expected_y = int(round(geometry["origin_y"] + row * geometry["pitch_y"]))
+        metrics = _tile_edge_metrics(gray, saturation, left_x, expected_y, tile_size)
+        if metrics is not None and (
+            metrics["edge"] >= edge_threshold
+            and metrics["inside"] >= inside_threshold
+            and metrics["p25"] >= p25_threshold
+        ):
+            left_hits.append(row)
+    if left_hits:
+        geometry["origin_x"] = float(left_x)
+        geometry["cols"] += 1
+        geometry["seed_cells"] = {
+            (row, col + 1): box
+            for (row, col), box in geometry["seed_cells"].items()
+        }
+        seed_metrics = {
+            (row, col + 1): metrics
+            for (row, col), metrics in seed_metrics.items()
+        }
+
     tiles: dict[Cell, Tile] = {}
-    accepted_edges: list[float] = []
     for row in range(geometry["rows"]):
         for col in range(geometry["cols"]):
             cell_key = (row, col)
-            is_filled = cell_key in filled_cells
+            expected_x = int(round(geometry["origin_x"] + col * geometry["pitch_x"]))
+            expected_y = int(round(geometry["origin_y"] + row * geometry["pitch_y"]))
+            is_filled = _is_green_filled_tile(image, expected_x, expected_y, tile_size)
+
             if is_filled:
-                x, y, w, h = filled_cells[cell_key]
-                cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
-                metrics = None
+                cx, cy, metrics = expected_x, expected_y, None
             elif cell_key in geometry["seed_cells"]:
                 x, y, w, h = geometry["seed_cells"][cell_key]
                 cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
                 metrics = seed_metrics.get(cell_key)
             else:
-                expected_x = int(round(geometry["origin_x"] + col * geometry["pitch_x"]))
-                expected_y = int(round(geometry["origin_y"] + row * geometry["pitch_y"]))
                 refined = _refine_bright_tile_center(
                     gray, saturation, expected_x, expected_y, tile_size
                 )
@@ -482,9 +506,7 @@ def _layout_from_bright_boxes(
                 cx, cy, metrics = refined
 
             if not is_filled:
-                if metrics is None:
-                    continue
-                if (
+                if metrics is None or (
                     metrics["edge"] < edge_threshold
                     or metrics["inside"] < inside_threshold
                     or metrics["p25"] < p25_threshold
@@ -492,22 +514,17 @@ def _layout_from_bright_boxes(
                     continue
 
             cell = Cell(row, col)
-            tile_w = geometry["tile_width"]
-            tile_h = geometry["tile_height"]
             tiles[cell] = Tile(
                 cell,
-                int(round(cx - tile_w / 2)),
-                int(round(cy - tile_h / 2)),
-                tile_w,
-                tile_h,
+                int(round(cx - geometry["tile_width"] / 2)),
+                int(round(cy - geometry["tile_height"] / 2)),
+                geometry["tile_width"],
+                geometry["tile_height"],
                 filled=is_filled,
             )
-            if metrics is not None:
-                accepted_edges.append(metrics["edge"])
 
     if len(tiles) < 4:
         return None, float("-inf")
-
     slots = build_slots(tiles)
     participating = {cell for slot in slots for cell in slot.cells}
     tiles = {cell: tile for cell, tile in tiles.items() if cell in participating}
@@ -626,18 +643,16 @@ def detect_grid(
             best_layout, best_score = layout, score
             best_threshold, best_polarity = threshold, "dark"
 
-    # Normal-threshold path for pale empty cells, augmented with saturated
-    # green cells that have already been filled by accepted words.
-    filled_boxes = _find_green_tile_boxes(image, cfg)
+    # Merge pale-tile evidence across thresholds. Special icons and letters
+    # can hide a tile at one threshold while exposing it at another.
+    bright_boxes: list[tuple[int, int, int, int]] = []
     for threshold in cfg.bright_threshold_values:
-        pale_boxes = _find_bright_tile_boxes(image, cfg, threshold)
-        boxes = _deduplicate_boxes(pale_boxes + filled_boxes)
-        layout, score = _layout_from_bright_boxes(
-            image, boxes, cfg, filled_boxes=filled_boxes
-        )
-        if layout is not None and score > best_score:
-            best_layout, best_score = layout, score
-            best_threshold, best_polarity = threshold, "bright"
+        bright_boxes.extend(_find_bright_tile_boxes(image, cfg, threshold))
+    bright_boxes = _deduplicate_boxes(bright_boxes)
+    layout, score = _layout_from_bright_boxes(image, bright_boxes, cfg)
+    if layout is not None and score > best_score:
+        best_layout, best_score = layout, score
+        best_threshold, best_polarity = "multi", "bright"
 
     if best_layout is None:
         debug_note = ""
