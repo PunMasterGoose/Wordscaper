@@ -199,3 +199,62 @@ def test_detects_prefilled_green_cells_and_remaining_pale_tiles():
     assert sum(tile.filled for tile in layout.tiles.values()) == 4
     assert sum(not tile.filled for tile in layout.tiles.values()) == 11
 
+
+def synthetic_wordscapes_board_with_this_and_revealed_i():
+    """Newer layout: green THIS, one black revealed I, and icon-covered tiles."""
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(131)
+    noise = rng.normal(0, 5, (height, width))
+    image = np.stack((
+        78 + 7 * np.sin(xx / 43) + noise,
+        100 + 9 * np.sin(yy / 59) + noise,
+        103 + 7 * np.cos((xx + yy) / 73) + noise,
+    ), axis=2).clip(0, 255).astype(np.uint8)
+
+    xs = [64, 150, 236, 322, 408, 494, 580, 666]
+    ys = [282, 370, 458, 546, 632, 718]
+    pale = {
+        (0, 2), (1, 2),
+        (2, 0), (2, 1), (2, 2),
+        (3, 1), (3, 5), (3, 7),
+        (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 7),
+        (5, 5), (5, 7),
+    }
+    green = {(2, 4), (2, 5), (2, 6), (2, 7)}
+    for row, col in pale | green:
+        cx, cy = xs[col], ys[row]
+        x0, y0, x1, y1 = cx - 40, cy - 40, cx + 40, cy + 40
+        overlay = image.copy()
+        if (row, col) in green:
+            cv2.rectangle(overlay, (x0, y0), (x1, y1), (18, 205, 20), -1)
+            image = overlay
+            letter = {(2, 4): "T", (2, 5): "H", (2, 6): "I", (2, 7): "S"}[(row, col)]
+            cv2.putText(
+                image, letter, (cx - 15, cy + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.0, (250, 250, 250), 5, cv2.LINE_AA,
+            )
+        else:
+            color = (215, 230, 225)
+            alpha = 0.68 if (row, col) == (2, 0) else 0.84
+            cv2.rectangle(overlay, (x0, y0), (x1, y1), color, -1)
+            image = cv2.addWeighted(overlay, alpha, image, 1 - alpha, 0)
+
+    # A revealed black I on a pale cell.
+    cv2.putText(
+        image, "I", (xs[1] - 8, ys[2] + 22),
+        cv2.FONT_HERSHEY_SIMPLEX, 2.0, (5, 5, 5), 5, cv2.LINE_AA,
+    )
+    # Hint and butterfly art partially obscure two otherwise normal cells.
+    cv2.circle(image, (xs[2], ys[0]), 22, (0, 220, 255), -1, cv2.LINE_AA)
+    cv2.ellipse(image, (xs[1], ys[3]), (18, 28), -30, 0, 360, (20, 210, 30), -1)
+    return image
+
+
+def test_detects_new_layout_with_green_this_and_revealed_i():
+    image = synthetic_wordscapes_board_with_this_and_revealed_i()
+    layout = detect_grid(image)
+    assert layout.occupied_count == 20
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
+    assert sum(tile.filled for tile in layout.tiles.values()) == 4
+
