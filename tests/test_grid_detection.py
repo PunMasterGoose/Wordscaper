@@ -159,10 +159,12 @@ def synthetic_partially_filled_wordscapes_board():
     yy, xx = np.mgrid[0:height, 0:width]
     rng = np.random.default_rng(44)
     noise = rng.normal(0, 5, (height, width))
+    # Muted, low-saturation forest background so the saturated green
+    # completed-cell fill remains a distinct connected component.
     base = np.stack((
-        35 + 10 * np.sin(xx / 47) + noise,
-        88 + 18 * np.sin(yy / 63) + noise,
-        48 + 10 * np.cos((xx + yy) / 71) + noise,
+        75 + 8 * np.sin(xx / 47) + noise,
+        95 + 10 * np.sin(yy / 63) + noise,
+        98 + 8 * np.cos((xx + yy) / 71) + noise,
     ), axis=2).clip(0, 255).astype(np.uint8)
 
     centers_x = [67, 165, 262, 360, 458, 556, 654]
