@@ -7,8 +7,10 @@ The core idea is deliberately database-free: detect the currently visible tile g
 ## Current scope (v0.1)
 
 - Detects a changing crossword shape from occupied tile positions; no fixed level template.
-- Reconstructs both pale empty cells and saturated-green cells that were filled by earlier accepted words.
-- Reads letters from already-filled cells and uses them as fixed constraints at crossword intersections.
+- Reconstructs pale empty cells, saturated-green completed cells, and cells whose tile edges are partially obscured by bonus icons.
+- Merges tile candidates across brightness thresholds, uses median lattice spacing, and recovers a missing leftmost column or completed green rows above the pale cells.
+- Reads white letters from completed green cells and dark revealed letters from pale cells, then uses both as fixed constraints at crossword intersections.
+- Wheel OCR evaluates vertically shifted wheel positions, isolates the letter ring from surrounding controls, and handles narrow uppercase I glyphs separately.
 - Infers across/down word slots and exact slot lengths.
 - Segments each letter-wheel glyph separately, preserving duplicate letters; supports both white-on-dark and dark-on-pale wheel themes.
 - Filters words by exact length and available letter counts.
