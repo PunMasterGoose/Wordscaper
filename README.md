@@ -7,6 +7,8 @@ The core idea is deliberately database-free: detect the currently visible tile g
 ## Current scope (v0.1)
 
 - Detects a changing crossword shape from occupied tile positions; no fixed level template.
+- Reconstructs both pale empty cells and saturated-green cells that were filled by earlier accepted words.
+- Reads letters from already-filled cells and uses them as fixed constraints at crossword intersections.
 - Infers across/down word slots and exact slot lengths.
 - Segments each letter-wheel glyph separately, preserving duplicate letters; supports both white-on-dark and dark-on-pale wheel themes.
 - Filters words by exact length and available letter counts.
@@ -154,6 +156,9 @@ navigation is not part of this first live test.
 - If the crossword is not recognized, inspect `diagnostics/current.png` and
   `diagnostics/grid_failure.png`. The latter now shows both bright-tile and
   dark-tile threshold masks for the live screen.
+- If a word was already accepted before Wordscaper started, green filled cells
+  are included in the crossword geometry. Their white letters are OCR-read and
+  used as fixed crossing constraints; fully filled words are not swiped again.
 - Wheel recognition supports both dark letters on a pale translucent wheel and
   bright letters on a dark wheel. It isolates glyphs inside the wheel area and
   filters low-confidence background artifacts.
