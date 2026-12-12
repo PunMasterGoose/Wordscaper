@@ -24,7 +24,7 @@ class WheelLetter:
         return (self.x + self.width // 2, self.y + self.height // 2)
 
 
-def _wheel_region_mask(image: np.ndarray) -> np.ndarray:
+def _wheel_region_mask(image: np.ndarray, center_y_ratio: float = 0.72) -> np.ndarray:
     """Mask the lower-center wheel so forest texture and nearby controls are ignored."""
     height, width = image.shape[:2]
     mask = np.zeros((height, width), dtype=np.uint8)
@@ -32,7 +32,7 @@ def _wheel_region_mask(image: np.ndarray) -> np.ndarray:
     # the wheel rim, star button, gift overlay, and forest background.
     cv2.ellipse(
         mask,
-        (int(width * 0.50), int(height * 0.72)),
+        (int(width * 0.50), int(height * center_y_ratio)),
         (int(width * 0.29), int(height * 0.145)),
         0,
         0,
@@ -58,7 +58,11 @@ def _intersection_over_union(
     return intersection / smaller if smaller else 0.0
 
 
-def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+def _letter_components(
+    image: np.ndarray,
+    *,
+    center_y_ratio: float = 0.72,
+) -> list[tuple[int, int, int, int]]:
     """Find wheel glyphs in either light-on-dark or dark-on-light themes.
 
     Wordscapes themes vary: some wheels show white glyphs on a dark translucent
@@ -67,7 +71,7 @@ def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
     """
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    wheel_mask = _wheel_region_mask(image)
+    wheel_mask = _wheel_region_mask(image, center_y_ratio)
 
     thresholds = (
         ("dark", (35, 45, 55, 65, 75, 85, 95, 105, 115)),
@@ -98,7 +102,7 @@ def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
                 center_y = y + box_height / 2
                 ellipse = (
                     ((center_x - width * 0.50) / (width * 0.29)) ** 2
-                    + ((center_y - height * 0.72) / (height * 0.145)) ** 2
+                    + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
                 )
                 if ellipse > 0.94:
                     continue
@@ -192,19 +196,31 @@ def detect_wheel_letters(
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
-    boxes = _letter_components(image)
-    letters: list[WheelLetter] = []
-    for x, y, box_width, box_height in boxes:
-        recognized = _read_single_glyph(
-            image, (x, y, box_width, box_height)
-        )
-        if recognized is None:
-            continue
-        letter, confidence = recognized
-        letters.append(WheelLetter(
-            letter, x, y, box_width, box_height, confidence
-        ))
+    # Wordscapes shifts the wheel vertically between layouts. Evaluate two
+    # compact wheel centers and keep the region with the strongest glyph set.
+    alternatives: list[list[WheelLetter]] = []
+    for center_y_ratio in (0.72, 0.755):
+        boxes = _letter_components(image, center_y_ratio=center_y_ratio)
+        letters: list[WheelLetter] = []
+        for x, y, box_width, box_height in boxes:
+            recognized = _read_single_glyph(
+                image, (x, y, box_width, box_height)
+            )
+            if recognized is None:
+                continue
+            letter, confidence = recognized
+            letters.append(WheelLetter(
+                letter, x, y, box_width, box_height, confidence
+            ))
+        letters.sort(key=lambda item: (item.center[1], item.center[0]))
+        alternatives.append(letters)
 
-    # Stable visual order. Duplicates are intentional and must be preserved.
-    letters.sort(key=lambda item: (item.center[1], item.center[0]))
-    return letters
+    # Prefer the candidate with more distinct glyph components, then higher
+    # combined OCR confidence. Duplicate letters remain separate components.
+    return max(
+        alternatives,
+        key=lambda items: (
+            len(items),
+            sum(item.confidence or 0.0 for item in items),
+        ),
+    )
