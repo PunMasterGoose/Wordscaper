@@ -164,3 +164,8 @@ navigation is not part of this first live test.
 
 Use of gameplay automation may be restricted by the game's publisher terms. This project
 is an experimental local tool; use it at your own discretion.
+
+
+### First-letter swipe reliability
+
+Native wheel swipes hold the initial touch for 140 ms and send an explicit position event before moving to the second glyph. This prevents the first letter from being skipped and a remaining suffix from being accepted as a bonus word.
