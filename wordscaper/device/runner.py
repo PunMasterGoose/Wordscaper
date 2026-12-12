@@ -135,6 +135,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 + ", ".join(f"{slot.slot_id}:{slot.length}" for slot in layout.slots),
                 flush=True,
             )
+            filled_tiles = [
+                tile for tile in layout.tiles.values() if tile.filled
+            ]
+            if filled_tiles:
+                recognized = " ".join(tile.letter or "?" for tile in sorted(
+                    filled_tiles, key=lambda item: (item.cell.row, item.cell.col)
+                ))
+                print(
+                    f"Prefilled cells {len(filled_tiles)} | letters {recognized}.",
+                    flush=True,
+                )
             if not report["solutions"]:
                 print("No complete crossword solution. " + " | ".join(report["contradictions"]), flush=True)
                 continue
