@@ -19,20 +19,24 @@ def save_debug_image(
     if image is None:
         raise FileNotFoundError(f"Could not read screenshot: {screenshot}")
     for cell, tile in layout.tiles.items():
+        color = (0, 220, 40) if tile.filled else (40, 220, 100)
         cv2.rectangle(
             image,
             (tile.x, tile.y),
             (tile.x + tile.width, tile.y + tile.height),
-            (40, 220, 100),
+            color,
             3,
         )
+        label = f"{cell.row},{cell.col}"
+        if tile.letter:
+            label += f"={tile.letter}"
         cv2.putText(
             image,
-            f"{cell.row},{cell.col}",
-            (tile.x + 5, tile.y + 22),
+            label,
+            (tile.x + 4, tile.y + 19),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (40, 220, 100),
+            0.48,
+            color,
             2,
             cv2.LINE_AA,
         )
