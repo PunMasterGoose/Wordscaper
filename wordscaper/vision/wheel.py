@@ -149,12 +149,13 @@ def _read_single_glyph(
     ]
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     enlarged = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    variants = [crop, enlarged]
-    for threshold in (80, 110, 140, 170, 200, 230):
-        _, binary = cv2.threshold(
-            enlarged, threshold, 255, cv2.THRESH_BINARY
-        )
-        variants.extend((binary, cv2.bitwise_not(binary)))
+    # A small set of complementary views is enough: raw crop, enlarged
+    # grayscale, and Otsu's two polarities. Avoid dozens of Tesseract launches
+    # per glyph on every scan.
+    _, otsu = cv2.threshold(
+        enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    variants = [crop, enlarged, otsu, cv2.bitwise_not(otsu)]
 
     readings: list[tuple[str, float]] = []
     for variant in variants:
