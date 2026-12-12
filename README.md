@@ -138,8 +138,11 @@ navigation is not part of this first live test.
   will not start. Follow the iPhone's on-device Developer Mode prompt and retry.
 - If the native video port is occupied, stop the other screen-stream process or use
   `--port 8766`.
-- If the crossword or wheel is not recognized, inspect `diagnostics/last_native_frame.png`
-  and `diagnostics/last_detection.png` and share them for calibration.
+- If the crossword is not recognized, inspect `diagnostics/current.png` and
+  `diagnostics/grid_failure.png`. The latter now shows both bright-tile and
+  dark-tile threshold masks for the live screen.
+- Grid detection supports Wordscapes' pale translucent crossword tiles over
+  textured backgrounds, while retaining the earlier dark-tile fallback.
 - A dictionary word is only a candidate. The game may reject uncommon words that ENABLE
   contains; unconfirmed swipes pause the solver.
 
