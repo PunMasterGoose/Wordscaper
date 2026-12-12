@@ -20,7 +20,10 @@ def analyze_image(
     lexicon: Lexicon | None = None,
 ):
     """Analyze a screenshot and return both the report and reusable geometry."""
-    layout = detect_grid(screenshot)
+    failure_debug_image = None
+    if debug_image is not None:
+        failure_debug_image = Path(debug_image).with_name("grid_failure.png")
+    layout = detect_grid(screenshot, failure_debug_image=failure_debug_image)
     wheel = detect_wheel_letters(screenshot, tesseract_cmd=tesseract_cmd)
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
