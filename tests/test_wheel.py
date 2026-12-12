@@ -57,3 +57,37 @@ def test_letter_wheel_reads_dark_letters_on_pale_translucent_wheel():
     assert sorted(item.letter for item in letters) == ["B", "H", "L", "S", "U"]
     assert min(item.confidence for item in letters if item.confidence is not None) >= 35
 
+
+def synthetic_forest_wheel_with_narrow_i():
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    noise = np.random.default_rng(19).normal(0, 6, (height, width))
+    image = np.stack((
+        40 + 12 * np.sin(xx / 47) + noise,
+        85 + 20 * np.sin(yy / 61) + noise,
+        42 + 10 * np.cos((xx + yy) / 73) + noise,
+    ), axis=2).clip(0, 255).astype(np.uint8)
+    overlay = image.copy()
+    cv2.circle(overlay, (360, 1124), 220, (220, 230, 222), -1, cv2.LINE_AA)
+    image = cv2.addWeighted(overlay, 0.82, image, 0.18, 0)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for letter, origin in [
+        ("I", (350, 990)),
+        ("T", (184, 1095)),
+        ("S", (475, 1095)),
+        ("G", (232, 1260)),
+        ("H", (420, 1260)),
+    ]:
+        cv2.putText(image, letter, origin, font, 3.0, (5, 5, 5), 10, cv2.LINE_AA)
+    # A center dot and a gift-like control sit outside the actual letter ring.
+    cv2.circle(image, (360, 1170), 18, (110, 110, 110), -1, cv2.LINE_AA)
+    cv2.rectangle(image, (590, 1240), (680, 1325), (15, 20, 220), -1)
+    return image
+
+
+def test_forest_wheel_reads_its_five_letters_without_rim_artifacts():
+    if not shutil.which("tesseract"):
+        pytest.skip("Tesseract executable is not installed.")
+    letters = detect_wheel_letters(synthetic_forest_wheel_with_narrow_i())
+    assert sorted(item.letter for item in letters) == ["G", "H", "I", "S", "T"]
+
