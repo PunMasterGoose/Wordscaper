@@ -497,6 +497,19 @@ def _layout_from_bright_boxes(
                 x, y, w, h = geometry["seed_cells"][cell_key]
                 cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
                 metrics = seed_metrics.get(cell_key)
+                if metrics is None or (
+                    metrics["edge"] < edge_threshold
+                    or metrics["inside"] < inside_threshold
+                    or metrics["p25"] < p25_threshold
+                ):
+                    # Text, bonus art, or a partial contour can shift a seed
+                    # box away from the true tile center. Re-sample the lattice.
+                    refined = _refine_bright_tile_center(
+                        gray, saturation, expected_x, expected_y, tile_size
+                    )
+                    if refined is None:
+                        continue
+                    cx, cy, metrics = refined
             else:
                 refined = _refine_bright_tile_center(
                     gray, saturation, expected_x, expected_y, tile_size
