@@ -494,7 +494,10 @@ def _layout_from_bright_boxes(
         if metrics is not None and (
             metrics["edge"] >= edge_threshold
             and metrics["inside"] >= inside_threshold
-            and metrics["p25"] >= p25_threshold
+            and (
+                metrics["p25"] >= p25_threshold
+                or metrics["edge"] >= edge_threshold * 1.6
+            )
         ):
             left_hits.append(row)
     if left_hits:
@@ -526,7 +529,10 @@ def _layout_from_bright_boxes(
                 if metrics is None or (
                     metrics["edge"] < edge_threshold
                     or metrics["inside"] < inside_threshold
-                    or metrics["p25"] < p25_threshold
+                    or (
+                        metrics["p25"] < p25_threshold
+                        and metrics["edge"] < edge_threshold * 1.6
+                    )
                 ):
                     # Text, bonus art, or a partial contour can shift a seed
                     # box away from the true tile center. Re-sample the lattice.
@@ -548,7 +554,10 @@ def _layout_from_bright_boxes(
                 if metrics is None or (
                     metrics["edge"] < edge_threshold
                     or metrics["inside"] < inside_threshold
-                    or metrics["p25"] < p25_threshold
+                    or (
+                        metrics["p25"] < p25_threshold
+                        and metrics["edge"] < edge_threshold * 1.6
+                    )
                 ):
                     continue
 
