@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from wordscaper.device.native_ios import Hotkeys, NativeIOS, PauseRequested, StopRequested
+from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.vision.analyze import analyze_image
 
