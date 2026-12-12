@@ -5,6 +5,7 @@ from pathlib import Path
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import solve_crossword
 from wordscaper.solver.lexicon import Lexicon
@@ -24,6 +25,9 @@ def analyze_image(
     if debug_image is not None:
         failure_debug_image = Path(debug_image).with_name("grid_failure.png")
     layout = detect_grid(screenshot, failure_debug_image=failure_debug_image)
+    layout = read_filled_tile_letters(
+        screenshot, layout, tesseract_cmd=tesseract_cmd
+    )
     wheel = detect_wheel_letters(screenshot, tesseract_cmd=tesseract_cmd)
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
@@ -36,6 +40,11 @@ def analyze_image(
     report = {
         "level": detect_level(screenshot, tesseract_cmd=tesseract_cmd),
         "letters": letters,
+        "filled_cells": {
+            f"{cell.row},{cell.col}": tile.letter
+            for cell, tile in layout.tiles.items()
+            if tile.filled
+        },
         "wheel": [
             {"letter": item.letter, "center": list(item.center), "confidence": item.confidence}
             for item in wheel
