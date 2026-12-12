@@ -22,3 +22,38 @@ def test_letter_wheel_keeps_duplicate_letters():
         pytest.skip("Tesseract executable is not installed.")
     letters = detect_wheel_letters(synthetic_wheel())
     assert sorted(item.letter for item in letters) == ["A", "L", "L", "W"]
+
+
+def synthetic_pale_wheel_with_dark_letters():
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(7)
+    noise = rng.normal(0, 8, (height, width))
+    blue = 35 + 18 * np.sin(xx / 45) + 8 * np.cos(yy / 38) + noise * 0.35
+    green = 85 + 38 * np.sin(xx / 57) + 22 * np.cos(yy / 71) + noise
+    red = 28 + 20 * np.sin((xx + yy) / 75) + noise * 0.45
+    image = np.stack((blue, green, red), axis=2).clip(0, 255).astype(np.uint8)
+
+    # Wordscapes' alternate theme: dark letters over a pale translucent wheel.
+    overlay = image.copy()
+    cv2.circle(overlay, (360, 1180), 220, (215, 225, 218), -1, cv2.LINE_AA)
+    image = cv2.addWeighted(overlay, 0.82, image, 0.18, 0)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for letter, origin in [
+        ("H", (328, 1065)),
+        ("L", (190, 1175)),
+        ("B", (476, 1175)),
+        ("S", (419, 1343)),
+        ("U", (233, 1345)),
+    ]:
+        cv2.putText(image, letter, origin, font, 3.2, (8, 8, 8), 10, cv2.LINE_AA)
+    return image
+
+
+def test_letter_wheel_reads_dark_letters_on_pale_translucent_wheel():
+    if not shutil.which("tesseract"):
+        pytest.skip("Tesseract executable is not installed.")
+    letters = detect_wheel_letters(synthetic_pale_wheel_with_dark_letters())
+    assert sorted(item.letter for item in letters) == ["B", "H", "L", "S", "U"]
+    assert min(item.confidence for item in letters if item.confidence is not None) >= 35
+
