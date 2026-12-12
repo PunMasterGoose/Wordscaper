@@ -117,7 +117,7 @@ def _letter_components(
     boxes: list[tuple[int, int, int, int]] = []
     for x, y, box_width, box_height, _, _, _ in candidates:
         box = (x, y, box_width, box_height)
-        if any(_intersection_over_union(box, kept) >= 0.35 for kept in boxes):
+        if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
             continue
         boxes.append(box)
 
