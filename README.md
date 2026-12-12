@@ -71,7 +71,7 @@ The test suite includes synthetic puzzles with different grid dimensions, repeat
 ## Native iPhone mode (USB)
 
 Wordscaper can connect directly to an iPhone over USB using the same PyMobileDevice3
-userspace tunnel, HEVC screen stream and Indigo digitizer input used by the user's
+iOS 27+ userspace tunnel, HEVC screen stream and Indigo digitizer input used by the user's
 Word Search Explorer setup. AirDroid and BLE are not used.
 
 ### One-time Windows setup
