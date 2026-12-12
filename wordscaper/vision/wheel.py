@@ -192,38 +192,48 @@ def _read_single_glyph(
     ]
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     enlarged = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    # A small set of complementary views is enough: raw crop, enlarged
-    # grayscale, and Otsu's two polarities. Avoid dozens of Tesseract launches
-    # per glyph on every scan.
     _, otsu = cv2.threshold(
         enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
-    variants = [crop, enlarged, otsu, cv2.bitwise_not(otsu)]
 
-    readings: list[tuple[str, float]] = []
-    for variant in variants:
-        for page_segmentation_mode in (13, 10):
-            config = (
-                f"--psm {page_segmentation_mode} "
+    # Tesseract expects dark ink on a light background. Pick the correct Otsu
+    # polarity from the crop's median instead of launching OCR on both.
+    primary = otsu if float(np.median(gray)) >= 127 else cv2.bitwise_not(otsu)
+    secondary = cv2.bitwise_not(primary)
+
+    def read(binary: np.ndarray, psm: int) -> tuple[str, float] | None:
+        data = pytesseract.image_to_data(
+            binary,
+            config=(
+                f"--psm {psm} "
                 "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            )
-            data = pytesseract.image_to_data(
-                variant,
-                config=config,
-                output_type=pytesseract.Output.DICT,
-            )
-            for text, confidence in zip(data["text"], data["conf"]):
-                value = text.strip().upper()
-                try:
-                    score = float(confidence)
-                except (TypeError, ValueError):
-                    continue
-                if len(value) == 1 and value.isalpha() and score >= min_confidence:
-                    readings.append((value, score))
+            ),
+            output_type=pytesseract.Output.DICT,
+        )
+        readings: list[tuple[str, float]] = []
+        for text, confidence in zip(data["text"], data["conf"]):
+            value = text.strip().upper()
+            try:
+                score = float(confidence)
+            except (TypeError, ValueError):
+                continue
+            if len(value) == 1 and value.isalpha() and score >= min_confidence:
+                readings.append((value, score))
+        return max(readings, key=lambda item: item[1]) if readings else None
 
-    if not readings:
-        return None
-    return max(readings, key=lambda item: item[1])
+    result = read(primary, 10)
+    if result is not None and result[1] >= 55:
+        return result
+
+    # Ambiguous glyphs get one fallback pass, not eight subprocess launches.
+    fallback = read(primary, 13)
+    if fallback is not None and (result is None or fallback[1] > result[1]):
+        result = fallback
+    if result is None or result[1] < 48:
+        fallback = read(secondary, 10)
+        if fallback is not None and (result is None or fallback[1] > result[1]):
+            result = fallback
+    return result
 
 
 
@@ -252,7 +262,8 @@ def detect_wheel_letters(
 
     # Wordscapes shifts the wheel vertically between layouts. Evaluate two
     # compact wheel centers and keep the region with the strongest glyph set.
-    alternatives: list[list[WheelLetter]] = []
+    # Start with the common wheel position. Only evaluate the alternate
+    # layout if fewer than five letters were recovered.
     for center_y_ratio in (0.72, 0.755):
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
         letters: list[WheelLetter] = []
@@ -267,12 +278,14 @@ def detect_wheel_letters(
                 letter, x, y, box_width, box_height, confidence
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
-        alternatives.append(letters)
+        if len(letters) >= 5:
+            return letters
+        if center_y_ratio == 0.72:
+            first_attempt = letters
 
-    # Prefer the candidate with more distinct glyph components, then higher
-    # combined OCR confidence. Duplicate letters remain separate components.
+    # Keep the best partial result when neither wheel position is complete.
     return max(
-        alternatives,
+        (first_attempt, letters),
         key=lambda items: (
             len(items),
             sum(item.confidence or 0.0 for item in items),
