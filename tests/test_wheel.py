@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.wheel import detect_wheel_letters, _letter_components, _read_single_glyph
 
 
 def synthetic_wheel():
@@ -88,6 +88,13 @@ def synthetic_forest_wheel_with_narrow_i():
 def test_forest_wheel_reads_its_five_letters_without_rim_artifacts():
     if not shutil.which("tesseract"):
         pytest.skip("Tesseract executable is not installed.")
-    letters = detect_wheel_letters(synthetic_forest_wheel_with_narrow_i())
-    assert sorted(item.letter for item in letters) == ["G", "H", "I", "S", "T"]
+    image = synthetic_forest_wheel_with_narrow_i()
+    letters = detect_wheel_letters(image)
+    boxes_72 = _letter_components(image, center_y_ratio=0.72)
+    reads_72 = [(box, _read_single_glyph(image, box)) for box in boxes_72]
+    boxes_755 = _letter_components(image, center_y_ratio=0.755)
+    reads_755 = [(box, _read_single_glyph(image, box)) for box in boxes_755]
+    assert sorted(item.letter for item in letters) == ["G", "H", "I", "S", "T"], (
+        f"letters={letters}; 0.72={reads_72}; 0.755={reads_755}"
+    )
 
