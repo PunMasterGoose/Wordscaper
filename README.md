@@ -8,7 +8,7 @@ The core idea is deliberately database-free: detect the currently visible tile g
 
 - Detects a changing crossword shape from occupied tile positions; no fixed level template.
 - Infers across/down word slots and exact slot lengths.
-- Segments each letter-wheel glyph separately, preserving duplicate letters.
+- Segments each letter-wheel glyph separately, preserving duplicate letters; supports both white-on-dark and dark-on-pale wheel themes.
 - Filters words by exact length and available letter counts.
 - Uses crossword intersections, arc consistency and minimum-remaining-values backtracking to find consistent fills.
 - Reports OCR coordinates and a JSON result for diagnostics.
@@ -154,6 +154,9 @@ navigation is not part of this first live test.
 - If the crossword is not recognized, inspect `diagnostics/current.png` and
   `diagnostics/grid_failure.png`. The latter now shows both bright-tile and
   dark-tile threshold masks for the live screen.
+- Wheel recognition supports both dark letters on a pale translucent wheel and
+  bright letters on a dark wheel. It isolates glyphs inside the wheel area and
+  filters low-confidence background artifacts.
 - Grid detection supports Wordscapes' pale translucent crossword tiles over
   textured backgrounds, while retaining the earlier dark-tile fallback.
 - A dictionary word is only a candidate. The game may reject uncommon words that ENABLE
