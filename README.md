@@ -18,7 +18,14 @@ This release is an offline puzzle-analysis tool. It does not tap, swipe, inject 
 ## Windows setup
 
 1. Install Python 3.10 or newer.
-2. Install Tesseract OCR for Windows and make sure `tesseract.exe` is on `PATH`. If it is not, pass its full path with `--tesseract-cmd`.
+2. Install Tesseract OCR for Windows. The easiest route is:
+
+```powershell
+winget install --id UB-Mannheim.TesseractOCR -e
+```
+
+   Wordscaper automatically checks `PATH` and the standard Windows install folders.
+   If you installed Tesseract somewhere custom, pass its full path with `--tesseract-cmd`.
 3. Open PowerShell in this folder:
 
 ```powershell
@@ -77,7 +84,13 @@ Word Search Explorer setup. AirDroid and BLE are not used.
 ### One-time Windows setup
 
 1. Install Python 3.10 or newer.
-2. Install Tesseract OCR for Windows and make sure `tesseract.exe` is on PATH.
+2. Install Tesseract OCR for Windows:
+
+```powershell
+winget install --id UB-Mannheim.TesseractOCR -e
+```
+
+   Wordscaper automatically checks `PATH` and the standard Windows install folders.
 3. Install project and native dependencies:
 
 ```powershell
