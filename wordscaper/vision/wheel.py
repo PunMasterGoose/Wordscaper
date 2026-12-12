@@ -28,10 +28,12 @@ def _wheel_region_mask(image: np.ndarray) -> np.ndarray:
     """Mask the lower-center wheel so forest texture and nearby controls are ignored."""
     height, width = image.shape[:2]
     mask = np.zeros((height, width), dtype=np.uint8)
+    # Tighter ellipse around the actual letter ring. The old mask reached
+    # the wheel rim, star button, gift overlay, and forest background.
     cv2.ellipse(
         mask,
-        (int(width * 0.50), int(height * 0.75)),
-        (int(width * 0.34), int(height * 0.17)),
+        (int(width * 0.50), int(height * 0.72)),
+        (int(width * 0.29), int(height * 0.145)),
         0,
         0,
         360,
@@ -50,8 +52,10 @@ def _intersection_over_union(
     ix0, iy0 = max(x, ox), max(y, oy)
     ix1, iy1 = min(x + w, ox + ow), min(y + h, oy + oh)
     intersection = max(0, ix1 - ix0) * max(0, iy1 - iy0)
-    union = w * h + ow * oh - intersection
-    return intersection / union if union else 0.0
+    smaller = min(w * h, ow * oh)
+    # Component fragments can overlap most of a real glyph without having a
+    # high IoU. Compare overlap against the smaller component to suppress them.
+    return intersection / smaller if smaller else 0.0
 
 
 def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -81,14 +85,22 @@ def _letter_components(image: np.ndarray) -> list[tuple[int, int, int, int]]:
             count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
             for index in range(1, count):
                 x, y, box_width, box_height, area = stats[index]
-                if not (0.018 * width <= box_width <= 0.21 * width):
+                if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
                     continue
-                if not (0.040 * height <= box_height <= 0.12 * height):
+                if not (0.040 * height <= box_height <= 0.10 * height):
                     continue
-                if area < 0.0008 * width * height:
+                if area < 0.0003 * width * height:
                     continue
                 aspect = box_width / max(box_height, 1)
-                if not (0.18 <= aspect <= 1.8):
+                if not (0.08 <= aspect <= 1.35):
+                    continue
+                center_x = x + box_width / 2
+                center_y = y + box_height / 2
+                ellipse = (
+                    ((center_x - width * 0.50) / (width * 0.29)) ** 2
+                    + ((center_y - height * 0.72) / (height * 0.145)) ** 2
+                )
+                if ellipse > 0.94:
                     continue
                 candidates.append((
                     int(x), int(y), int(box_width), int(box_height),
@@ -112,10 +124,20 @@ def _read_single_glyph(
     image: np.ndarray,
     box: tuple[int, int, int, int],
     *,
-    min_confidence: float = 35.0,
+    min_confidence: float = 45.0,
 ) -> tuple[str, float] | None:
     height, width = image.shape[:2]
     x, y, box_width, box_height = box
+
+    # A single narrow vertical stem is the Wordscapes uppercase I. Tesseract
+    # often drops it or calls it T, especially on a translucent wheel.
+    if (
+        box_height >= 0.045 * height
+        and box_width / max(box_height, 1) <= 0.25
+        and box_width <= 0.045 * width
+    ):
+        return "I", 95.0
+
     pad = max(8, int(round(width * 0.018)))
     crop = image[
         max(0, y - pad) : min(height, y + box_height + pad),
