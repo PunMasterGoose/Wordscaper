@@ -180,6 +180,21 @@ def consensus_assignments(solutions):
     }
 
 
+def unresolved_slot_patterns(layout, resolved_slot_ids=()):
+    """Return unfilled crossword slots that have not been safely resolved."""
+    resolved = set(resolved_slot_ids)
+    unresolved = {}
+    for slot in layout.slots:
+        if slot.slot_id in resolved:
+            continue
+        if not any(not layout.tiles[cell].filled for cell in slot.cells):
+            continue
+        unresolved[slot.slot_id] = "".join(
+            layout.tiles[cell].letter or "_" for cell in slot.cells
+        )
+    return unresolved
+
+
 def pil_to_bgr(frame):
     return cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2BGR)
 
@@ -285,17 +300,50 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 active_signature = signature
                 verified_slots.clear()
 
+            exhaustive = report.get("solutions_exhaustive", True)
             assignments = consensus_assignments(report["solutions"])
             if len(report["solutions"]) > 1:
+                count_prefix = "" if exhaustive else "At least "
+                cap_note = "" if exhaustive else " (search cap reached)"
                 print(
-                    f"{len(report['solutions'])} possible fills; {len(assignments)} "
-                    "word(s) agree across every returned solution.",
+                    f"{count_prefix}{len(report['solutions'])} possible fills{cap_note}.",
                     flush=True,
                 )
-            if not assignments:
-                print("Ambiguous dictionary result. No speculative swipe will be sent.", flush=True)
+            if not exhaustive:
+                print(
+                    "The solution search was capped. Partial consensus is not safe "
+                    "to swipe; no new word will be submitted.",
+                    flush=True,
+                )
+                unresolved = unresolved_slot_patterns(
+                    layout, resolved_slot_ids=verified_slots
+                )
+                if unresolved:
+                    print(
+                        "Unresolved entries: "
+                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
+                        + ". Not advancing.",
+                        flush=True,
+                    )
                 continue
 
+            if not assignments:
+                print("Ambiguous dictionary result. No speculative swipe will be sent.", flush=True)
+                unresolved = unresolved_slot_patterns(layout, resolved_slot_ids=verified_slots)
+                if unresolved:
+                    print(
+                        "Unresolved entries: "
+                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
+                        + ". Not advancing.",
+                        flush=True,
+                    )
+                continue
+
+            if len(report["solutions"]) > 1:
+                print(
+                    f"{len(assignments)} word(s) agree across every explored solution.",
+                    flush=True,
+                )
             slots_by_id = {slot.slot_id: slot for slot in layout.slots}
             ordered = sorted(assignments.items(), key=lambda item: (-slots_by_id[item[0]].length, item[0]))
             pending = [
@@ -315,7 +363,23 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
             if not pending:
-                print("All unambiguous words are verified. Advance to the next level, then press F12.", flush=True)
+                unresolved = unresolved_slot_patterns(
+                    layout,
+                    resolved_slot_ids=set(assignments) | verified_slots,
+                )
+                if unresolved:
+                    print(
+                        "Unresolved entries remain: "
+                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
+                        + ". No safe swipe is available; not advancing.",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "All detected crossword entries are filled or visually confirmed. "
+                        "Advance to the next level, then press F12.",
+                        flush=True,
+                    )
                 continue
 
             submitted = 0
@@ -369,11 +433,34 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     print(f"Test limit reached ({args.max_words} confirmed word(s)). Press F12 to continue.", flush=True)
                     break
 
-            remaining = [slot_id for slot_id, _ in ordered if slot_id not in verified_slots]
-            if not remaining:
-                print("All unambiguous crossword words confirmed. Advance manually, then press F12.", flush=True)
-            else:
-                print("Still unverified: " + ", ".join(remaining) + ". Press F12 to retry/rescan.", flush=True)
+            remaining = [
+                slot_id for slot_id, _ in ordered
+                if slot_id not in verified_slots
+                and not all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
+            ]
+            unresolved = unresolved_slot_patterns(
+                layout,
+                resolved_slot_ids=set(assignments) | verified_slots,
+            )
+            if remaining:
+                print(
+                    "Still unverified: " + ", ".join(remaining)
+                    + ". Press F12 to retry/rescan.",
+                    flush=True,
+                )
+            if unresolved:
+                print(
+                    "Still ambiguous: "
+                    + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
+                    + ". Not advancing.",
+                    flush=True,
+                )
+            if not remaining and not unresolved:
+                print(
+                    "All detected crossword entries are filled or visually confirmed. "
+                    "Advance manually, then press F12.",
+                    flush=True,
+                )
 
         except PauseRequested:
             print("Paused. Any held touch was released. Press F12 to resume or Esc to exit.", flush=True)
