@@ -20,6 +20,10 @@ from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.special import (
+    DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates,
+)
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -502,7 +506,7 @@ def _same_play_surface(reference, current, wheel, layout):
         correlation = np.mean((original-original.mean()) * (latest-latest.mean()))
         if correlation < .65 * original.std() * latest.std():
             return False
-    return all(_green_face(current, t) >= .35 for t in layout.tiles.values() if t.filled)
+    return layout is None or all(_green_face(current, t) >= .35 for t in layout.tiles.values() if t.filled)
 
 
 def _record_fill(layout, solutions, word, matched):
@@ -566,6 +570,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     rescan_next = perpetual and getattr(args, "_perpetual_active", False)
     retry_lost_match = True
     expected_next = None
+    drop_session = DropSession()
+    drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
     recovery_streak = 0
     attempted_words = {}
     attempt_board = None
@@ -600,6 +606,69 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame_started = time.perf_counter()
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
+                # Special puzzles have no crossword. Route them before
+                # normal completion, popup and grid detection.
+                if perpetual and attempt == 0:
+                    count = word_drop_count(frame, args.tesseract_cmd)
+                    if count is not None:
+                        if count > 0:
+                            wheel_drop = detect_wheel_letters(
+                                pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
+                            )
+                            if valid_drop_wheel(wheel_drop, frame):
+                                letters = "".join(sorted(g.letter for g in wheel_drop))
+                                drop_session.observe(letters, count)
+                                candidates = drop_candidates(
+                                    lexicon, letters, drop_frequencies, drop_session.attempted
+                                )
+                                if candidates:
+                                    word = candidates[0]
+                                    before = native.capture()
+                                    if (word_drop_count(before, args.tesseract_cmd) == count
+                                            and _same_play_surface(pil_to_bgr(frame), pil_to_bgr(before),
+                                                                   wheel_drop, None)):
+                                        drop_session.attempted.add(word)
+                                        print(f"Word Drop: {count} words left | trying {word}.", flush=True)
+                                        native.swipe_points(before, build_wheel_path(word, wheel_drop),
+                                                            guard=lambda: hotkeys.guard(stop))
+                                        deadline = time.monotonic() + 6
+                                        while time.monotonic() < deadline:
+                                            hotkeys.guard(stop)
+                                            after = native.capture()
+                                            remaining = word_drop_count(after, args.tesseract_cmd)
+                                            if remaining is not None and remaining < count:
+                                                drop_session.count = remaining
+                                                made_progress = True
+                                                print(f"Word Drop confirmed {word}; {remaining} left.", flush=True)
+                                                break
+                                            if remaining is None and detect_level_button(
+                                                pil_to_bgr(after), tesseract_cmd=args.tesseract_cmd
+                                            ) is not None:
+                                                made_progress = True
+                                                print("Word Drop returned to numbered levels.", flush=True)
+                                                break
+                                            time.sleep(.25)
+                                else:
+                                    print("Word Drop: all wheel candidates tried; waiting for a changed board.", flush=True)
+                            else:
+                                print("Word Drop wheel incomplete; refreshing scan.", flush=True)
+                        else:
+                            print("Word Drop: zero words left; waiting for results.", flush=True)
+                        level_complete = True
+                        break
+                    entry = word_drop_entry(frame, args.tesseract_cmd)
+                    if entry is not None:
+                        before = native.capture()
+                        confirmed = word_drop_entry(before, args.tesseract_cmd)
+                        if confirmed is not None:
+                            hotkeys.guard(stop)
+                            native.tap(before, confirmed)
+                            drop_session.reset()
+                            made_progress = True
+                            print("Opening Special Puzzle: Word Drop.", flush=True)
+                            wait_for_recovery(.8, lambda: hotkeys.guard(stop))
+                        level_complete = True
+                        break
                 finished = completion_level(frame, args.tesseract_cmd)
                 if finished is None and attempt == 0:
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),

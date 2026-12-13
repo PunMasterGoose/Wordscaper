@@ -1,0 +1,45 @@
+from types import SimpleNamespace
+from PIL import Image
+from wordscaper.vision import special
+from wordscaper.solver.lexicon import Lexicon
+import math
+
+
+def test_word_drop_screen_requires_specific_heading(monkeypatch):
+    image = Image.new("RGB", (709,1536))
+    monkeypatch.setattr(special, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    monkeypatch.setattr(special, "_read", lambda *a, **k: "SWORDSLEFT")
+    assert special.word_drop_count(image) == 5
+    monkeypatch.setattr(special, "_read", lambda *a, **k: "LEVEL23")
+    assert special.word_drop_count(image) is None
+
+
+def test_word_drop_entry_requires_both_labels(monkeypatch):
+    image = Image.new("RGB", (709,1536))
+    monkeypatch.setattr(special, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    values = iter(["SPECIALPUZZLE","WORDDROP"])
+    monkeypatch.setattr(special, "_read", lambda *a, **k: next(values))
+    assert special.word_drop_entry(image) == (354,1129)
+
+
+def test_word_drop_wheel_and_candidates():
+    frame = Image.new("RGB", (709,1536))
+    wheel = [SimpleNamespace(center=(354+165*math.cos(i*2*math.pi/7),
+                                     1105+165*math.sin(i*2*math.pi/7)))
+             for i in range(7)]
+    assert special.valid_drop_wheel(wheel, frame)
+    assert not special.valid_drop_wheel(wheel[:-1], frame)
+    lexicon = Lexicon(["PIRATES","PARTIES","PASTE","PAPER","PIE"])
+    assert special.drop_candidates(lexicon,"AEIPRST",{"PARTIES":2}, {"PIE"}) == [
+        "PARTIES","PIRATES","PASTE"
+    ]
+
+
+def test_drop_attempts_persist_until_new_round():
+    s = special.DropSession()
+    s.observe("AEIPRST", 5)
+    s.attempted.add("PIRATES")
+    s.observe("AEIPRST", 4)
+    assert s.attempted == {"PIRATES"}
+    s.observe("AEIPRST", 5)
+    assert not s.attempted
