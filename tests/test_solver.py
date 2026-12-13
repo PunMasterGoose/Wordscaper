@@ -74,14 +74,14 @@ def test_prefilled_cells_do_not_consume_wheel_letters():
             90,
             90,
             filled=cell.col in (0, 2),
-            letter={0: "B", 2: "A"}.get(cell.col),
+            letter={0: "B", 2: "T"}.get(cell.col),
         )
         for cell in occupied
     }
     layout = GridLayout(1, 4, tiles, build_slots(occupied))
     lexicon = Lexicon(["bats", "bags", "bass", "bast"])
 
-    result = solve_crossword(layout, "TS", lexicon)
+    result = solve_crossword(layout, "AS", lexicon)
 
     assert result.solutions == [{"A1.1": "BATS"}]
     assert result.candidates["A1.1"] == ["BATS"]
