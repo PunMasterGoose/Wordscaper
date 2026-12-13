@@ -103,19 +103,35 @@ class BankFirstState:
     attempted: set[str] = field(default_factory=set)
     confirmed: set[str] = field(default_factory=set)
     exhausted: bool = False
+    entry: dict | None = None
+    reference: np.ndarray | None = field(default=None, repr=False)
+    wheel: list = field(default_factory=list)
+    attempts: dict[str, int] = field(default_factory=dict)
+    completed: bool = False
+
+    def pending(self):
+        if self.entry is None or self.completed:
+            return []
+        return sorted(
+            (w.upper() for w in self.entry["answers"]
+             if w.upper() not in self.confirmed and self.attempts.get(w.upper(), 0) < 3),
+            key=lambda w: (self.attempts.get(w, 0), -len(w), w),
+        )
 
     def observe(self, level):
         if level != self.level:
+            self.reset()
             self.level = level
-            self.attempted.clear()
-            self.confirmed.clear()
-            self.exhausted = False
 
     def reset(self):
         self.level = None
         self.attempted.clear()
         self.confirmed.clear()
         self.exhausted = False
+        self.entry = self.reference = None
+        self.wheel.clear()
+        self.attempts.clear()
+        self.completed = False
 
 
 def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
@@ -128,36 +144,53 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     """
     start = time.perf_counter()
     reference = to_bgr(frame)
-    level = detect_level(reference,tesseract_cmd=tesseract_cmd)
-    if level is None:
-        return False,False,frame
-    state.observe(level)
-    if state.exhausted or not any(e.get("level") == level for e in entries):
-        return False,False,frame
-    wheel = detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd)
-    entry = exact_catalog_entry(entries,level,wheel)
-    if entry is None or not complete_wheel(wheel,reference):
-        return False,False,frame
+    # A transient header or wheel OCR failure must not erase a matched level.
+    # Reuse coordinates only when both visual anchors still agree.
+    if (state.entry is not None and state.reference is not None
+            and same_header(state.reference,reference)
+            and same_surface(state.reference,reference,state.wheel,None)):
+        level,entry,wheel = state.level,state.entry,state.wheel
+    else:
+        level = detect_level(reference,tesseract_cmd=tesseract_cmd)
+        if level is None or not any(e.get("level") == level for e in entries):
+            return False,False,frame
+        wheel = detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd)
+        entry = exact_catalog_entry(entries,level,wheel)
+        if entry is None or not complete_wheel(wheel,reference):
+            return False,False,frame
+        state.observe(level)
+        state.entry,state.reference,state.wheel = entry,reference,list(wheel)
     words = set(w.upper() for w in entry["answers"])
-    pending = sorted(words-state.attempted-state.confirmed,key=lambda w:(-len(w),w))
+    pending = state.pending()
     if not pending:
         state.exhausted = True
         return False,False,frame
+    state.exhausted = False
     print(f"Bank-first: Level {level} ({entry.get('pack')}) | "
           f"{len(pending)} known answers | lookup {time.perf_counter()-start:.2f}s.",flush=True)
     progress = False
     latest = frame
     for word in pending:
         guard()
+        # Animations can temporarily hide glyphs between accepted words.
+        # Wait for a stable play surface rather than abandoning the queue.
         before = native.capture()
-        image = to_bgr(before)
-        if not same_header(reference,image) or not same_surface(reference,image,wheel,None):
-            return True,progress,before
+        settle = time.monotonic()+1.5
+        while True:
+            guard()
+            image = to_bgr(before)
+            if same_header(reference,image) and same_surface(reference,image,wheel,None):
+                break
+            if time.monotonic() >= settle:
+                return True,progress,before
+            time.sleep(.10)
+            before = native.capture()
         before_green = green_squares(image)
         state.attempted.add(word)
+        state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
         native.swipe_points(before,build_path(word,wheel),guard=guard)
-        deadline = time.monotonic()+2.2
+        deadline = time.monotonic()+(5.0 if len(words-state.confirmed) == 1 else 2.5)
         latest = before
         previous = None
         accepted = False
@@ -172,7 +205,7 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             if not same_header(reference,current):
                 if completion_level(fresh,tesseract_cmd) == level:
                     state.confirmed.add(word)
-                    state.exhausted = True
+                    state.exhausted = state.completed = True
                     print(f"Bank-first: Level {level} complete.",flush=True)
                     return True,True,fresh
                 # Could be a transient animation or popup. Don't swipe again.
@@ -188,11 +221,11 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             progress = True
             print(f"Bank-first confirmed {word}; {len(state.confirmed)}/{len(words)} this session.",flush=True)
         else:
-            print(f"Bank-first: {word} not confirmed (possibly already filled); no repeat in fast pass.",flush=True)
+            print(f"Bank-first: {word} not confirmed (attempt {state.attempts[word]}/3); will recheck.",flush=True)
             # Never reuse coordinates after an unrecognized transition.
             if not same_header(reference,to_bgr(latest)):
                 return True,progress,latest
         time.sleep(.12)
-    state.exhausted = True
-    print("Bank-first pass finished. Checking results or using geometry fallback for unresolved entries.",flush=True)
+    state.exhausted = not bool(state.pending())
+    print("Bank-first pass finished. Checking results or retrying unresolved known answers.",flush=True)
     return True,progress,latest

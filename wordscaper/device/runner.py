@@ -398,8 +398,11 @@ def completion_level(frame, tesseract_cmd=None):
     prompt = white_text(.30, .777, .70, .824)
     if not .02 < prompt.mean() < .16:
         return None
-    heading = white_text(.16, .18, .84, .27)
-    if not .055 < heading.mean() < .32:
+    # Completion banners have appeared at both upper and central heights.
+    headings = [white_text(.16, .18, .84, .27),
+                white_text(.10, .34, .90, .47)]
+    headings = [mask for mask in headings if .025 < mask.mean() < .40]
+    if not headings:
         return None
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd:
@@ -413,8 +416,11 @@ def completion_level(frame, tesseract_cmd=None):
 
     if read(prompt) != "TAPTOSKIP":
         return None
-    match = re.fullmatch(r"LEVEL([1-9]\d{0,5})COMPLETE", read(heading))
-    return int(match.group(1)) if match else None
+    for heading in headings:
+        match = re.fullmatch(r"LEVEL([1-9]\d{0,5})COMPLETE", read(heading))
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def skip_completion(native, level, *, guard, tesseract_cmd=None):
@@ -702,6 +708,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     made_progress = made_progress or progressed
                     if handled:
+                        if bank_first_state.completed:
+                            expected_next = bank_first_state.level + 1
                         level_complete = True
                         break
                 if finished is None and (attempt == 0 or attempt == 1):
@@ -778,11 +786,25 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             )
                             made_progress = made_progress or progressed
                             if handled:
+                                if bank_first_state.completed:
+                                    expected_next = bank_first_state.level + 1
                                 level_complete = True
                                 break
                         # The numbered button was already rechecked and opened.
                         # Try the crossword first; unknown screens retain popup
                         # recovery on the next attempt.
+                if bank_first_enabled and bank_first_state.entry is not None:
+                    # An exact catalog match owns this level until a verified
+                    # transition, even if an animation hides the board.
+                    # Don't send it back into repeated full-grid OCR.
+                    if bank_first_state.exhausted:
+                        print("Bank-first: awaiting results or manual recovery; known-word retry budget exhausted.", flush=True)
+                    else:
+                        print("Bank-first: waiting for the matched level to stabilize; keeping pending answers.", flush=True)
+                    DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                    frame.save(DIAGNOSTICS / "bank_first_wait.png")
+                    level_complete = True
+                    break
                 DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
                 current_path = DIAGNOSTICS / "current.png"
                 frame.save(current_path)
