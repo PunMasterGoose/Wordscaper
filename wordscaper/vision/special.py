@@ -13,15 +13,18 @@ from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import WheelLetter
 
 
-def _read(frame, bounds, cmd, *, digits=False):
+def _read(frame, bounds, cmd, *, digits=False, white_only=False):
     w, h = frame.size
     x, y, x2, y2 = bounds
     crop = np.asarray(frame.crop((round(x*w), round(y*h), round(x2*w), round(y2*h))).convert("RGB"))
     gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-    mask = cv2.inRange(gray, 205, 255)
+    mask = cv2.inRange(crop.min(axis=2) if white_only else gray, 205, 255)
     if not .012 < np.mean(mask != 0) < .65:
         return ""
-    mask = cv2.resize(255-mask, None, fx=3 if digits else 2, fy=3 if digits else 2)
+    mask = 255-mask
+    if white_only:
+        mask = cv2.copyMakeBorder(mask,8,8,8,8,cv2.BORDER_CONSTANT,value=255)
+    mask = cv2.resize(mask, None, fx=3 if digits else 2, fy=3 if digits else 2)
     pytesseract.pytesseract.tesseract_cmd = cmd
     # pytesseract splits config using shlex (non-POSIX on Windows).
     # Keep every argument free of embedded quotes or whitespace.
@@ -29,6 +32,22 @@ def _read(frame, bounds, cmd, *, digits=False):
     config = ("--psm 10 -c tessedit_char_whitelist=0123456789" if digits
               else "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
     return "".join(pytesseract.image_to_string(mask, config=config).upper().split())
+
+
+# The home button moves with banner/layout changes. Keep both label crops
+# together so OCR cannot accidentally pair words from unrelated controls.
+_ENTRY_LAYOUTS = (
+    ((.27,.71,.73,.76),(.32,.76,.69,.79),.735),
+    ((.29,.685,.71,.717),(.32,.73,.69,.76),.701),
+)
+
+
+def _entry_green_score(frame, bounds):
+    w,h = frame.size
+    x,y,x2,y2 = bounds
+    patch = np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB"))
+    hsv = cv2.cvtColor(patch,cv2.COLOR_RGB2HSV)
+    return float(np.mean(cv2.inRange(hsv,(50,140,135),(95,255,255)) != 0))
 
 
 def special_screen_hints(frame):
@@ -43,7 +62,8 @@ def special_screen_hints(frame):
         hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
         return np.mean(cv2.inRange(hsv, lower, upper) != 0)
     wooden = fraction((.15,.137,.85,.158), (5,75,95), (35,255,255)) > .40
-    green = fraction((.28,.76,.72,.79), (35,100,100), (95,255,255)) > .35
+    green = any(_entry_green_score(frame, lower) > .35
+                for _,lower,_ in _ENTRY_LAYOUTS)
     return bool(wooden), bool(green)
 
 
@@ -65,11 +85,15 @@ def word_drop_entry(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
         return None
-    if _read(frame, (.27,.71,.73,.76), cmd) != "SPECIALPUZZLE":
-        return None
-    if _read(frame, (.32,.76,.69,.79), cmd) != "WORDDROP":
-        return None
-    return (round(frame.width*.50), round(frame.height*.735))
+    layouts = sorted(_ENTRY_LAYOUTS,
+                     key=lambda item: _entry_green_score(frame,item[1]),reverse=True)
+    for upper,lower,center_y in layouts:
+        if _read(frame,upper,cmd,white_only=True) != "SPECIALPUZZLE":
+            continue
+        if _read(frame,lower,cmd,white_only=True) != "WORDDROP":
+            continue
+        return (round(frame.width*.50),round(frame.height*center_y))
+    return None
 
 
 def valid_drop_wheel(wheel, frame):

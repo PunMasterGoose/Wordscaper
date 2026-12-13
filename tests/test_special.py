@@ -91,3 +91,24 @@ def test_special_color_hints_are_independent():
     assert special.special_screen_hints(frame) == (True,False)
     draw.rectangle((195,1167,515,1215),fill=(0,200,80))
     assert special.special_screen_hints(frame) == (True,True)
+
+
+def test_word_drop_entry_recognizes_raised_button(monkeypatch):
+    from PIL import ImageDraw
+    frame = Image.new("RGB",(720,1561),(40,90,40))
+    ImageDraw.Draw(frame).rectangle((230,1140,490,1186),fill=(16,222,103))
+    assert special.special_screen_hints(frame)[1]
+    monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    def read(frame,bounds,cmd,**kwargs):
+        assert kwargs["white_only"]
+        return {(.29,.685,.71,.717):"SPECIALPUZZLE",
+                (.32,.73,.69,.76):"WORDDROP"}.get(bounds,"")
+    monkeypatch.setattr(special,"_read",read)
+    assert special.word_drop_entry(frame) == (360,1094)
+
+
+def test_raised_button_requires_both_labels(monkeypatch):
+    frame = Image.new("RGB",(720,1561),(40,90,40))
+    monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    monkeypatch.setattr(special,"_read",lambda *a,**k:"WORDDROP")
+    assert special.word_drop_entry(frame) is None
