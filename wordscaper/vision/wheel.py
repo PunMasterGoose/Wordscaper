@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -176,7 +177,8 @@ def _read_single_glyph(
     height, width = image.shape[:2]
     x, y, box_width, box_height = box
 
-    # A single narrow vertical stem is the Wordscapes uppercase I.
+    # A single narrow vertical stem is the Wordscapes uppercase I. Tesseract
+    # often drops it or calls it T, especially on a translucent wheel.
     if (
         box_height >= 0.045 * height
         and box_width / max(box_height, 1) <= 0.25
@@ -194,51 +196,32 @@ def _read_single_glyph(
     _, otsu = cv2.threshold(
         enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
-
-    def read(binary: np.ndarray, psm: int) -> tuple[str, float] | None:
-        data = pytesseract.image_to_data(
-            binary,
-            config=(
-                f"--psm {psm} "
-                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            ),
-            output_type=pytesseract.Output.DICT,
-        )
-        readings: list[tuple[str, float]] = []
-        for text, confidence in zip(data["text"], data["conf"]):
-            value = text.strip().upper()
-            try:
-                score = float(confidence)
-            except (TypeError, ValueError):
-                continue
-            if len(value) == 1 and value.isalpha() and score >= min_confidence:
-                readings.append((value, score))
-        return max(readings, key=lambda item: item[1]) if readings else None
-
-    # Check both contrast polarities once. This avoids choosing the wrong
-    # polarity on pale translucent wheels while keeping the normal case cheap.
-    readings = [
-        read(otsu, 10),
-        read(cv2.bitwise_not(otsu), 10),
-    ]
-    usable = [item for item in readings if item is not None]
-    if len(usable) == 2 and usable[0][0] == usable[1][0]:
-        return max(usable, key=lambda item: item[1])
-    if len(usable) == 1 and usable[0][1] >= 72:
-        return usable[0]
-
-    # Only ambiguous glyphs pay for the alternate segmentation mode.
-    readings.extend([
-        read(otsu, 13),
-        read(cv2.bitwise_not(otsu), 13),
-    ])
+    # Evaluate both Otsu polarities with both single-glyph segmentation modes.
+    # Majority support avoids a single high-confidence but incorrect reading.
+    variants = [otsu, cv2.bitwise_not(otsu)]
     votes: dict[str, list[float]] = {}
-    for item in readings:
-        if item is not None:
-            votes.setdefault(item[0], []).append(item[1])
+    for variant in variants:
+        for psm in (10, 13):
+            data = pytesseract.image_to_data(
+                variant,
+                config=(
+                    f"--psm {psm} "
+                    "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                ),
+                output_type=pytesseract.Output.DICT,
+            )
+            for text, confidence in zip(data["text"], data["conf"]):
+                value = text.strip().upper()
+                try:
+                    score = float(confidence)
+                except (TypeError, ValueError):
+                    continue
+                if len(value) == 1 and value.isalpha() and score >= min_confidence:
+                    votes.setdefault(value, []).append(score)
+
     if not votes:
         return None
-    letter, scores = max(
+    best_letter, best_scores = max(
         votes.items(),
         key=lambda item: (
             len(item[1]),
@@ -246,7 +229,7 @@ def _read_single_glyph(
             max(item[1]),
         ),
     )
-    return letter, max(scores)
+    return best_letter, max(best_scores)
 
 
 
@@ -273,17 +256,18 @@ def detect_wheel_letters(
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
-    # Try the usual wheel position first. Stop once five clean glyphs are found.
+    # Wordscapes shifts the wheel vertically between layouts. Evaluate two
+    # compact wheel centers and keep the region with the strongest glyph set.
     alternatives: list[list[WheelLetter]] = []
     for center_y_ratio in (0.72, 0.755):
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
-        if len(boxes) < 4:
-            continue
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(boxes)))) as pool:
+            recognized_items = list(pool.map(
+                lambda box: _read_single_glyph(image, box),
+                boxes,
+            ))
         letters: list[WheelLetter] = []
-        for x, y, box_width, box_height in boxes:
-            recognized = _read_single_glyph(
-                image, (x, y, box_width, box_height)
-            )
+        for (x, y, box_width, box_height), recognized in zip(boxes, recognized_items):
             if recognized is None:
                 continue
             letter, confidence = recognized
@@ -292,11 +276,13 @@ def detect_wheel_letters(
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
         alternatives.append(letters)
-        if len(letters) == 5 and len(boxes) == 5:
+        # The first wheel center is the common layout. When it yields exactly
+        # five clean glyphs, another full OCR pass cannot improve the result.
+        if len(boxes) == 5 and len(letters) == 5:
             return letters
 
-    if not alternatives:
-        return []
+    # Prefer the candidate with more recognized glyphs, then stronger OCR
+    # support. Both positions are checked because some layouts shift the wheel.
     return max(
         alternatives,
         key=lambda items: (
