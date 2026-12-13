@@ -10,6 +10,7 @@ import numpy as np
 import pytesseract
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.wheel import WheelLetter
 
 
 def _read(frame, bounds, cmd, *, digits=False):
@@ -69,6 +70,43 @@ def valid_drop_wheel(wheel, frame):
     gaps = np.diff(np.r_[angles, angles[0]+2*np.pi])
     expected = 2*np.pi/len(wheel)
     return bool(gaps.min() > expected*.55 and gaps.max() < expected*1.45)
+
+
+def read_drop_wheel(frame, tesseract_cmd=None):
+    """Read bright, isolated glyphs on Word Drop's dark disc."""
+    cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
+    if not cmd:
+        return []
+    pytesseract.pytesseract.tesseract_cmd = cmd
+    gray = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+    region = np.zeros_like(gray)
+    cv2.ellipse(region, (round(w*.5), round(h*.72)),
+                (round(w*.29), round(h*.145)), 0, 0, 360, 255, -1)
+    binary = cv2.bitwise_and(cv2.inRange(gray, 205, 255), region)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+    wheel = []
+    for x, y, bw, bh, area in stats[1:count]:
+        if not (max(8,.012*w) <= bw <= .14*w and .040*h <= bh <= .10*h
+                and area >= .0003*w*h and .08 <= bw/bh <= 1.35):
+            continue
+        cx, cy = x+bw/2, y+bh/2
+        ring = ((cx-w*.5)/(w*.29))**2 + ((cy-h*.72)/(h*.145))**2
+        if not .30 <= ring <= .72:
+            continue
+        glyph = 255-binary[y:y+bh, x:x+bw]
+        glyph = cv2.copyMakeBorder(cv2.resize(glyph, None, fx=2, fy=2),
+                                   30,30,30,30,cv2.BORDER_CONSTANT,value=255)
+        if bw/bh <= .25:
+            letter = "I"
+        else:
+            letter = pytesseract.image_to_string(
+                glyph, config="--psm 8 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            ).strip().upper()
+        if not re.fullmatch("[A-Z]", letter):
+            return []
+        wheel.append(WheelLetter(letter, int(x), int(y), int(bw), int(bh), None))
+    return wheel if valid_drop_wheel(wheel, frame) else []
 
 
 def drop_candidates(lexicon, letters, frequencies, attempted):

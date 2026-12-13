@@ -43,3 +43,19 @@ def test_drop_attempts_persist_until_new_round():
     assert s.attempted == {"PIRATES"}
     s.observe("AEIPRST", 5)
     assert not s.attempted
+
+
+def test_dark_drop_wheel_uses_isolated_glyphs(monkeypatch):
+    import cv2
+    import numpy as np
+    from PIL import Image
+    image = np.full((1536,709,3), 25, np.uint8)
+    for i in range(7):
+        x = round(354+165*math.cos(i*2*math.pi/7))
+        y = round(1105+165*math.sin(i*2*math.pi/7))
+        cv2.rectangle(image,(x-22,y-32),(x+22,y+32),(255,255,255),-1)
+    monkeypatch.setattr(special, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    monkeypatch.setattr(special.pytesseract, "image_to_string", lambda *a, **k: "A")
+    wheel = special.read_drop_wheel(Image.fromarray(image))
+    assert len(wheel) == 7
+    assert all(g.letter == "A" for g in wheel)

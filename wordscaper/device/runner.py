@@ -22,7 +22,7 @@ from wordscaper.vision.popups import clear_popups
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.special import (
-    DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates,
+    DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
 )
 
 DIAGNOSTICS = Path("diagnostics")
@@ -612,9 +612,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     count = word_drop_count(frame, args.tesseract_cmd)
                     if count is not None:
                         if count > 0:
-                            wheel_drop = detect_wheel_letters(
-                                pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
-                            )
+                            wheel_drop = read_drop_wheel(frame, args.tesseract_cmd)
+                            if not wheel_drop:
+                                wheel_drop = detect_wheel_letters(
+                                    pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
+                                )
                             if valid_drop_wheel(wheel_drop, frame):
                                 letters = "".join(sorted(g.letter for g in wheel_drop))
                                 drop_session.observe(letters, count)
