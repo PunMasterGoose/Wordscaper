@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "puzzles": [
+    {
+      "id": "wordscapes-level-16-pine-4",
+      "level": 16,
+      "pack": "Pine 4",
+      "wheel": "GHIST",
+      "slot_lengths": [
+        3,
+        3,
+        3,
+        4,
+        4,
+        4,
+        5
+      ],
+      "required_filled_words": [
+        "HITS",
+        "ITS",
+        "SIGHT",
+        "THIS"
+      ],
+      "answers": [
+        "HIT",
+        "ITS",
+        "SIT",
+        "HITS",
+        "SIGH",
+        "THIS",
+        "SIGHT"
+      ],
+      "source": "https://wordscapesanswer.com/level-16/",
+      "source_note": "Unofficial Wordscapes answer reference; the wheel, answer lengths, and four already-filled words match the observed board."
+    }
+  ]
+}
