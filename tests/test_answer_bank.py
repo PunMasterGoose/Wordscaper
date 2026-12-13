@@ -284,3 +284,27 @@ def test_after_tin_projects_visible_slots_without_resubmitting_rip():
     assert _project_known_slots(raw, "INPRT", 17, path, active, 0) is None
     tiles[Cell(1, 0)] = replace(tiles[Cell(1, 0)], letter="N")
     assert _project_known_slots(raw, "INPRT", 17, path, active, 100) is None
+
+def test_level_18_blend_variant_after_den():
+    rows = ("..BLEND.", ".._...E.", ".._.__N_", "___._...", "._.._...", "._......")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, c*80, r*80, 75, 75,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    layout = GridLayout(6, 8, tiles, build_slots(tiles))
+    path = Path("data/wordscapes_answers.json")
+    assert layout.occupied_count == 19
+    assert match_answer_bank(layout, "BLAND", path) is None
+    match = match_answer_bank(layout, "BDELN", path)
+    assert match and match["level"] == 18
+    result = solve_crossword(layout, "BDELN", Lexicon(match["answers"]))
+    assert result.solutions == [{
+        "A1.1": "BLEND", "A3.1": "LEND", "A4.1": "BED",
+        "D2.1": "END", "D3.1": "BLED", "D5.1": "LED", "D7.1": "DEN",
+    }]
+    assert consensus_words(result.solutions) - completed_slot_words(layout) == {
+        "BED", "END", "LED", "BLED", "LEND"
+    }
