@@ -139,3 +139,15 @@ def test_wheel_detector_checks_banner_free_position(monkeypatch):
     assert calls == [0.755, 0.72, 0.79]
     assert "".join(item.letter for item in result) == "GHIST"
 
+
+
+def test_wide_wheel_glyph_is_not_dropped():
+    from wordscaper.vision.wheel import _letter_components
+    image = np.full((1561,720,3),210,np.uint8)
+    # Width 115 px exceeds the previous 100.8 px limit.
+    pts = np.array([(158,1030),(177,1030),(193,1095),(207,1048),
+                    (222,1048),(238,1095),(254,1030),(273,1030),
+                    (248,1115),(230,1115),(215,1071),(200,1115),(182,1115)])
+    cv2.fillPoly(image,[pts],(0,0,0))
+    boxes = _letter_components(image,center_y_ratio=.72)
+    assert any(w >= 110 and abs(x+w/2-215)<10 for x,y,w,h in boxes)

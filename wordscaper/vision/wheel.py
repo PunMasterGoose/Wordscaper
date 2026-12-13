@@ -106,14 +106,14 @@ def _letter_components(
         count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
         for index in range(1, count):
             x, y, box_width, box_height, area = stats[index]
-            if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
+            if not (max(8, 0.012 * width) <= box_width <= 0.18 * width):
                 continue
             if not (0.040 * height <= box_height <= 0.10 * height):
                 continue
             if area < 0.0003 * width * height:
                 continue
             aspect = box_width / max(box_height, 1)
-            if not (0.08 <= aspect <= 1.35):
+            if not (0.08 <= aspect <= 1.65):
                 continue
             center_x = x + box_width / 2
             center_y = y + box_height / 2
@@ -158,14 +158,14 @@ def _letter_components(
     count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
     for index in range(1, count):
         x, y, box_width, box_height, area = stats[index]
-        if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
+        if not (max(8, 0.012 * width) <= box_width <= 0.18 * width):
             continue
         if not (0.032 * height <= box_height <= 0.10 * height):
             continue
         if area < 0.0002 * width * height:
             continue
         aspect = box_width / max(box_height, 1)
-        if not (0.08 <= aspect <= 1.35):
+        if not (0.08 <= aspect <= 1.65):
             continue
         center_x = x + box_width / 2
         center_y = y + box_height / 2

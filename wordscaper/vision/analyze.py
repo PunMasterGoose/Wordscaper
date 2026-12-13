@@ -577,6 +577,8 @@ def analyze_image(
     if debug_image is not None:
         failure_debug_image = Path(debug_image).with_name("grid_failure.png")
     layout = detect_grid(image, failure_debug_image=failure_debug_image)
+    if layout.occupied_count < 4 or not any(s.length >= 3 for s in layout.slots):
+        raise ValueError("No connected crossword grid detected: implausibly small crossword; refreshing.")
     timings["grid"] = time.perf_counter() - started
 
     started = time.perf_counter()

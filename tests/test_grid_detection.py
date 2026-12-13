@@ -463,3 +463,24 @@ def test_fast_edge_refinement_matches_exhaustive_reference():
             assert _refine_bright_tile_center(gray,saturation,x,y,size) == (
                 None if best is None else best[1:]
             )
+
+
+def test_mixed_green_row_preserves_surrounding_pale_crossword():
+    from wordscaper.vision.grid import _mixed_green_layout, GridDetectionConfig
+    image = np.full((1561,720,3),(45,120,65),np.uint8)
+    rows = (".#.#...", "WEEKS..", ".#.#.#.", "...####", ".....#.")
+    for r,row in enumerate(rows):
+        for c,char in enumerate(row):
+            if char == ".":
+                continue
+            x,y = round(67+97.7*c),round(305+97.7*r)
+            color = (18,210,20) if char != "#" else (215,230,215)
+            cv2.rectangle(image,(x-45,y-45),(x+45,y+45),color,-1)
+            if char != "#":
+                cv2.putText(image,char,(x-24,y+23),cv2.FONT_HERSHEY_SIMPLEX,
+                            2,(255,255,255),5,cv2.LINE_AA)
+    layout = _mixed_green_layout(image,GridDetectionConfig())
+    assert layout is not None
+    assert layout.occupied_count == 15
+    assert sum(t.filled for t in layout.tiles.values()) == 5
+    assert sorted(s.length for s in layout.slots) == [3,3,4,4,5]

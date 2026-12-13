@@ -680,6 +680,84 @@ def _layout_from_bright_boxes(
 
 
 
+def _mixed_green_layout(image, cfg):
+    """Use saturated completed tiles as anchors, not the green background."""
+    h,w = image.shape[:2]
+    x0,x1 = int(w*cfg.x_min),int(w*cfg.x_max)
+    y0,y1 = int(h*cfg.y_min),int(h*cfg.y_max)
+    hsv = cv2.cvtColor(image[y0:y1,x0:x1],cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv,(50,190,150),(70,255,255))
+    mask = cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((3,3),np.uint8))
+    contours,_ = cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    green = []
+    for contour in contours:
+        x,y,bw,bh = cv2.boundingRect(contour)
+        if (cfg.min_tile_width_ratio*w <= bw <= cfg.max_tile_width_ratio*w
+                and cfg.min_tile_height_ratio*w <= bh <= cfg.max_tile_height_ratio*w
+                and .85 <= bw/bh <= 1.18
+                and cv2.contourArea(contour)/(bw*bh) >= .83):
+            green.append((x+x0,y+y0,bw,bh))
+    if len(green) < 3:
+        return None
+    size = float(np.median([min(bw,bh) for _,_,bw,bh in green]))
+    green = [b for b in green if all(.85*size <= v <= 1.15*size for v in b[2:])]
+    if len(green) < 3:
+        return None
+    # High thresholds preserve pale square contours without merging foliage.
+    pale = []
+    for threshold in (195,200,210,220):
+        pale.extend(b for b in _find_bright_tile_boxes(image,cfg,threshold)
+                    if all(.86*size <= v <= 1.14*size for v in b[2:]))
+    seeds = _deduplicate_boxes(green+pale)
+    geometry = _bright_grid_geometry(seeds,cfg)
+    if geometry is None:
+        return None
+    ox,oy = geometry["origin_x"],geometry["origin_y"]
+    px,py = geometry["pitch_x"],geometry["pitch_y"]
+    tw,th = geometry["tile_width"],geometry["tile_height"]
+    gray = cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
+    tiles = {}
+    for r in range(-1,geometry["rows"]+1):
+        for c in range(-1,geometry["cols"]+1):
+            x,y = round(ox+c*px),round(oy+r*py)
+            if not (x-tw/2 >= x0 and x+tw/2 <= x1
+                    and y-th/2 >= y0 and y+th/2 <= y1):
+                continue
+            filled = any(abs(x-(bx+bw/2)) < px*.18 and abs(y-(by+bh/2)) < py*.18
+                         for bx,by,bw,bh in green)
+            m = _tile_edge_metrics(gray,sat,x,y,size)
+            is_pale = (m is not None and m["inside"] >= 145
+                       and m["p25"] >= 155 and m["saturation"] <= 125
+                       and sum(v >= 25 for v in m["edge_sides"].values()) >= 3)
+            if not filled and not is_pale:
+                continue
+            cell = Cell(r,c)
+            tiles[cell] = Tile(cell,x-tw//2,y-th//2,tw,th,filled=filled)
+    if len(tiles) < 6 or sum(t.filled for t in tiles.values()) < 3:
+        return None
+    # Only return a single connected crossword with all cells participating.
+    root = next(iter(tiles))
+    seen, queue = {root}, [root]
+    while queue:
+        c = queue.pop()
+        for dr,dc in ((-1,0),(1,0),(0,-1),(0,1)):
+            n = Cell(c.row+dr,c.col+dc)
+            if n in tiles and n not in seen:
+                seen.add(n)
+                queue.append(n)
+    if len(seen) != len(tiles):
+        return None
+    from dataclasses import replace
+    r0,c0 = min(c.row for c in tiles),min(c.col for c in tiles)
+    tiles = {Cell(c.row-r0,c.col-c0):replace(t,cell=Cell(c.row-r0,c.col-c0))
+             for c,t in tiles.items()}
+    slots = build_slots(tiles)
+    if {c for s in slots for c in s.cells} != set(tiles):
+        return None
+    return GridLayout(max(c.row for c in tiles)+1,max(c.col for c in tiles)+1,tiles,slots)
+
+
 def _late_green_layout(image, cfg, pale_boxes):
     """Recover a nearly solved board from saturated green square anchors."""
     height, width = image.shape[:2]
@@ -896,9 +974,17 @@ def detect_grid(
         best_layout, best_score = layout, score
         best_threshold, best_polarity = "multi", "bright"
 
+    # A tiny dark-threshold match can be just two glyphs on a real board.
+    # Independently reconstruct mixed pale/green boards from stricter anchors.
+    mixed = _mixed_green_layout(image, cfg)
+    if mixed is not None and (best_layout is None or
+                             mixed.occupied_count > best_layout.occupied_count):
+        best_layout = mixed
+        best_threshold, best_polarity = "mixed-green-anchors", "bright"
+
     # Keep the usual detector for ordinary boards. If it fails, use a
     # separate late-game strategy that does not depend on pale edge contrast.
-    if best_layout is None:
+    if best_layout is None or best_layout.occupied_count < 4:
         late_layout = _late_green_layout(image, cfg, pale_boxes)
         if late_layout is not None:
             best_layout = late_layout
