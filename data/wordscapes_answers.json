@@ -31,7 +31,21 @@
         "SIGHT"
       ],
       "source": "https://wordscapesanswer.com/level-16/",
-      "source_note": "Unofficial Wordscapes answer reference; the wheel, answer lengths, and four already-filled words match the observed board."
+      "source_note": "Unofficial Wordscapes answer reference; the wheel, answer lengths, and four already-filled words match the observed board.",
+      "progress_signatures": [
+        {
+          "id": "after-sigh",
+          "tile_count": 5,
+          "slot_patterns": {
+            "A3.1": "_I_",
+            "D3.1": "___"
+          },
+          "remaining_answers": [
+            "HIT",
+            "SIT"
+          ]
+        }
+      ]
     }
   ]
 }
