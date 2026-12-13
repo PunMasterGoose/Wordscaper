@@ -18,6 +18,7 @@ from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
+from wordscaper.vision.popups import clear_popups
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 
 DIAGNOSTICS = Path("diagnostics")
@@ -418,9 +419,13 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
         native.tap(current, (current.width // 2, round(current.height * .80)))
         print(f"Level {level} complete. Skipped the results animation.", flush=True)
     deadline = time.monotonic() + 8
+    check_popup = time.monotonic() + .8
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
+        if time.monotonic() >= check_popup:
+            current = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd)
+            check_popup = time.monotonic() + 1.5
         button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
         if button is not None:
             if button.level == level + 1:
@@ -555,6 +560,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
                 finished = completion_level(frame, args.tesseract_cmd)
+                if finished is None and attempt == 0:
+                    cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
+                                           tesseract_cmd=args.tesseract_cmd)
+                    if cleared is not frame:
+                        frame = cleared
+                        finished = completion_level(frame, args.tesseract_cmd)
                 if automatic_rescan and expected_next is not None and finished is None:
                     # The final tile can turn green before the results animation.
                     # Poll for navigation before spending seconds on another grid.
@@ -604,6 +615,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         active_completed_words.clear()
                         verified_words.clear()
                         print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
+                        frame = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
+                                             tesseract_cmd=args.tesseract_cmd)
                 DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
                 current_path = DIAGNOSTICS / "current.png"
                 frame.save(current_path)
@@ -911,6 +924,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         print("Press F12 to skip the results animation.", flush=True)
                         pending_words = []
                         break
+                    if args.max_words == 0:
+                        cleared = clear_popups(native, after, guard=lambda: hotkeys.guard(stop),
+                                               tesseract_cmd=args.tesseract_cmd)
+                        if cleared is not after:
+                            rescan_next = True
+                            break
                     before.save(DIAGNOSTICS / "last_unverified_before.png")
                     after.save(DIAGNOSTICS / "last_unverified_after.png")
                     print(
