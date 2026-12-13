@@ -5,7 +5,11 @@ import numpy as np
 from PIL import Image
 
 from wordscaper.device.native_ios import NativeIOS
-from wordscaper.device.runner import build_wheel_path, verify_slot_changed
+from wordscaper.device.runner import (
+    build_wheel_path,
+    unresolved_slot_patterns,
+    verify_slot_changed,
+)
 from wordscaper.models import Cell, GridLayout, Tile, WordSlot
 
 
@@ -96,3 +100,35 @@ def test_tile_change_verification_rejects_unchanged_frame():
     layout = GridLayout(1, 1, {cell: Tile(cell, 30, 30, 160, 160)}, [])
     slot = WordSlot("A1.1", "across", (cell,))
     assert not verify_slot_changed(before, before.copy(), layout, slot)["accepted"]
+
+def test_unresolved_entries_are_not_treated_as_completed():
+    occupied = {
+        Cell(0, 0), Cell(0, 1),
+        Cell(1, 0), Cell(2, 0),
+        Cell(0, 3), Cell(1, 3), Cell(2, 3), Cell(3, 3),
+    }
+    filled_letters = {
+        Cell(0, 1): "I",
+        Cell(0, 3): "S",
+    }
+    tiles = {
+        cell: Tile(
+            cell, cell.col * 100, cell.row * 100, 90, 90,
+            filled=cell in filled_letters,
+            letter=filled_letters.get(cell),
+        )
+        for cell in occupied
+    }
+    layout = GridLayout(4, 4, tiles, build_slots(occupied))
+
+    unresolved = unresolved_slot_patterns(layout)
+
+    assert unresolved == {
+        "A1.1": "_I",
+        "D1.1": "___",
+        "D4.1": "S___",
+    }
+    assert unresolved_slot_patterns(layout, {"A1.1"}) == {
+        "D1.1": "___",
+        "D4.1": "S___",
+    }
