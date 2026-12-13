@@ -13,6 +13,7 @@ from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLos
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words
 from wordscaper.vision.analyze import analyze_image
+from wordscaper.vision.grid import detect_grid
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -234,15 +235,73 @@ def word_slot_options(solutions):
 
 
 def verify_any_slot_changed(before_bgr, after_bgr, layout, slots) -> dict:
-    """Accept a word fill if any slot it can occupy visibly becomes completed."""
+    """Verify a word by tile-color change or by the game removing solved cells."""
     checks = {
         slot.slot_id: verify_slot_changed(before_bgr, after_bgr, layout, slot)
         for slot in slots
     }
     matched = [slot_id for slot_id, result in checks.items() if result["accepted"]]
+    if matched:
+        return {
+            "accepted": True,
+            "mode": "tile-change",
+            "matched_slot_ids": matched,
+            "checks": checks,
+        }
+
+    # Some Wordscapes builds remove solved entries from the visible board
+    # instead of leaving the cells green. Compare detected tile centers.
+    try:
+        after_layout = detect_grid(after_bgr)
+    except (ValueError, cv2.error):
+        after_layout = None
+
+    if after_layout is not None and after_layout.occupied_count < layout.occupied_count:
+        after_centers = [tile.center for tile in after_layout.tiles.values()]
+        for slot in slots:
+            expected = [
+                cell for cell in slot.cells
+                if not layout.tiles[cell].filled
+            ]
+            if not expected:
+                continue
+            missing = []
+            for cell in expected:
+                old_tile = layout.tiles[cell]
+                tolerance = max(8.0, min(old_tile.width, old_tile.height) * 0.42)
+                still_present = any(
+                    math.dist(old_tile.center, center) <= tolerance
+                    for center in after_centers
+                )
+                if not still_present:
+                    missing.append(f"{cell.row},{cell.col}")
+            required = max(1, math.ceil(len(expected) * 0.60))
+            if len(missing) >= required:
+                checks[slot.slot_id].update({
+                    "accepted": True,
+                    "grid_cells_removed": missing,
+                    "grid_cells_required": required,
+                    "grid_tiles_before": layout.occupied_count,
+                    "grid_tiles_after": after_layout.occupied_count,
+                })
+
+    matched = [
+        slot_id for slot_id, result in checks.items()
+        if result["accepted"] and "grid_cells_removed" in result
+    ]
+    if matched:
+        return {
+            "accepted": True,
+            "mode": "grid-shrink",
+            "matched_slot_ids": matched,
+            "grid_tiles_before": layout.occupied_count,
+            "grid_tiles_after": after_layout.occupied_count,
+            "checks": checks,
+        }
     return {
-        "accepted": bool(matched),
-        "matched_slot_ids": matched,
+        "accepted": False,
+        "mode": None,
+        "matched_slot_ids": [],
         "checks": checks,
     }
 
