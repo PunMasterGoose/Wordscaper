@@ -66,6 +66,20 @@ For each detected slot of length `N`, the lexicon returns only words where:
 
 For example, wheel `ALLW` yields four-letter candidates such as `WALL` and three-letter candidates such as `ALL` and `LAW`; a candidate needing two Ws is rejected. Crossing cells then constrain the candidate domains until a consistent fill is found.
 
+## Wordscapes answer bank
+
+A small, signature-matched answer bank lives at `data/wordscapes_answers.json`.
+It currently includes a verified Pine 4 / Level 16 entry. A match requires the
+wheel letters, the complete set of slot lengths, and several already-filled
+words to agree; matching the wheel alone is deliberately insufficient.
+
+When a known entry matches, the solver restricts candidates to that puzzle's
+main answers. It also treats answers as distinct across slots. During play, a
+word shared by every remaining valid solution can be submitted even if its
+exact slot assignment is ambiguous; visual verification checks every slot that
+word could occupy. The answer bank is a growing seed, not yet a complete
+database of all Wordscapes levels.
+
 ## Dictionary notes
 
 The default download is ENABLE, a broad public-domain English word list. It is not the game's official dictionary, so dictionary membership is a candidate, not a guarantee that the game accepts the word. See [`data/SOURCES.md`](data/SOURCES.md).
