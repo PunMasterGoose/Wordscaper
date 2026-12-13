@@ -726,6 +726,12 @@ def detect_grid(
     bright_boxes: list[tuple[int, int, int, int]] = []
     for threshold in cfg.bright_threshold_values:
         bright_boxes.extend(_find_bright_tile_boxes(image, cfg, threshold))
+
+    # A successful swipe can leave only one or two pale cells on the board.
+    # At that point pale cells alone cannot anchor the lattice. Use the green
+    # completed tiles as equal geometric evidence, then classify each lattice
+    # position by its local color in _layout_from_bright_boxes.
+    bright_boxes.extend(_find_green_tile_boxes(image, cfg))
     bright_boxes = _deduplicate_boxes(bright_boxes)
     layout, score = _layout_from_bright_boxes(image, bright_boxes, cfg)
     if layout is not None and score > best_score:
