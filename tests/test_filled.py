@@ -5,6 +5,7 @@ import shutil
 
 from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.models import Cell, GridLayout, Tile, build_slots
+from wordscaper.device.runner import verify_slot_changed
 
 
 def synthetic_green_word():
@@ -62,4 +63,50 @@ def test_reads_revealed_black_i_and_completed_green_word_this():
     assert [result.tiles[Cell(0, col)].letter for col in range(4)] == ["T", "H", "I", "S"]
     assert result.tiles[Cell(1, 0)].letter == "I"
     assert not result.tiles[Cell(1, 0)].filled
+
+
+def synthetic_five_cell_slot():
+    image = np.full((130, 510, 3), (70, 90, 88), dtype=np.uint8)
+    tiles = {}
+    for col in range(5):
+        x, y, size = 8 + col * 100, 20, 88
+        cv2.rectangle(image, (x, y), (x + size, y + size), (215, 230, 225), -1)
+        cell = Cell(0, col)
+        tiles[cell] = Tile(cell, x, y, size, size, filled=False)
+    return image, GridLayout(1, 5, tiles, build_slots(tiles))
+
+
+def test_swipe_verification_rejects_one_changed_cell_out_of_five():
+    before, layout = synthetic_five_cell_slot()
+    after = before.copy()
+    tile = layout.tiles[Cell(0, 0)]
+    cv2.rectangle(
+        after,
+        (tile.x, tile.y),
+        (tile.x + tile.width, tile.y + tile.height),
+        (18, 205, 20),
+        -1,
+    )
+    result = verify_slot_changed(before, after, layout, layout.slots[0])
+    assert result["changed_cells"] == 1
+    assert result["required_cells"] == 3
+    assert not result["accepted"]
+
+
+def test_swipe_verification_accepts_majority_green_transition():
+    before, layout = synthetic_five_cell_slot()
+    after = before.copy()
+    for col in range(4):
+        tile = layout.tiles[Cell(0, col)]
+        cv2.rectangle(
+            after,
+            (tile.x, tile.y),
+            (tile.x + tile.width, tile.y + tile.height),
+            (18, 205, 20),
+            -1,
+        )
+    result = verify_slot_changed(before, after, layout, layout.slots[0])
+    assert result["green_cells_changed"] == 4
+    assert result["required_cells"] == 3
+    assert result["accepted"]
 
