@@ -170,3 +170,28 @@ def test_grid_shrink_confirms_word_removed_from_board(monkeypatch):
     assert result["matched_slot_ids"] == ["A3.1"]
     assert result["checks"]["A3.1"]["grid_tiles_before"] == 5
     assert result["checks"]["A3.1"]["grid_tiles_after"] == 3
+
+def test_live_verifier_waits_for_green_frames_without_grid_detection(monkeypatch):
+    import wordscaper.device.runner as runner
+    before = np.full((120, 320, 3), 220, dtype=np.uint8)
+    cells = {Cell(0, i): Tile(Cell(0, i), i*100, 10, 80, 80) for i in range(3)}
+    layout = GridLayout(1, 3, cells, build_slots(cells))
+    after = before.copy()
+    for tile in cells.values():
+        after[tile.y:tile.y+tile.height, tile.x:tile.x+tile.width] = (18,205,20)
+    frame = Image.fromarray(cv2.cvtColor(before, cv2.COLOR_BGR2RGB))
+    filled = Image.fromarray(cv2.cvtColor(after, cv2.COLOR_BGR2RGB))
+    class Native:
+        def __init__(self):
+            self.frames = iter([frame.copy(), filled])
+        def capture_fresh(self, previous, timeout):
+            return next(self.frames)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Full grid detection must not run inside verification")
+    monkeypatch.setattr(runner, "detect_grid", forbidden)
+    latest, result = runner.wait_for_any_slot_confirmation(
+        Native(), frame, before, layout, layout.slots, timeout=1, poll_interval=0)
+    assert latest is filled
+    assert result["accepted"]
+    assert result["mode"] == "green-fill"
+
