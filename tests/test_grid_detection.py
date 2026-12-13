@@ -333,3 +333,82 @@ def test_detects_sparse_late_game_board_with_only_three_pale_seeds():
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
     assert sum(tile.filled for tile in layout.tiles.values()) == 17
     assert sum(not tile.filled for tile in layout.tiles.values()) == 3
+
+def synthetic_post_hit_board_with_forest_false_edges():
+    """One icon-covered tile plus two bright foliage edges near empty cells."""
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(314)
+    noise = rng.normal(0, 5, (height, width))
+    image = np.stack((
+        78 + 7 * np.sin(xx / 43) + noise,
+        100 + 9 * np.sin(yy / 59) + noise,
+        103 + 7 * np.cos((xx + yy) / 73) + noise,
+    ), axis=2).clip(0, 255).astype(np.uint8)
+
+    xs = [64, 150, 236, 322, 408, 494, 580, 666]
+    ys = [286, 372, 458, 544, 630, 716]
+    pale = {(2, 0)}
+    green = {
+        (0, 2), (1, 2),
+        (2, 1), (2, 2), (2, 4), (2, 5), (2, 6), (2, 7),
+        (3, 1), (3, 5), (3, 7),
+        (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 7),
+        (5, 5), (5, 7),
+    }
+    letters = {
+        (0, 2): "H", (1, 2): "I",
+        (2, 1): "I", (2, 2): "T", (2, 4): "T", (2, 5): "H",
+        (2, 6): "I", (2, 7): "S",
+        (3, 1): "T", (3, 5): "I", (3, 7): "I",
+        (4, 1): "S", (4, 2): "I", (4, 3): "G", (4, 4): "H",
+        (4, 5): "T", (4, 7): "G", (5, 5): "S", (5, 7): "H",
+    }
+    for row, col in pale | green:
+        cx, cy = xs[col], ys[row]
+        if (row, col) in green:
+            cv2.rectangle(
+                image, (cx - 40, cy - 40), (cx + 40, cy + 40),
+                (18, 205, 20), -1, cv2.LINE_AA,
+            )
+            cv2.putText(
+                image, letters[(row, col)], (cx - 18, cy + 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 2.0, (250, 250, 250), 5, cv2.LINE_AA,
+            )
+        else:
+            cv2.rectangle(
+                image, (cx - 40, cy - 40), (cx + 40, cy + 40),
+                (215, 230, 225), -1, cv2.LINE_AA,
+            )
+            # A butterfly obscures the tile face, but its square perimeter remains.
+            cv2.ellipse(image, (cx - 12, cy - 2), (17, 28), 25, 0, 360, (35, 35, 205), -1)
+            cv2.ellipse(image, (cx + 12, cy - 2), (17, 28), -25, 0, 360, (35, 35, 205), -1)
+            cv2.line(image, (cx, cy - 13), (cx, cy + 15), (20, 20, 20), 4)
+
+    # These two L-shaped highlights are bright enough to fool an aggregate
+    # edge score, but they are foliage, not square tile faces.
+    for row, col in ((1, 1), (1, 5)):
+        cx, cy = xs[col], ys[row]
+        cv2.rectangle(
+            image, (cx - 38, cy - 38), (cx + 38, cy - 32),
+            (215, 230, 225), -1,
+        )
+        cv2.rectangle(
+            image, (cx - 38, cy - 38), (cx - 32, cy + 38),
+            (215, 230, 225), -1,
+        )
+        cv2.ellipse(
+            image, (cx - 8, cy + 5), (18, 22), 15, 0, 360,
+            (165, 190, 170), -1,
+        )
+    return image
+
+
+def test_post_hit_board_rejects_foliage_edges_without_losing_icon_covered_tile():
+    image = synthetic_post_hit_board_with_forest_false_edges()
+    layout = detect_grid(image)
+
+    assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
+    assert sum(tile.filled for tile in layout.tiles.values()) == 19
+    assert sum(not tile.filled for tile in layout.tiles.values()) == 1
