@@ -432,7 +432,7 @@ def _is_green_filled_tile(
         & (saturation >= 150) & (value >= 140)
     )
     return (
-        float(np.mean(green)) >= 0.68
+        float(np.mean(green)) >= 0.60
         and float(np.mean(saturation)) >= 150.0
         and float(np.mean(value)) >= 150.0
     )
