@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
+
+import pytesseract
 import time
 from collections import Counter
 from pathlib import Path
@@ -15,6 +18,7 @@ from wordscaper.solver.answer_bank import completed_slot_words
 from wordscaper.vision.analyze import analyze_image
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
+from wordscaper.vision.tesseract import resolve_tesseract_cmd
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -373,6 +377,61 @@ def save_swipe_path(image, word: str, points, output: Path) -> None:
     cv2.imwrite(str(output), canvas)
 
 
+def completion_level(frame, tesseract_cmd=None):
+    """Require both the numbered completion heading and the skip prompt."""
+    w, h = frame.size
+    if w >= h:
+        return None
+
+    def white_text(left, top, right, bottom):
+        crop = frame.crop((int(w*left), int(h*top), int(w*right), int(h*bottom)))
+        return np.asarray(crop.convert("RGB")).min(axis=2) > 210
+
+    prompt = white_text(.30, .777, .70, .824)
+    if not .02 < prompt.mean() < .16:
+        return None
+    heading = white_text(.16, .18, .84, .27)
+    if not .055 < heading.mean() < .32:
+        return None
+    cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
+    if not cmd:
+        return None
+    pytesseract.pytesseract.tesseract_cmd = cmd
+
+    def read(mask):
+        binary = np.where(mask, 0, 255).astype(np.uint8)
+        text = pytesseract.image_to_string(binary, config="--psm 6")
+        return "".join(text.upper().split())
+
+    if read(prompt) != "TAPTOSKIP":
+        return None
+    match = re.fullmatch(r"LEVEL([1-9]\d{0,5})COMPLETE", read(heading))
+    return int(match.group(1)) if match else None
+
+
+def skip_completion(native, level, *, guard, tesseract_cmd=None):
+    """Tap once after rechecking. Only return a verified next-level screen."""
+    guard()
+    current = native.capture()
+    if completion_level(current, tesseract_cmd) == level:
+        guard()
+        native.tap(current, (current.width // 2, round(current.height * .80)))
+        print(f"Level {level} complete. Skipped the results animation.", flush=True)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        guard()
+        current = native.capture()
+        button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
+        if button is not None:
+            if button.level == level + 1:
+                return current
+            break
+        time.sleep(.18)
+    print(f"Level {level} complete. Waiting for LEVEL {level + 1}. Press F12 when ready.",
+          flush=True)
+    return None
+
+
 def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None):
     """Tap a recognized level button once and wait for its outline to vanish."""
     button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
@@ -447,7 +506,21 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame_started = time.perf_counter()
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
-                if attempt == 0 and automatic_rescan:
+                finished = completion_level(frame, args.tesseract_cmd)
+                if finished is not None:
+                    active_signature = active_answer_bank = None
+                    active_completed_words.clear()
+                    verified_words.clear()
+                    frame = skip_completion(
+                        native, finished, guard=lambda: hotkeys.guard(stop),
+                        tesseract_cmd=args.tesseract_cmd,
+                    )
+                    if frame is None or args.max_words != 0:
+                        if frame is not None:
+                            print(f"Press F12 to open LEVEL {finished + 1}.", flush=True)
+                        level_complete = True
+                        break
+                elif attempt == 0 and automatic_rescan:
                     button = detect_level_button(
                         pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
                     )
@@ -455,11 +528,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         print(f"Next level button: LEVEL {button.level}. Press F12 to open.", flush=True)
                         level_complete = True
                         break
-                if attempt == 0:
+                if attempt == 0 or finished is not None:
                     frame, opened_level = open_level_if_visible(
                         native, frame, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,
                     )
+                    if finished is not None and opened_level is None:
+                        print("Next level button changed. Press F12 to rescan.", flush=True)
+                        level_complete = True
+                        break
                     if opened_level is not None:
                         active_signature = None
                         active_answer_bank = None
@@ -483,6 +560,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     break
                 except ValueError as exc:
+                    # The board can disappear while the slow analysis is running.
+                    if args.max_words == 0 and completion_level(native.capture(), args.tesseract_cmd):
+                        rescan_next = True
+                        level_complete = True
+                        break
                     if "No connected crossword grid detected" not in str(exc):
                         raise
                     if active_answer_bank is not None:
@@ -724,6 +806,16 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     encoding="utf-8",
                 )
                 if not verification["accepted"]:
+                    # The last word can transition directly to the results screen.
+                    finished = completion_level(after, args.tesseract_cmd)
+                    if finished is not None:
+                        print(f"Level {finished} complete after {word}.", flush=True)
+                        if args.max_words == 0:
+                            rescan_next = True
+                            break
+                        print("Press F12 to skip the results animation.", flush=True)
+                        pending_words = []
+                        break
                     before.save(DIAGNOSTICS / "last_unverified_before.png")
                     after.save(DIAGNOSTICS / "last_unverified_after.png")
                     print(
