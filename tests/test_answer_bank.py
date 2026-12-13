@@ -158,3 +158,29 @@ def test_level_16_partial_board_leaves_only_hit_and_sit():
     assert len(result.solutions) == 2
     assert consensus_words(result.solutions) == {"HIT", "SIT"}
     assert word_slot_options(result.solutions)["HIT"] == {"A3.1", "D3.1"}
+
+def test_level_17_inprt_variant_matches_and_resolves_all_entries():
+    occupied = {Cell(r, c) for r, c in (
+        (0,6), (1,0), (1,1), (1,2), (1,3), (1,4), (1,6),
+        (2,0), (2,4), (2,5), (2,6), (3,0), (3,1), (3,2),
+        (3,4), (4,2), (4,4), (5,2),
+    )}
+    fixed = {Cell(1, c): ch for c, ch in enumerate("PRINT")}
+    fixed.update({Cell(2,4): "R", Cell(3,4): "I", Cell(4,4): "P"})
+    tiles = {
+        cell: Tile(cell, cell.col * 100, cell.row * 100, 90, 90,
+                   filled=cell in fixed, letter=fixed.get(cell))
+        for cell in occupied
+    }
+    layout = GridLayout(6, 7, tiles, build_slots(occupied))
+    match = match_answer_bank(layout, "INPRT", Path("data/wordscapes_answers.json"))
+    assert match is not None and match["level"] == 17
+    result = solve_crossword(layout, "INPRT", Lexicon(match["answers"]))
+    assert result.solutions == [{
+        "A2.1": "PRINT", "A3.1": "RIP", "A4.1": "TIN",
+        "D1.1": "PIT", "D3.1": "NIP", "D5.1": "TRIP", "D7.1": "TIP",
+    }]
+    assert consensus_words(result.solutions) - completed_slot_words(layout) == {
+        "NIP", "PIT", "RIP", "TIN", "TIP"
+    }
+
