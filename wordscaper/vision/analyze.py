@@ -88,6 +88,7 @@ def analyze_image(
         "grid": layout.to_dict(),
         "candidates": result.candidates,
         "solutions": result.solutions,
+        "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
         "dictionary_words": len(lexicon.words),
         "debug_image": debug_path,
