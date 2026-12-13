@@ -65,3 +65,37 @@ def test_open_taps_once_and_returns_new_frame(monkeypatch):
     assert native.taps == [button.center]
     assert frame is puzzle
     assert level == 17
+
+
+
+def test_completion_requires_both_labels():
+    from unittest.mock import patch
+
+    pixels = np.zeros((1561, 720, 3), dtype=np.uint8)
+    pixels[300:390:5, 150:570] = 255
+    pixels[1235:1260:5, 260:460] = 255
+    frame = Image.fromarray(pixels)
+    with patch.object(runner, "resolve_tesseract_cmd", return_value="tesseract"), \
+         patch.object(runner.pytesseract, "image_to_string",
+                      side_effect=["TAP TO SKIP", "LEVEL 17\nCOMPLETE",
+                                   "TAP TO SKIP", "LEVEL 17", "CONTINUE"]):
+        assert runner.completion_level(frame) == 17
+        assert runner.completion_level(frame) is None
+        assert runner.completion_level(frame) is None
+
+
+def test_skip_once_and_require_sequential_level():
+    from unittest.mock import Mock, patch
+
+    native = Mock()
+    frame = Image.new("RGB", (720, 1561))
+    native.capture.return_value = frame
+    with patch.object(runner, "completion_level", side_effect=[17, None]), \
+         patch.object(runner, "pil_to_bgr", return_value=None), \
+         patch.object(runner, "detect_level_button", side_effect=[
+             level_button.LevelButton(18, (180, 1100, 360, 90)),
+             level_button.LevelButton(19, (180, 1100, 360, 90)),
+         ]):
+        assert runner.skip_completion(native, 17, guard=lambda: None) is frame
+        assert runner.skip_completion(native, 17, guard=lambda: None) is None
+        native.tap.assert_called_once_with(frame, (360, 1249))
