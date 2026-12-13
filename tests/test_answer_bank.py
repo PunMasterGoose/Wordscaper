@@ -469,3 +469,42 @@ def test_level_19_one_start_and_cropped_resume():
             assert set(entered) == set(match["answers"]) - ({"CLAIM", "CLAM"} if resume else set())
             assert all(t.filled for t in layout.tiles.values())
             assert not runner._same_play_surface(pixels, np.zeros_like(pixels), wheel, layout)
+
+
+def test_catalog_levels_and_letter_multiplicities():
+    from collections import Counter
+    from wordscaper.solver.answer_bank import load_answer_bank
+
+    entries = load_answer_bank(Path("data/wordscapes_answers.json"))
+    assert set(range(1, 2017)) <= {entry["level"] for entry in entries}
+    assert len({entry["id"] for entry in entries}) == len(entries)
+    for entry in entries:
+        words = entry["answers"]
+        assert words and len(set(words)) == len(words)
+        assert sorted(map(len, words)) == sorted(entry["slot_lengths"])
+        for word in words:
+            assert word.isalpha() and word.isupper()
+            assert not (Counter(word) - Counter(entry["wheel"]))
+        if entry.get("catalog"):
+            assert max(map(len, words)) <= entry["tile_count"] <= sum(map(len, words))
+
+
+def test_level_20_catalog_requires_consistent_crossings():
+    from dataclasses import replace
+
+    rows = ("......H.", "S.S...A.", "ASH.CASH", "C.A..S..", "K.CASK..", "..K.....")
+    path = Path("data/wordscapes_answers.json")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, 80*c, 80*r, 75, 75)
+    layout = GridLayout(6, 8, tiles, build_slots(tiles))
+    match = match_answer_bank(layout, "SHACK", path)
+    assert match and match["level"] == 20
+    result = solve_crossword(layout, "SHACK", Lexicon(match["answers"]))
+    assert consensus_words(result.solutions) == {"ASH", "ASK", "HAS", "CASH", "CASK", "SACK", "SHACK"}
+    assert match_answer_bank(layout, "SHAKE", path) is None
+    tiles[Cell(2, 2)] = replace(tiles[Cell(2, 2)], letter="K")
+    assert match_answer_bank(layout, "SHACK", path) is None
