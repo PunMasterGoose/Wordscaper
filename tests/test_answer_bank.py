@@ -1,0 +1,108 @@
+from pathlib import Path
+
+from wordscaper.models import Cell, GridLayout, Tile, build_slots
+from wordscaper.solver.answer_bank import completed_slot_words, match_answer_bank
+from wordscaper.solver.csp import solve_crossword
+from wordscaper.solver.lexicon import Lexicon
+from wordscaper.device.runner import consensus_words, word_slot_options
+
+
+def level_16_layout():
+    occupied = {
+        Cell(0, 2),
+        Cell(1, 2),
+        Cell(2, 0), Cell(2, 1), Cell(2, 2),
+        Cell(2, 4), Cell(2, 5), Cell(2, 6), Cell(2, 7),
+        Cell(3, 1), Cell(3, 5), Cell(3, 7),
+        Cell(4, 1), Cell(4, 2), Cell(4, 3), Cell(4, 4), Cell(4, 5), Cell(4, 7),
+        Cell(5, 5), Cell(5, 7),
+    }
+    filled_letters = {
+        Cell(2, 1): "I",
+        Cell(2, 4): "T",
+        Cell(2, 5): "H",
+        Cell(2, 6): "I",
+        Cell(2, 7): "S",
+        Cell(3, 1): "T",
+        Cell(3, 5): "I",
+        Cell(4, 1): "S",
+        Cell(4, 2): "I",
+        Cell(4, 3): "G",
+        Cell(4, 4): "H",
+        Cell(4, 5): "T",
+        Cell(5, 5): "S",
+    }
+    tiles = {
+        cell: Tile(
+            cell, cell.col * 100, cell.row * 100, 90, 90,
+            filled=cell in filled_letters,
+            letter=filled_letters.get(cell),
+        )
+        for cell in occupied
+    }
+    return GridLayout(6, 8, tiles, build_slots(occupied))
+
+
+def test_level_16_answer_bank_matches_wheel_shape_and_filled_words():
+    layout = level_16_layout()
+    match = match_answer_bank(
+        layout,
+        "GHIST",
+        Path("data/wordscapes_answers.json"),
+    )
+
+    assert match is not None
+    assert match["level"] == 16
+    assert match["pack"] == "Pine 4"
+    assert set(match["answers"]) == {
+        "HIT", "ITS", "SIT", "HITS", "SIGH", "THIS", "SIGHT"
+    }
+    assert completed_slot_words(layout) == {"ITS", "THIS", "SIGHT", "HITS"}
+
+
+def test_level_16_solver_resolves_words_even_when_two_slots_can_swap():
+    layout = level_16_layout()
+    match = match_answer_bank(
+        layout,
+        "GHIST",
+        Path("data/wordscapes_answers.json"),
+    )
+    assert match is not None
+
+    result = solve_crossword(
+        layout,
+        "GHIST",
+        Lexicon(match["answers"]),
+        max_solutions=100,
+    )
+
+    assert len(result.solutions) == 2
+    assert not result.truncated
+    assert consensus_words(result.solutions) == set(match["answers"])
+    options = word_slot_options(result.solutions)
+    assert options["HIT"] == {"A3.1", "D3.1"}
+    assert options["SIT"] == {"A3.1", "D3.1"}
+    assert options["SIGH"] == {"D8.1"}
+
+
+def test_level_16_answer_bank_still_matches_after_one_more_word_is_filled():
+    layout = level_16_layout()
+    extra_letters = {
+        Cell(3, 7): "I",
+        Cell(4, 7): "G",
+        Cell(5, 7): "H",
+    }
+    for cell, letter in extra_letters.items():
+        tile = layout.tiles[cell]
+        layout.tiles[cell] = Tile(
+            tile.cell, tile.x, tile.y, tile.width, tile.height,
+            filled=True, letter=letter,
+        )
+
+    match = match_answer_bank(
+        layout,
+        "GHIST",
+        Path("data/wordscapes_answers.json"),
+    )
+
+    assert match is not None
