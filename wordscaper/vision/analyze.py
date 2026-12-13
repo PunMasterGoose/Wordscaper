@@ -152,7 +152,58 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
     return repairs[0] if len(repairs) == 1 else None
 
 
-def _project_known_slots(layout, letters, level, path, active, limit):
+def _align_green_tiles(image, layout, template, solution):
+    """Rebuild a cropped board only when all missing tiles are visibly green."""
+    anchors = [t for t in layout.tiles.values() if t.filled and t.letter]
+    if len(anchors) < 5:
+        return None
+    expected = {c: ch for slot in template.slots
+                for c, ch in zip(slot.cells, solution[slot.slot_id])}
+    # Measure pitch from green centers, ignoring pale background highlights.
+    def axis(index, coords):
+        slopes = [(b.center[index] - a.center[index]) / (coords(b) - coords(a))
+                  for a in anchors for b in anchors if coords(b) > coords(a)]
+        return float(np.median(slopes)) if slopes else 0
+
+    dx = axis(0, lambda t: t.cell.col)
+    dy = axis(1, lambda t: t.cell.row)
+    size = round(np.median([min(t.width, t.height) for t in anchors]))
+    if not size or not .85*size <= min(dx, dy) <= max(dx, dy) <= 1.4*size:
+        return None
+    x0 = np.median([t.center[0] - t.cell.col*dx for t in anchors])
+    y0 = np.median([t.center[1] - t.cell.row*dy for t in anchors])
+    matches = []
+    for origin in expected:
+        dr = origin.row - anchors[0].cell.row
+        dc = origin.col - anchors[0].cell.col
+        shifted = {Cell(c.row+dr, c.col+dc): t for c, t in layout.tiles.items()}
+        extras = shifted.keys() - expected.keys()
+        if len(extras) > 1 or any(shifted[c].filled or shifted[c].letter for c in extras):
+            continue
+        if any(t.letter and expected.get(c) != t.letter for c, t in shifted.items()):
+            continue
+        tiles = {}
+        for c, letter in expected.items():
+            x = round(x0 + (c.col-dc)*dx)
+            y = round(y0 + (c.row-dr)*dy)
+            if not (0 <= x < image.shape[1] and 0 <= y < image.shape[0]):
+                break
+            observed = shifted.get(c)
+            if observed is None or observed.filled:
+                tile = Tile(c, x-size//2, y-size//2, size, size, filled=True, letter=letter)
+                if _green_face(image, tile) < .55:
+                    break
+            else:
+                tile = replace(observed, cell=c)
+                if _green_face(image, tile) > .15:
+                    break
+            tiles[c] = tile
+        else:
+            matches.append(replace(template, tiles=tiles))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _project_known_slots(layout, letters, level, path, active, limit, *, image=None):
     """Align a cropped scan to whole slots of a uniquely solved known puzzle.
 
     Green crossings remain constraints even after their words were swiped.
@@ -167,8 +218,6 @@ def _project_known_slots(layout, letters, level, path, active, limit):
         if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
             continue
         same_active = active and active.get("id") == puzzle.get("id")
-        if level is not None and level != puzzle.get("level"):
-            continue
         cells = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
         if len(cells) <= len(layout.tiles):
             continue
@@ -182,6 +231,14 @@ def _project_known_slots(layout, letters, level, path, active, limit):
         result = solve_crossword(template, letters, Lexicon(puzzle["answers"]),
                                  max_solutions=limit)
         if result.truncated or len(result.solutions) != 1:
+            continue
+        if image is not None:
+            rebuilt = _align_green_tiles(image, layout, template, result.solutions[0])
+            if rebuilt is not None:
+                match = match_answer_bank(rebuilt, letters, path)
+                if match and match["id"] == puzzle.get("id"):
+                    return match, result, [], rebuilt
+        if level is not None and level != puzzle.get("level"):
             continue
         words = {slot.cells: result.solutions[0][slot.slot_id] for slot in slots}
         anchor = min(layout.tiles)
@@ -218,7 +275,7 @@ def _project_known_slots(layout, letters, level, path, active, limit):
     # Keep the full bank available if the next scan recovers additional slots.
     bank = dict(puzzle, remaining_answers=list(puzzle["answers"]))
     result = SolveResult({key: [word] for key, word in visible.items()}, [visible], [])
-    return bank, result, corrections
+    return bank, result, corrections, layout
 
 
 def analyze_image(
@@ -300,10 +357,11 @@ def analyze_image(
 
     started = time.perf_counter()
     projected = _project_known_slots(
-        layout, letters, level, answer_bank_path, answer_bank_override, max_solutions
+        layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
+        image=image,
     )
     if projected is not None:
-        answer_bank_match, result, ocr_corrections = projected
+        answer_bank_match, result, ocr_corrections, layout = projected
     else:
         if answer_bank_match is not None:
             bank_words = answer_bank_match.get(
