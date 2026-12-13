@@ -145,6 +145,30 @@ def pil_to_bgr(frame):
     return cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2BGR)
 
 
+
+def save_swipe_path(image, word: str, points, output: Path) -> None:
+    """Save the exact wheel touch route over the captured frame for debugging."""
+    canvas = image.copy()
+    for index, ((x, y), letter) in enumerate(zip(points, word.upper())):
+        point = (int(x), int(y))
+        if index:
+            previous = tuple(map(int, points[index - 1]))
+            cv2.line(canvas, previous, point, (255, 180, 0), 5, cv2.LINE_AA)
+        cv2.circle(canvas, point, 24, (0, 80, 255), 3, cv2.LINE_AA)
+        cv2.putText(
+            canvas,
+            f"{index + 1}:{letter}",
+            (point[0] + 16, point[1] - 14),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (255, 255, 255),
+            3,
+            cv2.LINE_AA,
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output), canvas)
+
+
 def run_interactive(native: NativeIOS, args, stop) -> None:
     hotkeys = Hotkeys()
     dictionary_path = Path(args.dictionary)
@@ -262,7 +286,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 before = native.capture()
                 before_bgr = pil_to_bgr(before)
                 path = build_wheel_path(word, wheel)
+                route = " -> ".join(
+                    f"{letter}@({point[0]},{point[1]})"
+                    for letter, point in zip(word, path)
+                )
                 print(f"Submitting {word} ({slot.direction}, {slot.length} letters).", flush=True)
+                print(f"Wheel route: {route}.", flush=True)
+                save_swipe_path(
+                    before_bgr, word, path, DIAGNOSTICS / "last_swipe_path.png"
+                )
                 native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
 
                 after_one = native.capture_fresh(before, timeout=3.0)
