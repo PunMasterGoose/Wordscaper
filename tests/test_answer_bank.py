@@ -275,7 +275,7 @@ def test_after_tin_projects_visible_slots_without_resubmitting_rip():
     active = {"id": "wordscapes-level-17-pine-5-inprt"}
     for level, bank in [(17, None), (None, active), (None, None)]:
         scan = replace(raw, tiles=dict(tiles))
-        match, result, corrections = _project_known_slots(scan, "INPRT", level, path, bank, 100)
+        match, result, corrections, scan = _project_known_slots(scan, "INPRT", level, path, bank, 100)
         assert match["level"] == 17 and len(corrections) == 2
         assert result.solutions == [{"A3.1": "RIP", "D1.1": "TRIP", "D3.1": "TIP"}]
         assert consensus_words(result.solutions) - completed_slot_words(scan) == {"TIP"}
@@ -358,3 +358,37 @@ def test_after_bed_recovers_cropped_column_and_animated_crossing():
     _recover_animated_crossings(image, fixed, result.solutions[0])
     assert completed_slot_words(fixed) == {"BLED", "BLEND", "BED", "DEN", "LEND"}
     assert consensus_words(result.solutions) - completed_slot_words(fixed) == {"END", "LED"}
+
+
+def test_after_end_recovers_green_tiles_and_ignores_forest_highlight():
+    import numpy as np
+    from wordscaper.vision.analyze import _project_known_slots
+
+    # The detector saw the right side of BLEND plus a false tile above LEND.
+    tiles = {}
+    for r, row in enumerate(("END.", "_.E.", "LEND", "_...", "_...")):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, 363 + 86*c, 278 + 86*r, 82, 82,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    raw = GridLayout(5, 4, tiles, build_slots(tiles))
+    image = np.zeros((1561, 720, 3), dtype=np.uint8)
+    for r, row in enumerate(("..BLEND.", "..L...E.", "..E.LEND", "BED._...", ".N.._...", ".D......")):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                x, y = 60 + c*86, 319 + r*86
+                image[y-39:y+39, x-39:x+39] = (20, 205, 20) if ch != "_" else (210, 210, 210)
+
+    def recover(level):
+        return _project_known_slots(raw, "BDELN", level, Path("data/wordscapes_answers.json"),
+                                    None, 100, image=image)
+
+    for level in (None, 10, 18):
+        match, result, _, fixed = recover(level)
+        assert match["level"] == 18 and fixed.occupied_count == 19
+        assert Cell(1, 4) not in fixed.tiles
+        assert consensus_words(result.solutions) - completed_slot_words(fixed) == {"LED"}
+        assert fixed.tiles[Cell(4, 4)].center == raw.tiles[Cell(4, 0)].center
+    image[530:620, 15:105] = 0
+    assert recover(None) is None
