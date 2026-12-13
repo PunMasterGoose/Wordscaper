@@ -108,3 +108,20 @@ def test_prefilled_letters_still_respect_wheel_letter_multiplicity():
 
     assert result.solutions == [{"A1.1": "BATS"}]
     assert "BASS" not in result.candidates["A1.1"]
+
+def test_solver_reports_when_solution_enumeration_is_truncated():
+    occupied = {Cell(0, 0), Cell(0, 1)}
+    tiles = {
+        cell: Tile(cell, cell.col * 100, 0, 90, 90)
+        for cell in occupied
+    }
+    layout = GridLayout(1, 2, tiles, build_slots(occupied))
+    lexicon = Lexicon(["ab", "ba"])
+
+    limited = solve_crossword(layout, "AB", lexicon, max_solutions=1)
+    exhaustive = solve_crossword(layout, "AB", lexicon, max_solutions=2)
+
+    assert len(limited.solutions) == 1
+    assert limited.truncated
+    assert len(exhaustive.solutions) == 2
+    assert not exhaustive.truncated
