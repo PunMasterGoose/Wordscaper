@@ -49,3 +49,31 @@ def test_batch_wheel_ocr_uses_one_tesseract_process(monkeypatch):
     assert len(calls) == 1
     assert calls[0][1].startswith("--psm 6")
     assert calls[0][0].shape[0] == 4 * 140 + 3 * 18
+
+
+def test_wheel_detector_compares_second_center_when_first_finds_only_three(monkeypatch):
+    import wordscaper.vision.wheel as wheel_module
+
+    image = np.full((1561, 720, 3), 200, dtype=np.uint8)
+    calls = []
+
+    def fake_components(source, *, center_y_ratio):
+        calls.append(center_y_ratio)
+        count = 3 if center_y_ratio == 0.755 else 5
+        return [(index * 50, 500, 30, 80) for index in range(count)]
+
+    def fake_batch(source, boxes):
+        letters = "AST" if len(boxes) == 3 else "GHOST"
+        return [(letter, 90.0) for letter in letters]
+
+    monkeypatch.setattr(
+        wheel_module, "resolve_tesseract_cmd", lambda *args, **kwargs: "tesseract"
+    )
+    monkeypatch.setattr(wheel_module, "_letter_components", fake_components)
+    monkeypatch.setattr(wheel_module, "_read_glyph_batch", fake_batch)
+
+    result = wheel_module.detect_wheel_letters(image)
+
+    assert calls == [0.755, 0.72]
+    assert "".join(item.letter for item in result) == "GHOST"
+
