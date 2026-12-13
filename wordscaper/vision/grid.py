@@ -646,6 +646,104 @@ def _layout_from_bright_boxes(
     return layout, score
 
 
+
+def _late_green_layout(image, cfg, pale_boxes):
+    """Recover a nearly solved board from saturated green square anchors."""
+    height, width = image.shape[:2]
+    x0, x1 = int(width * cfg.x_min), int(width * cfg.x_max)
+    y0, y1 = int(height * cfg.y_min), int(height * cfg.y_max)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (50, 190, 150), (70, 255, 255))
+    roi = mask[y0:y1, x0:x1]
+    opened = cv2.morphologyEx(roi, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    anchors = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (cfg.min_tile_width_ratio * width <= w <= cfg.max_tile_width_ratio * width
+                and cfg.min_tile_height_ratio * width <= h <= cfg.max_tile_height_ratio * width
+                and 0.80 <= w / max(h, 1) <= 1.25
+                and cv2.contourArea(contour) / max(w * h, 1) >= 0.70):
+            continue
+        anchors.append((x + x0, y + y0, w, h))
+    if len(anchors) < 6:
+        return None
+    size = float(np.median([min(w, h) for _, _, w, h in anchors]))
+    anchors = [b for b in anchors if all(0.80 * size <= z <= 1.22 * size for z in b[2:])]
+    if len(anchors) < 6:
+        return None
+    geometry = _bright_grid_geometry(anchors, cfg)
+    if geometry is None:
+        return None
+    ox, oy = geometry["origin_x"], geometry["origin_y"]
+    px, py = geometry["pitch_x"], geometry["pitch_y"]
+    tw, th = geometry["tile_width"], geometry["tile_height"]
+
+    def position(row, col):
+        return round(ox + col * px), round(oy + row * py)
+
+    def index(x, y):
+        return round((y - oy) / py), round((x - ox) / px)
+
+    occupied = {}
+    radius = max(8, round(size * 0.35))
+    for row in range(int(np.ceil((y0 - oy + th / 2) / py)), int(np.floor((y1 - oy - th / 2) / py)) + 1):
+        for col in range(int(np.ceil((x0 - ox + tw / 2) / px)), int(np.floor((x1 - ox - tw / 2) / px)) + 1):
+            x, y = position(row, col)
+            patch = mask[y-radius:y+radius+1, x-radius:x+radius+1]
+            if patch.size and np.mean(patch != 0) >= 0.55:
+                occupied[row, col] = True
+    if len(occupied) < 8:
+        return None
+
+    # A pale tile must independently produce a square contour on the lattice.
+    # A dark outline or butterfly can reverse the usual bright-edge contrast.
+    for bx, by, bw, bh in pale_boxes:
+        if not all(0.65 * size <= z <= 1.20 * size for z in (bw, bh)):
+            continue
+        cx, cy = bx + bw / 2, by + bh / 2
+        row, col = index(cx, cy)
+        x, y = position(row, col)
+        if abs(x-cx) > px * 0.16 or abs(y-cy) > py * 0.16:
+            continue
+        if (row, col) in occupied:
+            continue
+        if x-radius < 0 or x+radius >= width or y-radius < 0 or y+radius >= height:
+            continue
+        patch = hsv[y-radius:y+radius+1, x-radius:x+radius+1]
+        if patch.size and np.mean((patch[:,:,1] < 105) & (patch[:,:,2] > 155)) >= 0.55:
+            occupied[row, col] = False
+
+    if not any(not filled for filled in occupied.values()):
+        return None
+    if sum(occupied.values()) / len(occupied) < 0.75:
+        return None
+
+    # Require one connected crossword, not unrelated green decorations.
+    root = next(iter(occupied))
+    connected = {root}
+    stack = [root]
+    while stack:
+        r, c = stack.pop()
+        for neighbor in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)):
+            if neighbor in occupied and neighbor not in connected:
+                connected.add(neighbor)
+                stack.append(neighbor)
+    if len(connected) != len(occupied):
+        return None
+    r0 = min(r for r,c in occupied)
+    c0 = min(c for r,c in occupied)
+    tiles = {}
+    for (row,col), filled in occupied.items():
+        x,y = position(row,col)
+        cell = Cell(row-r0,col-c0)
+        tiles[cell] = Tile(cell,round(x-tw/2),round(y-th/2),tw,th,filled=filled)
+    slots = build_slots(tiles)
+    if {cell for slot in slots for cell in slot.cells} != set(tiles):
+        return None
+    return GridLayout(max(c.row for c in tiles)+1,max(c.col for c in tiles)+1,tiles,slots)
+
+
 def _save_failure_debug(
     image: np.ndarray,
     cfg: GridDetectionConfig,
@@ -757,12 +855,21 @@ def detect_grid(
     # At that point pale cells alone cannot anchor the lattice. Use the green
     # completed tiles as equal geometric evidence, then classify each lattice
     # position by its local color in _layout_from_bright_boxes.
+    pale_boxes = list(bright_boxes)
     bright_boxes.extend(_find_green_tile_boxes(image, cfg))
     bright_boxes = _deduplicate_boxes(bright_boxes)
     layout, score = _layout_from_bright_boxes(image, bright_boxes, cfg)
     if layout is not None and score > best_score:
         best_layout, best_score = layout, score
         best_threshold, best_polarity = "multi", "bright"
+
+    # Keep the usual detector for ordinary boards. If it fails, use a
+    # separate late-game strategy that does not depend on pale edge contrast.
+    if best_layout is None:
+        late_layout = _late_green_layout(image, cfg, pale_boxes)
+        if late_layout is not None:
+            best_layout = late_layout
+            best_threshold, best_polarity = "green-anchors", "bright"
 
     if best_layout is None:
         debug_note = ""
