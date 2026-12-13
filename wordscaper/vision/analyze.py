@@ -8,13 +8,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from wordscaper.models import Cell, Tile, build_slots
+from wordscaper.models import Cell, GridLayout, Tile, build_slots
 from wordscaper.vision.grid import detect_grid, _is_green_filled_tile
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
-from wordscaper.solver.csp import solve_with_ocr_recovery
+from wordscaper.solver.csp import SolveResult, solve_crossword, solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import load_answer_bank, match_answer_bank
 
@@ -115,6 +115,75 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
     return repairs[0] if len(repairs) == 1 else None
 
 
+def _project_known_slots(layout, letters, level, path, active, limit):
+    """Align a cropped scan to whole slots of a uniquely solved known puzzle.
+
+    Green crossings remain constraints even after their words were swiped.
+    Keep only real screen tiles and local slot IDs for swipe verification.
+    """
+    if not layout.slots or sum(
+        all(layout.tiles[c].filled for c in slot.cells) for slot in layout.slots
+    ) < 2:
+        return None
+    matches = []
+    for puzzle in load_answer_bank(path):
+        if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
+            continue
+        same_active = active and active.get("id") == puzzle.get("id")
+        if level is not None and level != puzzle.get("level"):
+            continue
+        cells = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
+        if len(cells) <= len(layout.tiles):
+            continue
+        slots = build_slots(cells)
+        if len(slots) != len(puzzle["answers"]):
+            continue
+        template = GridLayout(
+            max(c.row for c in cells) + 1, max(c.col for c in cells) + 1,
+            {c: Tile(c, 0, 0, 1, 1) for c in cells}, slots,
+        )
+        result = solve_crossword(template, letters, Lexicon(puzzle["answers"]),
+                                 max_solutions=limit)
+        if result.truncated or len(result.solutions) != 1:
+            continue
+        words = {slot.cells: result.solutions[0][slot.slot_id] for slot in slots}
+        anchor = min(layout.tiles)
+        for origin in cells:
+            dr, dc = origin.row - anchor.row, origin.col - anchor.col
+            mapping = {c: Cell(c.row + dr, c.col + dc) for c in layout.tiles}
+            if not cells.issuperset(mapping.values()):
+                continue
+            visible = {
+                slot.slot_id: words.get(tuple(mapping[c] for c in slot.cells))
+                for slot in layout.slots
+            }
+            if not all(visible.values()):
+                continue
+            expected = {c: ch for slot in layout.slots
+                        for c, ch in zip(slot.cells, visible[slot.slot_id])}
+            if expected.keys() != layout.tiles.keys():
+                continue
+            if any(t.letter in letters and t.letter != expected[c]
+                   for c, t in layout.tiles.items() if t.letter):
+                continue
+            anchors = sum(t.filled and t.letter == expected[c] for c, t in layout.tiles.items())
+            if anchors < (3 if same_active or level is not None else 4):
+                continue
+            matches.append((puzzle, visible, expected))
+    if len(matches) != 1:
+        return None
+    puzzle, visible, expected = matches[0]
+    corrections = []
+    for c, tile in layout.tiles.items():
+        if tile.letter and tile.letter != expected[c]:
+            corrections.append(dict(row=c.row, col=c.col, before=tile.letter, after=expected[c]))
+            layout.tiles[c] = replace(tile, letter=expected[c])
+    # Keep the full bank available if the next scan recovers additional slots.
+    bank = dict(puzzle, remaining_answers=list(puzzle["answers"]))
+    result = SolveResult({key: [word] for key, word in visible.items()}, [visible], [])
+    return bank, result, corrections
+
+
 def analyze_image(
     screenshot: str | Path | np.ndarray,
     dictionary: str | Path,
@@ -193,24 +262,30 @@ def analyze_image(
         answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
 
     started = time.perf_counter()
-    if answer_bank_match is not None:
-        bank_words = answer_bank_match.get(
-            "remaining_answers", answer_bank_match["answers"]
-        )
-        excluded = {str(word).upper() for word in (excluded_answers or set())}
-        # Completed words still constrain slots when the full board is visible.
-        # Only a genuinely reduced board can exclude already-entered answers.
-        full_board = len(layout.slots) == len(answer_bank_match["answers"])
-        solver_words = [
-            str(word).upper() for word in bank_words
-            if full_board or str(word).upper() not in excluded
-        ]
-        solver_lexicon = Lexicon(solver_words)
-    else:
-        solver_lexicon = lexicon
-    result, ocr_corrections = solve_with_ocr_recovery(
-        layout, letters, solver_lexicon, max_solutions=max_solutions
+    projected = _project_known_slots(
+        layout, letters, level, answer_bank_path, answer_bank_override, max_solutions
     )
+    if projected is not None:
+        answer_bank_match, result, ocr_corrections = projected
+    else:
+        if answer_bank_match is not None:
+            bank_words = answer_bank_match.get(
+                "remaining_answers", answer_bank_match["answers"]
+            )
+            excluded = {str(word).upper() for word in (excluded_answers or set())}
+            # Completed words still constrain slots when the full board is visible.
+            # Only a genuinely reduced board can exclude already-entered answers.
+            full_board = len(layout.slots) == len(answer_bank_match["answers"])
+            solver_words = [
+                str(word).upper() for word in bank_words
+                if full_board or str(word).upper() not in excluded
+            ]
+            solver_lexicon = Lexicon(solver_words)
+        else:
+            solver_lexicon = lexicon
+        result, ocr_corrections = solve_with_ocr_recovery(
+            layout, letters, solver_lexicon, max_solutions=max_solutions
+        )
     # A completed word can be misread before the initial bank lookup.
     # Recheck the signature after conservative dictionary OCR recovery.
     if answer_bank_match is None and ocr_corrections:
