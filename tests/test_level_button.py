@@ -117,3 +117,20 @@ def test_open_retries_transient_missing_button(monkeypatch):
     assert number == 23
     assert frame is puzzle
     native.tap.assert_called_once_with(home, button.center)
+
+
+def test_decorated_home_requires_logo_and_level_label(monkeypatch):
+    image = home_image()
+    # Interrupt the capsule at the right edge and supply a large white logo.
+    cv2.rectangle(image,(475,1080),(550,1130),(20,120,230),-1)
+    cv2.putText(image,"WORDSCAPES",(40,325),cv2.FONT_HERSHEY_SIMPLEX,
+                2.4,(255,255,255),7)
+    monkeypatch.setattr(level_button,"button_outlines",lambda image: [])
+    monkeypatch.setattr(level_button,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    readings = iter(["W RDSCAPES","LEVEL17"])
+    monkeypatch.setattr(level_button.pytesseract,"image_to_string",lambda *a,**k:next(readings))
+    result = level_button.detect_level_button(image)
+    assert result is not None and result.level == 17
+    assert abs(result.center[1]-1141) < 15
+    monkeypatch.setattr(level_button.pytesseract,"image_to_string",lambda *a,**k:"SOMETHING ELSE")
+    assert level_button.detect_level_button(image) is None

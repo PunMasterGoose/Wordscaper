@@ -450,9 +450,10 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
     return None
 
 
-def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None):
-    """Tap a recognized level button once and wait for its outline to vanish."""
-    button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
+def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None):
+    """Tap a recognized level button once and wait for its label to vanish."""
+    if button is None:
+        button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
     if button is None:
         return frame, None
 
@@ -699,7 +700,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         level_complete = True
                         break
                 finished = completion_level(frame, args.tesseract_cmd)
-                if bank_first_enabled and attempt == 0 and finished is None:
+                home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
+                               if perpetual and attempt == 0 and finished is None else None)
+                if bank_first_enabled and attempt == 0 and finished is None and home_button is None:
                     handled, progressed, frame = play_bank_first(
                         native, frame, entries, bank_first_state,
                         guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
@@ -712,13 +715,13 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             expected_next = bank_first_state.level + 1
                         level_complete = True
                         break
-                if finished is None and (attempt == 0 or attempt == 1):
+                if finished is None and home_button is None and (attempt == 0 or attempt == 1):
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
                     if cleared is not frame:
                         frame = cleared
                         finished = completion_level(frame, args.tesseract_cmd)
-                if automatic_rescan and expected_next is not None and finished is None:
+                if automatic_rescan and expected_next is not None and finished is None and home_button is None:
                     # The final tile can turn green before the results animation.
                     # Poll for navigation before spending seconds on another grid.
                     for _ in range(10):
@@ -745,7 +748,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         level_complete = True
                         break
                 elif attempt == 0 and automatic_rescan:
-                    button = detect_level_button(
+                    button = home_button or detect_level_button(
                         pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
                     )
                     if (button is not None and expected_next is not None
@@ -760,7 +763,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 if attempt == 0 or finished is not None:
                     frame, opened_level = open_level_if_visible(
                         native, frame, guard=lambda: hotkeys.guard(stop),
-                        tesseract_cmd=args.tesseract_cmd,
+                        tesseract_cmd=args.tesseract_cmd, button=home_button,
                     )
                     if finished is not None and opened_level is None:
                         print("Next level button changed. Press F12 to rescan.", flush=True)
