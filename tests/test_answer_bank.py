@@ -308,3 +308,26 @@ def test_level_18_blend_variant_after_den():
     assert consensus_words(result.solutions) - completed_slot_words(layout) == {
         "BED", "END", "LED", "BLED", "LEND"
     }
+
+
+def test_shifted_blend_board_requires_two_anchors_and_consistent_crossings():
+    from dataclasses import replace
+
+    rows = ("...BLEND.", "..._...E.", "..._.__N_", ".___._...", ".._.._...", ".._......")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, c*75, r*75, 70, 70,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    layout = GridLayout(6, 9, tiles, build_slots(tiles))
+    path = Path("data/wordscapes_answers.json")
+    match = match_answer_bank(layout, "BDELN", path)
+    assert match and match["level"] == 18
+    crossing = Cell(2, 3)
+    tiles[crossing] = replace(tiles[crossing], letter="N")
+    assert match_answer_bank(layout, "BDELN", path) is None
+    tiles[crossing] = replace(tiles[crossing], letter=None)
+    tiles[Cell(2, 7)] = replace(tiles[Cell(2, 7)], filled=False, letter=None)
+    assert match_answer_bank(layout, "BDELN", path) is None
