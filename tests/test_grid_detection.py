@@ -272,9 +272,11 @@ def synthetic_sparse_late_game_wordscapes_board():
 
     xs = [64, 150, 236, 322, 408, 494, 580, 666]
     ys = [286, 372, 458, 544, 630, 716]
-    pale = {(0, 2), (1, 2), (2, 0)}
+    # After HIT is accepted, only two pale cells remain visible.
+    # Green completed cells must supply the other lattice anchors.
+    pale = {(0, 2), (1, 2)}
     green = {
-        (2, 1), (2, 4), (2, 5), (2, 6), (2, 7),
+        (2, 0), (2, 1), (2, 4), (2, 5), (2, 6), (2, 7),
         (3, 1), (3, 5), (3, 7),
         (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 7),
         (5, 5), (5, 7),
@@ -305,7 +307,7 @@ def synthetic_sparse_late_game_wordscapes_board():
     cv2.line(image, (cx, cy - 13), (cx, cy + 15), (20, 20, 20), 4)
 
     letters = {
-        (2, 1): "I", (2, 4): "T", (2, 5): "H", (2, 6): "I", (2, 7): "S",
+        (2, 0): "H", (2, 1): "I", (2, 4): "T", (2, 5): "H", (2, 6): "I", (2, 7): "S",
         (3, 1): "T", (3, 5): "I", (3, 7): "I",
         (4, 1): "S", (4, 2): "I", (4, 3): "G", (4, 4): "H",
         (4, 5): "T", (4, 7): "G", (5, 5): "S", (5, 7): "H",
@@ -329,5 +331,5 @@ def test_detects_sparse_late_game_board_with_only_three_pale_seeds():
 
     assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20)
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
-    assert sum(tile.filled for tile in layout.tiles.values()) == 16
-    assert sum(not tile.filled for tile in layout.tiles.values()) == 4
+    assert sum(tile.filled for tile in layout.tiles.values()) == 17
+    assert sum(not tile.filled for tile in layout.tiles.values()) == 3
