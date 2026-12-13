@@ -431,6 +431,50 @@ def _repair_catalog_scan(layout, wheel, level, path, limit, *, image=None):
     return repairs[0] if len(repairs) == 1 else None
 
 
+def _catalog_wheel_mismatch(layout, letters, level, path):
+    """Find a uniquely anchored near-catalog wheel with one substituted glyph."""
+    if level is None:
+        return None
+    observed = Counter(letters)
+    candidates = []
+    for entry in load_answer_bank(path):
+        if (not entry.get("catalog") or entry.get("level") != level
+                or abs(layout.occupied_count - entry["tile_count"]) > 2
+                or abs(len(layout.slots) - len(entry["answers"])) > 1):
+            continue
+        target = Counter(entry["wheel"])
+        wrong = "".join((observed-target).elements())
+        right = "".join((target-observed).elements())
+        if len(wrong) == len(right) == 1:
+            candidates.append((entry, wrong, right))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _repair_catalog_wheel(layout, wheel, hint, path, limit):
+    """Relabel a unique glyph only after the entire catalog crossword fits."""
+    if hint is None:
+        return None
+    entry, wrong, right = hint
+    # A repeated misread cannot identify which physical letter to relabel.
+    if sum(g.letter == wrong for g in wheel) != 1:
+        return None
+    if (layout.occupied_count != entry["tile_count"]
+            or sorted(s.length for s in layout.slots) != entry["slot_lengths"]):
+        return None
+    expected = entry["wheel"]
+    result = solve_crossword(layout, expected, Lexicon(entry["answers"]), max_solutions=limit)
+    if (result.truncated or not result.solutions
+            or any(Counter(fill.values()) != Counter(entry["answers"])
+                   for fill in result.solutions)):
+        return None
+    match = match_answer_bank(layout, expected, path)
+    if not match or match["id"] != entry["id"]:
+        return None
+    corrected = [replace(g, letter=right, confidence=None) if g.letter == wrong else g
+                 for g in wheel]
+    return corrected, match, (wrong, right)
+
+
 def _near_catalog_entry(layout, letters, level, path):
     """A level/wheel match with a nearby shape is stronger than a dictionary guess."""
     if level is None:
@@ -581,6 +625,16 @@ def analyze_image(
         answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
 
     started = time.perf_counter()
+    wheel_change = None
+    mismatch_hint = None
+    if answer_bank_match is None:
+        mismatch_hint = _catalog_wheel_mismatch(layout, letters, level, answer_bank_path)
+        repaired_wheel = _repair_catalog_wheel(
+            layout, wheel, mismatch_hint, answer_bank_path, max_solutions
+        )
+        if repaired_wheel is not None:
+            wheel, answer_bank_match, wheel_change = repaired_wheel
+            letters = answer_bank_match["wheel"]
     catalog_hint = _near_catalog_entry(layout, letters, level, answer_bank_path)
     projected = _project_known_slots(
         layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
@@ -626,7 +680,6 @@ def analyze_image(
     removed_tile = None
     removed_tiles = []
     restored_tile = None
-    wheel_change = None
     if answer_bank_match is None and catalog_hint is not None:
         recovered = _repair_missing_catalog_tile(
             layout, letters, catalog_hint, max_solutions, image=image
@@ -640,7 +693,7 @@ def analyze_image(
     # A cropped three-letter word can itself form a valid two-letter
     # dictionary word. Prefer a proven full board over that incidental fit.
     if not result.solutions or (
-        answer_bank_match is None and (catalog_hint is not None or
+        answer_bank_match is None and (catalog_hint is not None or mismatch_hint is not None or
                                       any(slot.length == 2 for slot in layout.slots))
     ):
         repair = _recover_extra_tile(
@@ -661,7 +714,13 @@ def analyze_image(
                 extras = extra if isinstance(extra, tuple) else (() if extra is None else (extra,))
                 removed_tiles = [[c.row, c.col] for c in extras]
                 removed_tile = removed_tiles[0] if len(removed_tiles) == 1 else None
-    if catalog_hint is not None and answer_bank_match is None:
+    if mismatch_hint is not None and answer_bank_match is None:
+        entry, wrong, right = mismatch_hint
+        result = SolveResult({}, [], [
+            f"Level {level} wheel OCR conflict ({wrong} vs {right}); "
+            "catalog geometry is not yet verified. Refreshing instead of guessing."
+        ])
+    elif catalog_hint is not None and answer_bank_match is None:
         result = SolveResult({}, [], [
             f"Level {level} catalog agrees with wheel {letters}, but geometry is not yet verified; "
             f"expected {catalog_hint['tile_count']} tiles, detected {layout.occupied_count}. "

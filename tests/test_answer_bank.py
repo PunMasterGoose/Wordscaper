@@ -666,3 +666,29 @@ def test_level_25_recovers_missing_endpoint_with_catalog_and_pixel_evidence():
     t = tile_for(missing)
     image[t.y:t.y+t.height,t.x:t.x+t.width] = 30
     assert _repair_missing_catalog_tile(layout,"EEKSW",entry,100,image=image) is None
+
+
+def test_level_25_a_for_w_repaired_by_exact_catalog_crossings():
+    from wordscaper.vision.analyze import _catalog_wheel_mismatch, _repair_catalog_wheel
+    from wordscaper.vision.wheel import WheelLetter
+
+    rows = ("...S..", "...E..", "..WEEK", "..E...",
+            "SKEW..", "E.K...", "W.S...")
+    cells = {Cell(r,c) for r,row in enumerate(rows)
+             for c,ch in enumerate(row) if ch != "."}
+    tiles = {c: Tile(c,80*c.col,80*c.row,74,74) for c in cells}
+    layout = GridLayout(7,6,tiles,build_slots(tiles))
+    path = Path("data/wordscapes_answers.json")
+    wheel = [WheelLetter(ch,100+i*80,1000,60,80) for i,ch in enumerate("AEEKS")]
+    hint = _catalog_wheel_mismatch(layout,"AEEKS",25,path)
+    assert hint is not None and hint[1:] == ("A","W")
+    corrected,match,change = _repair_catalog_wheel(layout,wheel,hint,path,100)
+    assert change == ("A","W")
+    assert corrected[0].center == wheel[0].center
+    assert "".join(sorted(g.letter for g in corrected)) == "EEKSW"
+    assert match["level"] == 25
+    assert _catalog_wheel_mismatch(layout,"AEEKS",26,path) is None
+    tiles.pop(Cell(6,2))
+    cropped = GridLayout(7,6,tiles,build_slots(tiles))
+    assert _catalog_wheel_mismatch(cropped,"AEEKS",25,path) is not None
+    assert _repair_catalog_wheel(cropped,wheel,hint,path,100) is None
