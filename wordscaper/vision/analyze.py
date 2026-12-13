@@ -12,7 +12,7 @@ from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
-from wordscaper.solver.csp import solve_crossword
+from wordscaper.solver.csp import solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import match_answer_bank
 
@@ -107,7 +107,9 @@ def analyze_image(
         solver_lexicon = Lexicon(solver_words)
     else:
         solver_lexicon = lexicon
-    result = solve_crossword(layout, letters, solver_lexicon, max_solutions=max_solutions)
+    result, ocr_corrections = solve_with_ocr_recovery(
+        layout, letters, solver_lexicon, max_solutions=max_solutions
+    )
     timings["solver"] = time.perf_counter() - started
 
     debug_path = None
@@ -135,6 +137,7 @@ def analyze_image(
         "answer_bank_match": answer_bank_match,
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
+        "ocr_corrections": ocr_corrections,
         "dictionary_words": len(lexicon.words),
         "debug_image": debug_path,
         "timings": {key: round(value, 3) for key, value in timings.items()},
