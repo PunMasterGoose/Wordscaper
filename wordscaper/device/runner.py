@@ -519,6 +519,26 @@ def _record_fill(layout, solutions, word, matched):
     return viable
 
 
+def recovery_delay(streak):
+    """Fast recovery from animation, bounded polling on unknown screens."""
+    return min(15.0, .5 * 2 ** min(max(streak - 1, 0), 5))
+
+
+def wait_for_recovery(seconds, guard):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        guard()
+        time.sleep(min(.1, max(0, deadline - time.monotonic())))
+    guard()
+
+
+def eligible_words(words, blocked, attempts, max_attempts=3):
+    return sorted(
+        (word for word in words - blocked if attempts.get(word, 0) < max_attempts),
+        key=lambda word: (-len(word), word),
+    )
+
+
 def run_interactive(native: NativeIOS, args, stop) -> None:
     hotkeys = Hotkeys()
     dictionary_path = Path(args.dictionary)
@@ -542,17 +562,30 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     active_answer_bank = None
     active_completed_words: set[str] = set()
     verified_words: set[str] = set()
-    rescan_next = False
+    perpetual = args.max_words == 0
+    rescan_next = perpetual and getattr(args, "_perpetual_active", False)
     retry_lost_match = True
     expected_next = None
+    recovery_streak = 0
+    attempted_words = {}
+    attempt_board = None
     while not stop.is_set():
         automatic_rescan = rescan_next
         rescan_next = False
         if not automatic_rescan and not hotkeys.wait_to_start(stop):
+            args._perpetual_active = False
             return
+        running = perpetual
+        args._perpetual_active = perpetual
+        made_progress = False
         try:
             if not automatic_rescan:
                 expected_next = None
+                recovery_streak = 0
+                attempted_words.clear()
+                attempt_board = None
+                if perpetual:
+                    print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
             print(
                 "Rescanning after confirmed word..." if automatic_rescan
@@ -590,6 +623,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     active_signature = active_answer_bank = None
                     active_completed_words.clear()
                     verified_words.clear()
+                    expected_next = finished + 1
                     frame = skip_completion(
                         native, finished, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,
@@ -603,7 +637,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     button = detect_level_button(
                         pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
                     )
-                    if button is not None and button.level != expected_next:
+                    if (button is not None and expected_next is not None
+                            and button.level != expected_next):
+                        print(f"Unexpected LEVEL {button.level}; waiting for LEVEL {expected_next}.", flush=True)
+                        level_complete = True
+                        break
+                    if button is not None and not perpetual and button.level != expected_next:
                         print(f"Next level button: LEVEL {button.level}. Press F12 to open.", flush=True)
                         level_complete = True
                         break
@@ -622,6 +661,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         active_answer_bank = None
                         active_completed_words.clear()
                         verified_words.clear()
+                        attempted_words.clear()
+                        attempt_board = None
+                        made_progress = True
                         print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
                         frame = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                              tesseract_cmd=args.tesseract_cmd)
@@ -632,7 +674,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     report, layout, wheel = analyze_image(
                         pil_to_bgr(frame),
                         dictionary_path,
-                        max_solutions=args.max_solutions,
+                        max_solutions=(min(1000, args.max_solutions * 2 ** min(recovery_streak, 4))
+                                       if perpetual else args.max_solutions),
                         tesseract_cmd=args.tesseract_cmd,
                         debug_image=DIAGNOSTICS / "last_detection.png",
                         lexicon=lexicon,
@@ -722,7 +765,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         time.sleep(.4)
                         rescan_next = True
                     else:
-                        print("Known board still unclear. Keeping confirmed words. Press F12 to retry.", flush=True)
+                        print("Known board still unclear. Keeping confirmed words."
+                              + (" Retrying automatically." if perpetual else " Press F12 to retry."), flush=True)
                     continue
                 active_answer_bank = None
                 active_completed_words.clear()
@@ -837,10 +881,26 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
 
-            pending_words = sorted(
-                safe_words - filled_words - active_completed_words - verified_words,
-                key=lambda word: (-len(word), word),
+            board_key = (report.get("level"), report["letters"])
+            if attempt_board is None:
+                attempt_board = board_key
+            elif (board_key[0] is not None and attempt_board[0] is not None
+                  and board_key[0] != attempt_board[0] and board_key[1] != attempt_board[1]):
+                attempted_words.clear()
+                attempt_board = board_key
+            blocked = filled_words | active_completed_words | verified_words
+            pending_words = eligible_words(
+                safe_words, blocked, attempted_words if perpetual else {}
             )
+            if perpetual and not pending_words and not matched_bank:
+                # An exhaustive dictionary fill can be ambiguous. Try only
+                # words that occur in at least one complete legal solution.
+                # Every swipe still needs visual crossword confirmation.
+                alternatives = set(slot_options)
+                pending_words = eligible_words(alternatives, blocked, attempted_words)
+                if pending_words:
+                    print("Ambiguous dictionary fill; testing a constrained candidate.", flush=True)
+                    pending_words = pending_words[:1]
             if not pending_words:
                 unresolved = unresolved_slot_patterns(layout)
                 if unresolved:
@@ -870,7 +930,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 else:
                     print(
                         "All detected crossword entries are filled. "
-                        "Advance to the next level, then press F12.",
+                        + (" Waiting for the next level." if perpetual else
+                           " Advance to the next level, then press F12."),
                         flush=True,
                     )
                 continue
@@ -903,7 +964,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
                 before = native.capture()
                 before_bgr = pil_to_bgr(before)
-                if submitted and not _same_play_surface(reference, before_bgr, wheel, layout):
+                if (submitted or perpetual) and not _same_play_surface(reference, before_bgr, wheel, layout):
                     print("Wheel or board moved. Refreshing coordinates.", flush=True)
                     rescan_next = True
                     break
@@ -921,6 +982,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 save_swipe_path(
                     before_bgr, word, path, DIAGNOSTICS / "last_swipe_path.png"
                 )
+                if perpetual:
+                    attempted_words[word] = attempted_words.get(word, 0) + 1
                 native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
 
                 after, verification = wait_for_any_slot_confirmation(
@@ -957,12 +1020,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     after.save(DIAGNOSTICS / "last_unverified_after.png")
                     print(
                         f"{word} was not visually confirmed ({verification}). "
-                        "Paused to avoid sending more words; inspect diagnostics/.",
+                        + ("Refreshing the board automatically." if perpetual else
+                           "Paused to avoid sending more words; inspect diagnostics/."),
                         flush=True,
                     )
                     break
 
                 verified_words.add(word)
+                made_progress = True
                 submitted += 1
                 matched_slots = ", ".join(verification["matched_slot_ids"])
                 print(
@@ -980,10 +1045,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     if solutions:
                         filled_words = completed_slot_words(layout)
                         slot_options = word_slot_options(solutions)
-                        pending_words = sorted(
-                            consensus_words(solutions) - filled_words
-                            - active_completed_words - verified_words,
-                            key=lambda candidate: (-len(candidate), candidate),
+                        pending_words = eligible_words(
+                            consensus_words(solutions),
+                            filled_words | active_completed_words | verified_words,
+                            attempted_words,
                         )
                         queue = list(pending_words)
                         if queue:
@@ -1012,22 +1077,26 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             if remaining_words:
                 print(
                     "Still to enter: " + ", ".join(remaining_words)
-                    + ". Press F12 to rescan/continue.",
+                    + (". Rescanning automatically." if perpetual else ". Press F12 to rescan/continue."),
                     flush=True,
                 )
             elif submitted:
                 print(
                     "All remaining words from the current answer set were confirmed. "
-                    "Press F12 to verify the updated board before advancing.",
+                    + ("Verifying automatically." if perpetual else
+                       "Press F12 to verify the updated board before advancing."),
                     flush=True,
                 )
 
         except PauseRequested:
+            running = rescan_next = args._perpetual_active = False
             print("Paused. Any held touch was released. Press F12 to resume or Esc to exit.", flush=True)
         except StopRequested:
+            running = rescan_next = args._perpetual_active = False
             print("Stopped. Any held touch was released.", flush=True)
             return
         except NativeConnectionLost:
+            running = False
             raise
         except Exception as exc:
             print(f"Puzzle analysis stopped safely: {exc}", flush=True)
@@ -1036,4 +1105,20 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 native.capture().save(DIAGNOSTICS / "last_analysis_error.png")
             except Exception:
                 pass
-            print("Inspect diagnostics/, correct the issue, then press F12 to retry.", flush=True)
+            print("Inspect diagnostics/." + (" Retrying automatically." if perpetual else
+                  " Correct the issue, then press F12 to retry."), flush=True)
+        finally:
+            if running and not stop.is_set():
+                rescan_next = True
+                recovery_streak = 0 if made_progress else recovery_streak + 1
+                if not made_progress:
+                    delay = recovery_delay(recovery_streak)
+                    print(f"Recovery: fresh scan in {delay:g}s (F12 pauses; Esc exits).", flush=True)
+                    try:
+                        wait_for_recovery(delay, lambda: hotkeys.guard(stop))
+                    except PauseRequested:
+                        rescan_next = args._perpetual_active = False
+                        print("Paused. Press F12 to resume or Esc to exit.", flush=True)
+                    except StopRequested:
+                        rescan_next = args._perpetual_active = False
+                        return

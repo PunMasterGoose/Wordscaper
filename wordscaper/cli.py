@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     ios.add_argument("--max-solutions", type=int, default=100)
     ios.add_argument("--max-words", type=int, default=1,
-                     help="stop after this many confirmed words per F12 run; 0 means no limit")
+                     help="stop after this many confirmed words per F12 run; 0 enables perpetual recovery and play")
     ios.add_argument("--tesseract-cmd", type=str, default=None)
     ios.add_argument("--udid", dest="ios_udid", type=str, default=None,
                      help="paired iPhone UDID; omit when only one device is connected")

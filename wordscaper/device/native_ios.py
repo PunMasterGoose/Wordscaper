@@ -205,13 +205,33 @@ async def run_session(args):
 
 def run_native(args):
     print("Connecting to iPhone over USB. Stop any other native mirror first.", flush=True)
+    reconnecting = False
     try:
-        asyncio.run(run_session(args))
+        while True:
+            try:
+                asyncio.run(run_session(args))
+                return
+            except Exception as exc:
+                if args.max_words != 0 or not getattr(args, "_perpetual_active", False):
+                    raise SystemExit(
+                        "Native iPhone setup failed: " + str(exc) + "\n"
+                        "Check that the iPhone is unlocked, trusted by Windows, in Developer Mode, "
+                        "and paired. See README.md > Native iPhone mode."
+                    ) from exc
+                if not reconnecting and not isinstance(exc, NativeConnectionLost):
+                    raise
+                reconnecting = True
+                print(f"Native session interrupted: {exc}. Reconnecting in 5s (Esc exits).", flush=True)
+                hotkeys = Hotkeys()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if hotkeys.stopped():
+                        args._perpetual_active = False
+                        return
+                    if hotkeys.f12_pressed():
+                        args._perpetual_active = False
+                        print("Paused. Reconnect manually to resume.", flush=True)
+                        return
+                    time.sleep(.1)
     except KeyboardInterrupt:
         print("Wordscaper native iPhone session stopped.", flush=True)
-    except Exception as exc:
-        raise SystemExit(
-            "Native iPhone setup failed: " + str(exc) + "\n"
-            "Check that the iPhone is unlocked, trusted by Windows, in Developer Mode, "
-            "and paired. See README.md > Native iPhone mode."
-        ) from exc
