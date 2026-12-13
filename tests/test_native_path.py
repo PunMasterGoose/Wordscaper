@@ -10,7 +10,7 @@ from wordscaper.device.runner import (
     unresolved_slot_patterns,
     verify_slot_changed,
 )
-from wordscaper.models import Cell, GridLayout, Tile, WordSlot
+from wordscaper.models import Cell, GridLayout, Tile, WordSlot, build_slots
 
 
 def make_wheel(items):
