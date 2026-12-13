@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -256,18 +255,24 @@ def detect_wheel_letters(
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
-    # Wordscapes shifts the wheel vertically between layouts. Evaluate two
-    # compact wheel centers and keep the region with the strongest glyph set.
+    # The wheel shifts vertically with the game layout. Its central disc is
+    # dark in the classic theme and pale in the forest theme, so sample the
+    # center to choose the likely wheel position before running expensive OCR.
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    probe = gray[
+        int(height * 0.70):int(height * 0.78),
+        int(width * 0.43):int(width * 0.57),
+    ]
+    preferred_center = 0.755 if float(np.median(probe)) > 150 else 0.72
     alternatives: list[list[WheelLetter]] = []
-    for center_y_ratio in (0.72, 0.755):
+    for center_y_ratio in (preferred_center, 0.72 if preferred_center == 0.755 else 0.755):
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
-        with ThreadPoolExecutor(max_workers=min(4, max(1, len(boxes)))) as pool:
-            recognized_items = list(pool.map(
-                lambda box: _read_single_glyph(image, box),
-                boxes,
-            ))
         letters: list[WheelLetter] = []
-        for (x, y, box_width, box_height), recognized in zip(boxes, recognized_items):
+        for x, y, box_width, box_height in boxes:
+            recognized = _read_single_glyph(
+                image, (x, y, box_width, box_height)
+            )
             if recognized is None:
                 continue
             letter, confidence = recognized
@@ -276,13 +281,9 @@ def detect_wheel_letters(
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
         alternatives.append(letters)
-        # The first wheel center is the common layout. When it yields exactly
-        # five clean glyphs, another full OCR pass cannot improve the result.
         if len(boxes) == 5 and len(letters) == 5:
             return letters
 
-    # Prefer the candidate with more recognized glyphs, then stronger OCR
-    # support. Both positions are checked because some layouts shift the wheel.
     return max(
         alternatives,
         key=lambda items: (
