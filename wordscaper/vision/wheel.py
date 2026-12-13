@@ -43,6 +43,23 @@ def _wheel_region_mask(image: np.ndarray, center_y_ratio: float = 0.72) -> np.nd
     return mask
 
 
+def _wheel_text_polarity(gray: np.ndarray, center_y_ratio: float = 0.72) -> str:
+    """Choose the ink polarity from the wheel disc, not the surrounding scene.
+
+    Pale translucent wheels use dark glyphs; dark wheels use bright glyphs.
+    Running both threshold polarities on a pale wheel mistakes forest highlights
+    inside the disc for extra letters.
+    """
+    height, width = gray.shape[:2]
+    y0 = max(0, int(height * (center_y_ratio - 0.03)))
+    y1 = min(height, int(height * (center_y_ratio + 0.03)))
+    x0, x1 = int(width * 0.43), int(width * 0.57)
+    probe = gray[y0:y1, x0:x1]
+    if probe.size == 0:
+        return "dark"
+    return "dark" if float(np.median(probe)) >= 150 else "bright"
+
+
 def _intersection_over_union(
     first: tuple[int, int, int, int],
     second: tuple[int, int, int, int],
@@ -73,18 +90,19 @@ def _letter_components(
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     wheel_mask = _wheel_region_mask(image, center_y_ratio)
 
-    thresholds = (
-        ("dark", (35, 45, 55, 65, 75, 85, 95, 105, 115)),
-        ("bright", (160, 170, 180, 190, 200, 210, 220, 230, 240)),
+    polarity = _wheel_text_polarity(gray, center_y_ratio)
+    values = (
+        (35, 45, 55, 65, 75, 85, 95, 105, 115)
+        if polarity == "dark"
+        else (160, 170, 180, 190, 200, 210, 220, 230, 240)
+    )
+    threshold_type = (
+        cv2.THRESH_BINARY_INV if polarity == "dark" else cv2.THRESH_BINARY
     )
     candidates: list[tuple[int, int, int, int, str, int, int]] = []
 
-    for polarity, values in thresholds:
-        threshold_type = (
-            cv2.THRESH_BINARY_INV if polarity == "dark" else cv2.THRESH_BINARY
-        )
-        for threshold in values:
-            binary = cv2.threshold(gray, threshold, 255, threshold_type)[1]
+    for threshold in values:
+        binary = cv2.threshold(gray, threshold, 255, threshold_type)[1]
             binary = cv2.bitwise_and(binary, wheel_mask)
             count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
             for index in range(1, count):
@@ -130,11 +148,12 @@ def _letter_components(
     # sweep.
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     hue, saturation, value = cv2.split(hsv)
-    color_masks = (
-        (value < 100) & (saturation < 90),
-        (value > 205) & (saturation < 90),
+    color_mask = (
+        (value < 100) & (saturation < 90)
+        if polarity == "dark"
+        else (value > 205) & (saturation < 90)
     )
-    for color_mask in color_masks:
+    for color_mask in (color_mask,):
         binary = (color_mask.astype(np.uint8) * 255)
         binary = cv2.bitwise_and(binary, wheel_mask)
         binary = cv2.morphologyEx(
