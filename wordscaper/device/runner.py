@@ -179,14 +179,42 @@ def wait_for_any_slot_confirmation(
     layout,
     slots,
     *,
-    timeout: float = 2.5,
+    timeout: float = 5.0,
     poll_interval: float = 0.12,
 ):
-    """Wait until any geometrically valid slot for this word is visibly filled."""
+    """Wait for a persistent tile fill or two stable frames of grid shrink."""
     deadline = time.monotonic() + max(0.0, timeout)
     latest = before
-    verification = verify_any_slot_changed(
-        before_bgr, pil_to_bgr(latest), layout, slots
+    last_grid_signature = None
+    grid_streak = 0
+
+    def require_stable_grid_change(result):
+        nonlocal last_grid_signature, grid_streak
+        if not result.get("accepted") or result.get("mode") != "grid-shrink":
+            last_grid_signature = None
+            grid_streak = 0
+            return result
+        signature = (
+            tuple(result.get("matched_slot_ids", [])),
+            result.get("grid_tiles_after"),
+            tuple(
+                (slot_id, tuple(details.get("grid_cells_removed", [])))
+                for slot_id, details in sorted(result.get("checks", {}).items())
+                if details.get("grid_cells_removed")
+            ),
+        )
+        if signature == last_grid_signature:
+            grid_streak += 1
+        else:
+            last_grid_signature = signature
+            grid_streak = 1
+        result["stable_grid_frames"] = grid_streak
+        if grid_streak < 2:
+            result["accepted"] = False
+        return result
+
+    verification = require_stable_grid_change(
+        verify_any_slot_changed(before_bgr, pil_to_bgr(latest), layout, slots)
     )
     while not verification["accepted"] and time.monotonic() < deadline:
         remaining = max(0.05, deadline - time.monotonic())
@@ -197,8 +225,8 @@ def wait_for_any_slot_confirmation(
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
             continue
         latest = fresh
-        verification = verify_any_slot_changed(
-            before_bgr, pil_to_bgr(latest), layout, slots
+        verification = require_stable_grid_change(
+            verify_any_slot_changed(before_bgr, pil_to_bgr(latest), layout, slots)
         )
         if not verification["accepted"]:
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
