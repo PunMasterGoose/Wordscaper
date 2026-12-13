@@ -23,7 +23,11 @@ def _read(frame, bounds, cmd, *, digits=False):
         return ""
     mask = cv2.resize(255-mask, None, fx=3 if digits else 2, fy=3 if digits else 2)
     pytesseract.pytesseract.tesseract_cmd = cmd
-    config = "--psm 10 -c tessedit_char_whitelist=0123456789" if digits else '--psm 7 -c tessedit_char_whitelist="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 "'
+    # pytesseract splits config using shlex (non-POSIX on Windows).
+    # Keep every argument free of embedded quotes or whitespace.
+    # Spaces need not be whitelisted: _read normalizes them away anyway.
+    config = ("--psm 10 -c tessedit_char_whitelist=0123456789" if digits
+              else "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
     return "".join(pytesseract.image_to_string(mask, config=config).upper().split())
 
 

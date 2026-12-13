@@ -4,6 +4,7 @@ import json
 import math
 import re
 import time
+import traceback
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -1177,6 +1178,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             print(f"Puzzle analysis stopped safely: {exc}", flush=True)
             DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
             try:
+                (DIAGNOSTICS / "last_analysis_error.txt").write_text(
+                    traceback.format_exc(), encoding="utf-8"
+                )
                 native.capture().save(DIAGNOSTICS / "last_analysis_error.png")
             except Exception:
                 pass
@@ -1198,4 +1202,6 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         rescan_next = False
                         if not stop.is_set() or hotkeys.stopped():
                             args._perpetual_active = False
-                        return
+                        # End the outer loop without returning from finally,
+                        # which could suppress exceptions and warns on Python 3.14.
+                        stop.set()
