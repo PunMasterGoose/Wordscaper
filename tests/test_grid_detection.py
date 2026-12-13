@@ -440,3 +440,26 @@ def test_green_anchor_fallback_recovers_last_butterfly_tile(monkeypatch):
     assert sum(tile.filled for tile in layout.tiles.values()) == 19
     assert [(cell.row, cell.col) for cell, tile in layout.tiles.items() if not tile.filled] == [(2, 0)]
 
+
+
+def test_fast_edge_refinement_matches_exhaustive_reference():
+    from wordscaper.vision.grid import _refine_bright_tile_center, _tile_edge_metrics
+    rng = np.random.default_rng(31415)
+    for size in (43, 80, 125):
+        gray = rng.integers(0,256,(220,220),dtype=np.uint8)
+        saturation = rng.integers(0,256,gray.shape,dtype=np.uint8)
+        for x,y in ((110,110),(50,60),(30,30)):
+            radius = max(6, round(size*.14))
+            best = None
+            for dy in range(-radius,radius+1,2):
+                for dx in range(-radius,radius+1,2):
+                    cx,cy=x+dx,y+dy
+                    m = _tile_edge_metrics(gray,saturation,cx,cy,size)
+                    if m is None:
+                        continue
+                    score = m["edge"] + .03*m["inside"] + .01*m["p25"] - .02*m["saturation"]
+                    if best is None or score > best[0]:
+                        best = (score,cx,cy,m)
+            assert _refine_bright_tile_center(gray,saturation,x,y,size) == (
+                None if best is None else best[1:]
+            )

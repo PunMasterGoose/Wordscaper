@@ -402,24 +402,57 @@ def _refine_bright_tile_center(
 ) -> tuple[int, int, dict] | None:
     """Nudge a predicted lattice point onto the strongest square-edge response."""
     radius = max(6, int(round(tile_size * 0.14)))
-    best = None
-    for dy in range(-radius, radius + 1, 2):
-        for dx in range(-radius, radius + 1, 2):
-            cx, cy = x + dx, y + dy
-            metrics = _tile_edge_metrics(gray, saturation, cx, cy, tile_size)
-            if metrics is None:
-                continue
-            score = (
-                metrics["edge"]
-                + 0.03 * metrics["inside"]
-                + 0.01 * metrics["p25"]
-                - 0.02 * metrics["saturation"]
-            )
-            if best is None or score > best[0]:
-                best = (score, cx, cy, metrics)
-    if best is None:
+    span = max(8, int(round(tile_size * .24)))
+    inner_start = max(2, int(round(tile_size * .40)))
+    inner_end = max(inner_start + 1, int(round(tile_size * .47)))
+    outer_start = max(inner_end + 1, int(round(tile_size * .52)))
+    outer_end = max(outer_start + 1, int(round(tile_size * .56)))
+    margin = max(outer_end, max(8, int(round(tile_size * .30))))
+    height, width = gray.shape
+    offsets = np.arange(-radius, radius+1, 2)
+    xx, yy = np.meshgrid(x+offsets, y+offsets)
+    xs, ys = xx.ravel(), yy.ravel()
+    valid = ((xs-margin >= 0) & (xs+margin < width)
+             & (ys-margin >= 0) & (ys+margin < height))
+    xs, ys = xs[valid], ys[valid]
+    if not len(xs):
         return None
-    return best[1], best[2], best[3]
+
+    # Every candidate uses the same rectangular edge strips. Integral sums
+    # evaluate their exact means together instead of thousands of tiny arrays.
+    x0, y0 = int(xs.min())-margin, int(ys.min())-margin
+    patch = gray[y0:int(ys.max())+margin+1, x0:int(xs.max())+margin+1]
+    integral = cv2.integral(patch, sdepth=cv2.CV_64F)
+    u, v = xs-x0, ys-y0
+
+    def rect(left, top, right, bottom):
+        return (integral[v+bottom+1,u+right+1] - integral[v+top,u+right+1]
+                - integral[v+bottom+1,u+left] + integral[v+top,u+left]) / (
+                    (right-left+1)*(bottom-top+1))
+
+    def ring(lo, hi):
+        return (rect(-hi,-span,-lo,span) + rect(lo,-span,hi,span)
+                + rect(-span,-hi,span,-lo) + rect(-span,lo,span,hi)) / 4
+
+    inside = ring(inner_start, inner_end)
+    base = 1.03*inside - ring(outer_start, outer_end)
+    # The omitted percentile and saturation terms can add at most 2.55.
+    # Only candidates that can still win need expensive full metrics.
+    order = np.argsort(-base, kind="stable")
+    best = None
+    for i in order:
+        if best is not None and base[i] + 2.55 < best[0] - 1e-9:
+            break
+        cx, cy = int(xs[i]), int(ys[i])
+        metrics = _tile_edge_metrics(gray, saturation, cx, cy, tile_size)
+        if metrics is None:
+            continue
+        score = (metrics["edge"] + .03*metrics["inside"]
+                 + .01*metrics["p25"] - .02*metrics["saturation"])
+        # Match the original row-major tie break exactly.
+        if best is None or score > best[0] or (score == best[0] and i < best[4]):
+            best = (score, cx, cy, metrics, i)
+    return None if best is None else best[1:4]
 
 
 def _is_green_filled_tile(

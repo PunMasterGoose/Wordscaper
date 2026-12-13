@@ -80,3 +80,14 @@ def test_word_drop_ocr_config_is_windows_shlex_safe(monkeypatch):
     monkeypatch.setattr(special, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
     monkeypatch.setattr(special.pytesseract, "image_to_string", fake_ocr)
     assert special.word_drop_count(frame) == 5
+
+
+def test_special_color_hints_are_independent():
+    from PIL import ImageDraw
+    frame = Image.new("RGB", (709,1536), (30,80,30))
+    assert special.special_screen_hints(frame) == (False,False)
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((105,210,605,243),fill=(205,117,48))
+    assert special.special_screen_hints(frame) == (True,False)
+    draw.rectangle((195,1167,515,1215),fill=(0,200,80))
+    assert special.special_screen_hints(frame) == (True,True)

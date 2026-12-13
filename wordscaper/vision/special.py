@@ -31,6 +31,22 @@ def _read(frame, bounds, cmd, *, digits=False):
     return "".join(pytesseract.image_to_string(mask, config=config).upper().split())
 
 
+def special_screen_hints(frame):
+    """Cheap color cues for the wooden header and green entrance capsule.
+    
+    They are dispatch hints only; text OCR still verifies every action.
+    """
+    def fraction(bounds, lower, upper):
+        w, h = frame.size
+        x,y,x2,y2 = bounds
+        patch = np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB"))
+        hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+        return np.mean(cv2.inRange(hsv, lower, upper) != 0)
+    wooden = fraction((.15,.137,.85,.158), (5,75,95), (35,255,255)) > .40
+    green = fraction((.28,.76,.72,.79), (35,100,100), (95,255,255)) > .35
+    return bool(wooden), bool(green)
+
+
 def word_drop_count(frame, tesseract_cmd=None):
     """Require the WORDS LEFT heading; do not interpret unrelated numbers."""
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)

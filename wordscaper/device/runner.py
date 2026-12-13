@@ -24,6 +24,7 @@ from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
+    special_screen_hints,
 )
 
 DIAGNOSTICS = Path("diagnostics")
@@ -572,6 +573,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     retry_lost_match = True
     expected_next = None
     drop_session = DropSession()
+    drop_reference = None
+    cached_drop_wheel = []
     drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
     recovery_streak = 0
     attempted_words = {}
@@ -610,14 +613,25 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # Special puzzles have no crossword. Route them before
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0:
-                    count = word_drop_count(frame, args.tesseract_cmd)
+                    wooden, green_entry = special_screen_hints(frame)
+                    # On recovery, relax the cheap color dispatch for new themes.
+                    count = (word_drop_count(frame, args.tesseract_cmd)
+                             if wooden or recovery_streak else None)
                     if count is not None:
                         if count > 0:
-                            wheel_drop = read_drop_wheel(frame, args.tesseract_cmd)
-                            if not wheel_drop:
-                                wheel_drop = detect_wheel_letters(
-                                    pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
-                                )
+                            current_drop = pil_to_bgr(frame)
+                            if (drop_reference is not None and cached_drop_wheel
+                                    and _same_play_surface(drop_reference, current_drop,
+                                                           cached_drop_wheel, None)):
+                                wheel_drop = cached_drop_wheel
+                            else:
+                                wheel_drop = read_drop_wheel(frame, args.tesseract_cmd)
+                                if not wheel_drop:
+                                    wheel_drop = detect_wheel_letters(
+                                        current_drop, tesseract_cmd=args.tesseract_cmd
+                                    )
+                                if valid_drop_wheel(wheel_drop, frame):
+                                    drop_reference, cached_drop_wheel = current_drop, wheel_drop
                             if valid_drop_wheel(wheel_drop, frame):
                                 letters = "".join(sorted(g.letter for g in wheel_drop))
                                 drop_session.observe(letters, count)
@@ -659,7 +673,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             print("Word Drop: zero words left; waiting for results.", flush=True)
                         level_complete = True
                         break
-                    entry = word_drop_entry(frame, args.tesseract_cmd)
+                    entry = (word_drop_entry(frame, args.tesseract_cmd)
+                             if green_entry or recovery_streak else None)
                     if entry is not None:
                         before = native.capture()
                         confirmed = word_drop_entry(before, args.tesseract_cmd)
@@ -667,13 +682,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             hotkeys.guard(stop)
                             native.tap(before, confirmed)
                             drop_session.reset()
+                            drop_reference, cached_drop_wheel = None, []
                             made_progress = True
                             print("Opening Special Puzzle: Word Drop.", flush=True)
                             wait_for_recovery(.8, lambda: hotkeys.guard(stop))
                         level_complete = True
                         break
                 finished = completion_level(frame, args.tesseract_cmd)
-                if finished is None and attempt == 0:
+                if finished is None and (attempt == 0 or attempt == 1):
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
                     if cleared is not frame:
@@ -737,8 +753,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         attempt_board = None
                         made_progress = True
                         print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
-                        frame = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
-                                             tesseract_cmd=args.tesseract_cmd)
+                        # The numbered button was already rechecked and opened.
+                        # Try the crossword first; unknown screens retain popup
+                        # recovery on the next attempt.
                 DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
                 current_path = DIAGNOSTICS / "current.png"
                 frame.save(current_path)
@@ -853,7 +870,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 f"wheel {timings.get('wheel', 0):.2f}s | "
                 f"solver {timings.get('solver', 0):.2f}s | "
                 f"level {timings.get('level', 0):.2f}s | "
-                f"total analysis {timings.get('total', 0):.2f}s.",
+                f"total analysis {timings.get('total', 0):.2f}s | "
+                f"end-to-end {time.perf_counter()-capture_started:.2f}s.",
                 flush=True,
             )
             print(
