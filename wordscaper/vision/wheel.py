@@ -384,9 +384,11 @@ def detect_wheel_letters(
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
         alternatives.append(letters)
-        if len(boxes) >= 3 and len(letters) == len(boxes):
-            return letters
 
+    # Do not stop merely because the first vertical-center estimate finds
+    # three valid glyphs. A five-letter wheel can be partially clipped by a
+    # slightly misplaced ellipse, and the second estimate may recover the
+    # missing outer letters. Compare both complete candidate sets.
     return max(
         alternatives,
         key=lambda items: (
