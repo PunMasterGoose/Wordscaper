@@ -383,7 +383,12 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
             trial = GridLayout(max(c.row for c in tiles)+1, max(c.col for c in tiles)+1,
                                tiles, slots)
             solved = solve_crossword(trial, expected, Lexicon(entry["answers"]), max_solutions=limit)
-            if solved.truncated or len(solved.solutions) != 1:
+            # The catalog can prove the full word set without proving which
+            # of two equal-length slots contains each word. Keep every
+            # exhaustive assignment for the runner's slot verification.
+            if (solved.truncated or not solved.solutions
+                    or any(Counter(fill.values()) != Counter(entry["answers"])
+                           for fill in solved.solutions)):
                 continue
             match = match_answer_bank(trial, expected, path)
             if not match or match["id"] != entry["id"]:

@@ -443,11 +443,19 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None):
     if button is None:
         return frame, None
 
-    # Reconfirm the same numbered button on the latest screen before touching.
-    guard()
-    frame = native.capture()
-    current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
-    if current is None or current.level != button.level:
+    # The home screen can fade in while OCR is running. Retry a missing
+    # label briefly, but never tap a different level or an unverified button.
+    for attempt in range(6):
+        guard()
+        frame = native.capture()
+        current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
+        if current is not None:
+            if current.level != button.level:
+                raise ValueError("Level button changed before tap; press F12 to rescan.")
+            break
+        if attempt < 5:
+            time.sleep(.25)
+    else:
         raise ValueError("Level button changed before tap; press F12 to rescan.")
     print(f"Level button detected: LEVEL {current.level} at {current.center}. Opening puzzle.", flush=True)
     guard()
@@ -632,6 +640,13 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         answer_bank_override=active_answer_bank,
                         excluded_answers=verified_words,
                     )
+                    if not report["solutions"] and attempt < 2:
+                        print(
+                            f"Crossword scan has no consistent fill; retrying fresh capture "
+                            f"({attempt + 2}/3)...", flush=True,
+                        )
+                        time.sleep(.45)
+                        continue
                     break
                 except ValueError as exc:
                     # The board can disappear while the slow analysis is running.

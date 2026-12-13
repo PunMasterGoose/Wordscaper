@@ -99,3 +99,21 @@ def test_skip_once_and_require_sequential_level():
         assert runner.skip_completion(native, 17, guard=lambda: None) is frame
         assert runner.skip_completion(native, 17, guard=lambda: None) is None
         native.tap.assert_called_once_with(frame, (360, 1249))
+
+
+def test_open_retries_transient_missing_button(monkeypatch):
+    from unittest.mock import Mock
+    home = Image.new("RGB", (720, 1561), (30, 30, 30))
+    fading = Image.new("RGB", home.size, (90, 90, 90))
+    puzzle = Image.new("RGB", home.size, (200, 200, 200))
+    button = level_button.LevelButton(23, (189, 1097, 342, 88))
+    native = Mock()
+    native.capture.side_effect = [fading, home, puzzle]
+    native.capture_fresh.return_value = puzzle
+    monkeypatch.setattr(runner, "detect_level_button",
+                        lambda image, **k: button if image[0, 0, 0] == 30 else None)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    frame, number = runner.open_level_if_visible(native, home, guard=lambda: None)
+    assert number == 23
+    assert frame is puzzle
+    native.tap.assert_called_once_with(home, button.center)

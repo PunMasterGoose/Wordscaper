@@ -560,3 +560,33 @@ def test_level_22_extra_a_and_extended_bottom_row():
     assert _repair_catalog_scan(layout, wheel, 22, path, 100)[1][-1].center == (504, 1134)
     wheel[-1] = replace(wheel[-1], x=340)
     assert _repair_catalog_scan(layout, wheel, 22, path, 100) is None
+
+
+def test_level_23_catalog_repairs_endpoint_with_ambiguous_positions():
+    from wordscaper.vision.analyze import _repair_catalog_scan
+    from wordscaper.vision.wheel import WheelLetter
+
+    rows = ("...#####", "...#..#.", "####..#.",
+            "..#..#..", "..#..#..", ".#####..")
+    cells = {Cell(r, c) for r, row in enumerate(rows)
+             for c, value in enumerate(row) if value == "#"}
+    revealed = {Cell(0, 3): "D", Cell(3, 5): "L", Cell(5, 2): "L"}
+    tiles = {c: Tile(c, c.col * 100, c.row * 100, 90, 90,
+                     letter=revealed.get(c)) for c in cells}
+    layout = GridLayout(6, 8, tiles, build_slots(cells))
+    wheel = [WheelLetter(ch, 130+100*i, 1100, 50, 80)
+             for i, ch in enumerate("ADILY")]
+    path = Path("data/wordscapes_answers.json")
+    recovered = _repair_catalog_scan(layout, wheel, 23, path, 25)
+    assert recovered is not None
+    fixed, _, match, result, extra, _ = recovered
+    assert extra == Cell(5, 1)
+    assert fixed.occupied_count == 20
+    assert match["level"] == 23
+    assert len(result.solutions) == 2
+    assert not result.truncated
+    assert consensus_words(result.solutions) == {
+        "DAY", "LAD", "LID", "DIAL", "LADY", "LAID", "DAILY"
+    }
+    assert len(word_slot_options(result.solutions)["LAD"]) == 2
+    assert _repair_catalog_scan(layout, wheel, 23, path, 1) is None
