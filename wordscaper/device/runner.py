@@ -14,7 +14,7 @@ import numpy as np
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import completed_slot_words
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
 from wordscaper.vision.analyze import analyze_image
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
@@ -481,6 +481,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     lexicon = Lexicon.from_file(dictionary_path)
     print(f"Loaded {len(lexicon.words):,} dictionary words from {dictionary_path}.", flush=True)
 
+    bank_path = Path(args.answer_bank).resolve() if args.answer_bank else None
+    entries = load_answer_bank(bank_path)
+    levels = sorted({str(entry.get("level")) for entry in entries})
+    print(f"Answer bank: {bank_path} | {len(entries)} puzzles"
+          + (" | levels " + ", ".join(levels) if 0 < len(levels) <= 12 else ""),
+          flush=True)
+    if not bank_path or not bank_path.is_file():
+        print("Answer bank missing. Using dictionary only.", flush=True)
+
     active_signature = None
     active_answer_bank = None
     active_completed_words: set[str] = set()
@@ -735,6 +744,20 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             if not pending_words:
                 unresolved = unresolved_slot_patterns(layout)
                 if unresolved:
+                    if matched_bank is None:
+                        candidates = [
+                            entry.get("level") for entry in load_answer_bank(bank_path)
+                            if sorted(entry.get("wheel", "").upper()) == sorted(report["letters"])
+                        ]
+                        reason = (f"Wheel found for levels {candidates}, but layout or letters differ."
+                                  if candidates else "No entry for this wheel in the loaded file.")
+                        diagnostic = DIAGNOSTICS / "unmatched_board.json"
+                        diagnostic.write_text(json.dumps({
+                            "level": report.get("level"), "letters": report["letters"],
+                            "grid": report["grid"], "matching_wheel_levels": candidates,
+                            "completed": sorted(filled_words),
+                        }, indent=2), encoding="utf-8")
+                        print(f"{reason} Saved {diagnostic}.", flush=True)
                     print(
                         "No unfilled answer is common to every valid solution. "
                         + ", ".join(
