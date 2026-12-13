@@ -100,9 +100,12 @@ def analyze_image(
             "remaining_answers", answer_bank_match["answers"]
         )
         excluded = {str(word).upper() for word in (excluded_answers or set())}
+        # Completed words still constrain slots when the full board is visible.
+        # Only a genuinely reduced board can exclude already-entered answers.
+        full_board = len(layout.slots) == len(answer_bank_match["answers"])
         solver_words = [
             str(word).upper() for word in bank_words
-            if str(word).upper() not in excluded
+            if full_board or str(word).upper() not in excluded
         ]
         solver_lexicon = Lexicon(solver_words)
     else:
@@ -110,6 +113,18 @@ def analyze_image(
     result, ocr_corrections = solve_with_ocr_recovery(
         layout, letters, solver_lexicon, max_solutions=max_solutions
     )
+    # A completed word can be misread before the initial bank lookup.
+    # Recheck the signature after conservative dictionary OCR recovery.
+    if answer_bank_match is None and ocr_corrections:
+        repaired_match = match_answer_bank(layout, letters, answer_bank_path)
+        if repaired_match is not None:
+            bank_result, _ = solve_with_ocr_recovery(
+                layout, letters, Lexicon(repaired_match["remaining_answers"]),
+                max_solutions=max_solutions,
+            )
+            if bank_result.solutions:
+                answer_bank_match = repaired_match
+                result = bank_result
     timings["solver"] = time.perf_counter() - started
 
     debug_path = None
