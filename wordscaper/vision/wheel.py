@@ -220,21 +220,15 @@ def _read_single_glyph(
 
     if not votes:
         return None
-    return max(
+    best_letter, best_scores = max(
         votes.items(),
         key=lambda item: (
             len(item[1]),
             sum(item[1]) / len(item[1]),
             max(item[1]),
         ),
-    )[0], max(votes[max(
-        votes,
-        key=lambda key: (
-            len(votes[key]),
-            sum(votes[key]) / len(votes[key]),
-            max(votes[key]),
-        ),
-    )])
+    )
+    return best_letter, max(best_scores)
 
 
 
