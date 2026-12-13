@@ -566,6 +566,14 @@ def _layout_from_bright_boxes(
                 metrics["p25"] >= p25_threshold
                 or metrics["edge"] >= edge_threshold * 1.6
             )
+            # A forest highlight can be brighter than its surroundings on
+            # one or two sides and mimic a pale tile in the aggregate score.
+            # A real translucent square has a visible boundary on at least
+            # three sides, even when an icon obscures the tile face.
+            and sum(
+                edge >= max(12.0, edge_threshold * 0.55)
+                for edge in metrics["edge_sides"].values()
+            ) >= 3
         )
 
     tiles: dict[Cell, Tile] = {}
