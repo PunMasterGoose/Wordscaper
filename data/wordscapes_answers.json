@@ -149,6 +149,113 @@
       ],
       "source": "https://wordscapesanswer.com/level-17/",
       "source_note": "INPRT variant, cross-checked against gameanswer.net and observed 18-cell grid; not the CLODU variant."
+    },
+    {
+      "id": "wordscapes-level-18-pine-6-bdeln",
+      "level": 18,
+      "pack": "Pine 6",
+      "wheel": "BDELN",
+      "slot_lengths": [
+        3,
+        3,
+        3,
+        3,
+        4,
+        4,
+        5
+      ],
+      "occupied_cells": [
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          0,
+          5
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          2,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          1
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          5,
+          1
+        ]
+      ],
+      "required_filled_words": [
+        "BLEND"
+      ],
+      "answers": [
+        "BED",
+        "DEN",
+        "END",
+        "LED",
+        "BLED",
+        "LEND",
+        "BLEND"
+      ],
+      "source": "https://wordscapesanswer.com/level-18/",
+      "source_note": "BDELN variant matched by wheel, 19-cell layout and completed BLEND even when the level number is unreadable."
     }
   ]
 }
