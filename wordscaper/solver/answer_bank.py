@@ -98,7 +98,7 @@ def match_answer_bank(
             if not remaining or not set(remaining).issubset(answers):
                 continue
             # Prefer exact partial signatures with more observed fixed letters.
-            fixed_count = sum(pattern.count("_") == 0 for pattern in expected_patterns.values())
+            fixed_count = sum(len(pattern) - pattern.count("_") for pattern in expected_patterns.values())
             matches.append((100 + fixed_count, puzzle, answers, remaining))
 
     if not matches:
