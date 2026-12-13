@@ -77,3 +77,43 @@ def test_wheel_detector_compares_second_center_when_first_finds_only_three(monke
     assert calls == [0.755, 0.72]
     assert "".join(item.letter for item in result) == "GHOST"
 
+def test_wheel_text_polarity_follows_disc_background():
+    from wordscaper.vision.wheel import _wheel_text_polarity
+
+    pale = np.full((1561, 720), 215, dtype=np.uint8)
+    dark = np.full((1561, 720), 45, dtype=np.uint8)
+
+    assert _wheel_text_polarity(pale, 0.72) == "dark"
+    assert _wheel_text_polarity(dark, 0.72) == "bright"
+
+
+def test_pale_wheel_uses_only_dark_glyph_components():
+    from wordscaper.vision.wheel import _letter_components
+
+    height, width = 1561, 720
+    image = np.full((height, width, 3), (50, 90, 40), dtype=np.uint8)
+    cv2.ellipse(
+        image,
+        (360, int(height * 0.72)),
+        (int(width * 0.29), int(height * 0.145)),
+        0, 0, 360, (215, 220, 215), -1,
+    )
+    cv2.circle(image, (360, int(height * 0.72)), 22, (110, 110, 110), -1)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for letter, origin in [
+        ("I", (345, 980)),
+        ("T", (185, 1100)),
+        ("S", (470, 1100)),
+        ("G", (230, 1280)),
+        ("H", (410, 1280)),
+    ]:
+        cv2.putText(image, letter, origin, font, 2.7, (0, 0, 0), 8, cv2.LINE_AA)
+
+    # Bright streaks in the translucent disc resemble letters under the
+    # opposite threshold polarity, but must not be counted as wheel glyphs.
+    cv2.line(image, (410, 1130), (485, 1210), (245, 245, 245), 4, cv2.LINE_AA)
+    cv2.line(image, (340, 1250), (390, 1330), (245, 245, 245), 4, cv2.LINE_AA)
+
+    boxes = _letter_components(image, center_y_ratio=0.72)
+
+    assert len(boxes) == 5
