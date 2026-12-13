@@ -54,12 +54,38 @@ def build_wheel_path(word: str, wheel) -> list[tuple[int, int]]:
     return [wheel[index].center for index in best_path]
 
 
+def _green_tile_fraction(image, tile) -> float:
+    px = max(4, round(tile.width * 0.12))
+    py = max(4, round(tile.height * 0.12))
+    patch = image[
+        tile.y + py:tile.y + tile.height - py,
+        tile.x + px:tile.x + tile.width - px,
+    ]
+    if patch.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(hsv)
+    green = (
+        (hue >= 45) & (hue <= 80)
+        & (saturation >= 150) & (value >= 140)
+    )
+    return float(np.mean(green))
+
+
 def verify_slot_changed(before_bgr, after_bgr, layout, slot) -> dict:
-    """Require a persistent visual change inside at least one crossword tile."""
+    """Require a majority of previously empty cells to visibly become green."""
+    expected = [
+        cell for cell in slot.cells
+        if not layout.tiles[cell].filled
+    ]
+    if not expected:
+        expected = list(slot.cells)
+
     fractions = []
     deltas = []
     changed_cells = 0
-    for cell in slot.cells:
+    green_cells_changed = 0
+    for cell in expected:
         tile = layout.tiles[cell]
         px = max(4, round(tile.width * 0.19))
         py = max(4, round(tile.height * 0.19))
@@ -74,14 +100,32 @@ def verify_slot_changed(before_bgr, after_bgr, layout, slot) -> dict:
         delta = float(np.mean(diff))
         fractions.append(fraction)
         deltas.append(delta)
-        if fraction >= 0.018 and delta >= 2.0:
+
+        before_green = _green_tile_fraction(before_bgr, tile)
+        after_green = _green_tile_fraction(after_bgr, tile)
+        green_transition = (
+            after_green >= 0.45
+            and after_green - before_green >= 0.25
+        )
+        if green_transition:
+            green_cells_changed += 1
+        if green_transition or (fraction >= 0.018 and delta >= 2.0):
             changed_cells += 1
+
     average_fraction = float(np.mean(fractions)) if fractions else 0.0
     average_delta = float(np.mean(deltas)) if deltas else 0.0
+    required_cells = max(1, math.ceil(len(expected) * 0.60))
     return {
-        "accepted": changed_cells >= 1 and average_fraction >= 0.012 and average_delta >= 1.5,
+        "accepted": (
+            changed_cells >= required_cells
+            and average_fraction >= 0.012
+            and average_delta >= 1.5
+        ),
         "changed_cells": changed_cells,
+        "green_cells_changed": green_cells_changed,
+        "required_cells": required_cells,
         "slot_cells": len(slot.cells),
+        "expected_new_cells": len(expected),
         "average_changed_fraction": round(average_fraction, 4),
         "average_pixel_delta": round(average_delta, 2),
     }
@@ -117,17 +161,31 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         if not hotkeys.wait_to_start(stop):
             return
         try:
+            print("F12 received; capturing and analyzing the current board...", flush=True)
+            capture_started = time.perf_counter()
             frame = native.capture()
+            capture_seconds = time.perf_counter() - capture_started
             DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
             current_path = DIAGNOSTICS / "current.png"
             frame.save(current_path)
             report, layout, wheel = analyze_image(
-                current_path,
+                pil_to_bgr(frame),
                 dictionary_path,
                 max_solutions=args.max_solutions,
                 tesseract_cmd=args.tesseract_cmd,
                 debug_image=DIAGNOSTICS / "last_detection.png",
                 lexicon=lexicon,
+            )
+            timings = report.get("timings", {})
+            print(
+                "Startup timing: frame "
+                f"{capture_seconds:.2f}s | grid {timings.get('grid', 0):.2f}s | "
+                f"fixed letters {timings.get('fixed_letters', 0):.2f}s | "
+                f"wheel {timings.get('wheel', 0):.2f}s | "
+                f"solver {timings.get('solver', 0):.2f}s | "
+                f"level {timings.get('level', 0):.2f}s | "
+                f"total analysis {timings.get('total', 0):.2f}s.",
+                flush=True,
             )
             print(
                 f"Level {report['level'] if report['level'] is not None else '?'} | "
@@ -211,7 +269,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 if after_one is None:
                     print(f"No fresh frame after {word}; stopping this pass.", flush=True)
                     break
-                time.sleep(0.16)
+                time.sleep(0.38)
                 after = native.capture_fresh(after_one, timeout=2.0) or after_one
                 verification = verify_slot_changed(before_bgr, pil_to_bgr(after), layout, slot)
                 (DIAGNOSTICS / "last_verification.json").write_text(
