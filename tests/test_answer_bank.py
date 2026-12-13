@@ -392,3 +392,80 @@ def test_after_end_recovers_green_tiles_and_ignores_forest_highlight():
         assert fixed.tiles[Cell(4, 4)].center == raw.tiles[Cell(4, 0)].center
     image[530:620, 15:105] = 0
     assert recover(None) is None
+
+
+def test_level_19_one_start_and_cropped_resume():
+    import numpy as np
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from PIL import Image
+    from wordscaper.device import runner
+    from wordscaper.vision.analyze import _project_known_slots
+
+    path = Path("data/wordscapes_answers.json")
+    rows = (".......C", "..C....A", "..L....L", "CLAM.AIM", "..I..I..", "..MAIL..")
+    wheel = [SimpleNamespace(letter=ch, center=(120+110*i, 1100))
+             for i, ch in enumerate("ACILM")]
+    for resume in (False, True):
+        pixels = np.zeros((1561, 720, 3), dtype=np.uint8)
+        for glyph in wheel:
+            x, y = glyph.center
+            pixels[y-40:y+40, x-40:x] = 235
+        tiles = {}
+        for r, row in enumerate(rows):
+            for c, ch in enumerate(row):
+                if ch == ".":
+                    continue
+                x, y = 20+85*c, 270+85*r
+                green = resume and (c == 2 or (r == 3 and c < 4))
+                pixels[y:y+80, x:x+80] = (15, 205, 15) if green else (185, 220, 215)
+                if resume and c < 4:
+                    continue
+                cell = Cell(r, c-4 if resume else c)
+                tiles[cell] = Tile(cell, x, y, 80, 80)
+        layout = GridLayout(6, 4 if resume else 8, tiles, build_slots(tiles))
+        if resume:
+            assert len(tiles) == 9
+            match, result, _, layout = _project_known_slots(
+                layout, "ACILM", 17, path, None, 100, image=pixels)
+            assert completed_slot_words(layout) == {"CLAM", "CLAIM"}
+        else:
+            match = match_answer_bank(layout, "ACILM", path)
+            result = solve_crossword(layout, "ACILM", Lexicon(match["answers"]))
+        assert match["level"] == 19 and len(result.solutions) == 1
+        report = dict(level=None, letters="ACILM", grid=layout.to_dict(),
+                      solutions=result.solutions, answer_bank_match=match)
+        native = Mock()
+        native.capture.side_effect = lambda: Image.fromarray(pixels.copy())
+        keys = Mock()
+        keys.wait_to_start.side_effect = [True, False]
+        args = SimpleNamespace(dictionary=path, answer_bank=path, max_words=0,
+                               max_solutions=100, tesseract_cmd=None)
+        entered = []
+
+        def confirm(device, before, bgr, grid, candidates, **kwargs):
+            slot, = candidates
+            word = result.solutions[0][slot.slot_id]
+            assert word not in entered
+            entered.append(word)
+            for cell in slot.cells:
+                t = grid.tiles[cell]
+                pixels[t.y:t.y+80, t.x:t.x+80] = (15, 205, 15)
+            return native.capture(), dict(accepted=True, matched_slot_ids=[slot.slot_id], checks={})
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory, patch.multiple(
+            runner, DIAGNOSTICS=Path(directory), Hotkeys=Mock(return_value=keys),
+            pil_to_bgr=np.asarray, completion_level=Mock(return_value=None),
+            detect_level_button=Mock(return_value=SimpleNamespace(level=21)),
+            open_level_if_visible=Mock(return_value=(native.capture(), None)),
+            analyze_image=Mock(return_value=(report, layout, wheel)),
+            save_swipe_path=Mock(), wait_for_any_slot_confirmation=confirm,
+        ), patch.object(runner.time, "sleep"):
+            runner.run_interactive(native, args, SimpleNamespace(is_set=lambda: False))
+            assert runner.analyze_image.call_count == 1
+            assert keys.wait_to_start.call_count == 2
+            assert native.swipe_points.call_count == (4 if resume else 6)
+            assert set(entered) == set(match["answers"]) - ({"CLAIM", "CLAM"} if resume else set())
+            assert all(t.filled for t in layout.tiles.values())
+            assert not runner._same_play_surface(pixels, np.zeros_like(pixels), wheel, layout)
