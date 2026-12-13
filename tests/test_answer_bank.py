@@ -533,3 +533,30 @@ def test_level_22_repairs_v_and_spurious_bottom_tile():
     assert _repair_catalog_scan(fixed, wheel, 22, path, 100) is not None
     tiles[extra] = replace(tiles[extra], filled=True)
     assert _repair_catalog_scan(layout, wheel, 22, path, 100) is None
+
+
+def test_level_22_extra_a_and_extended_bottom_row():
+    from dataclasses import replace
+    from wordscaper.vision.analyze import _repair_catalog_scan
+    from wordscaper.vision.wheel import WheelLetter
+    from wordscaper.device.runner import build_wheel_path
+
+    rows = [[7], [7], [5, 6, 7], [0, 1, 2, 5, 7], [2, 5], [1, 2, 3, 4, 5, 6]]
+    tiles = {Cell(r, c): Tile(Cell(r, c), c*80, r*80, 75, 75)
+             for r, cols in enumerate(rows) for c in cols}
+    layout = GridLayout(6, 8, tiles, build_slots(tiles))
+    wheel = [WheelLetter(ch, x-20, y-40, 40, 80) for ch, x, y in [
+        ("E", 360, 1026), ("H", 218, 1134), ("I", 272, 1303), ("N", 448, 1303),
+        ("A", 480, 1134), ("V", 528, 1134)]]
+    path = Path("data/wordscapes_answers.json")
+    fixed, glyphs, match, result, extra, change = _repair_catalog_scan(layout, wheel, 22, path, 100)
+    assert extra == Cell(5, 1) and change == ("AV", "W")
+    assert len(glyphs) == 5 and match["level"] == 22
+    assert result.solutions[0]["A6.1"] == "WHINE"
+    x, y = build_wheel_path("WHINE", glyphs)[0]
+    assert abs(x-504) < 5 and abs(y-1134) < 5
+    wheel[-2] = replace(wheel[-2], x=340, y=1140)
+    wheel[-1] = replace(wheel[-1], x=484)
+    assert _repair_catalog_scan(layout, wheel, 22, path, 100)[1][-1].center == (504, 1134)
+    wheel[-1] = replace(wheel[-1], x=340)
+    assert _repair_catalog_scan(layout, wheel, 22, path, 100) is None
