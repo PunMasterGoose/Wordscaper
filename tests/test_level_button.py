@@ -134,3 +134,44 @@ def test_decorated_home_requires_logo_and_level_label(monkeypatch):
     assert abs(result.center[1]-1141) < 15
     monkeypatch.setattr(level_button.pytesseract,"image_to_string",lambda *a,**k:"SOMETHING ELSE")
     assert level_button.detect_level_button(image) is None
+
+
+def reward_image():
+    pixels = np.full((1561,720,3),(25,80,30),np.uint8)
+    cv2.putText(pixels,"LEVEL 32",(260,302),cv2.FONT_HERSHEY_SIMPLEX,1.3,(255,255,255),3)
+    cv2.putText(pixels,"COMPLETE",(157,365),cv2.FONT_HERSHEY_SIMPLEX,2.2,(255,255,255),5)
+    cv2.rectangle(pixels,(280,1130),(440,1204),(30,60,25),-1)
+    for x in (280,440):
+        cv2.circle(pixels,(x,1167),37,(30,60,25),-1)
+        cv2.ellipse(pixels,(x,1167),(37,37),0,90 if x==280 else -90,
+                    270 if x==280 else 90,(255,255,255),3)
+    cv2.line(pixels,(280,1130),(440,1130),(255,255,255),3)
+    cv2.line(pixels,(280,1204),(440,1204),(255,255,255),3)
+    cv2.putText(pixels,"COLLECT",(285,1179),cv2.FONT_HERSHEY_SIMPLEX,1,(255,255,255),2)
+    return Image.fromarray(pixels)
+
+
+def test_collect_requires_numbered_completion(monkeypatch):
+    frame = reward_image()
+    monkeypatch.setattr(runner,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    labels = iter(["COLLECT","LEVEL 32\\nCOMPLETE".replace("\\n","\n")])
+    monkeypatch.setattr(runner.pytesseract,"image_to_string",lambda *a,**k:next(labels))
+    level,center = runner.collect_completion(frame)
+    assert level == 32
+    assert abs(center[0]-360)<=2 and abs(center[1]-1167)<=2
+    labels = iter(["COLLECT","DAILY GIFT"])
+    assert runner.collect_completion(frame) is None
+
+
+def test_collect_reward_taps_detected_center_and_advances(monkeypatch):
+    from unittest.mock import Mock
+    frame = reward_image()
+    home = Image.new("RGB",frame.size)
+    native = Mock()
+    native.capture.side_effect = [frame,home]
+    monkeypatch.setattr(runner,"completion_level",lambda *a:32)
+    monkeypatch.setattr(runner,"collect_completion",lambda *a:(32,(360,1167)))
+    monkeypatch.setattr(runner,"detect_level_button",lambda *a,**k:
+                        level_button.LevelButton(33,(180,1100,360,90)))
+    assert runner.skip_completion(native,32,guard=lambda:None) is home
+    native.tap.assert_called_once_with(frame,(360,1167))
