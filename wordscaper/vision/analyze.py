@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
+
+import cv2
+import numpy as np
 
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
@@ -12,7 +16,7 @@ from wordscaper.solver.lexicon import Lexicon
 
 
 def analyze_image(
-    screenshot: str | Path,
+    screenshot: str | Path | np.ndarray,
     dictionary: str | Path,
     *,
     max_solutions: int = 25,
@@ -20,25 +24,57 @@ def analyze_image(
     debug_image: str | Path | None = None,
     lexicon: Lexicon | None = None,
 ):
-    """Analyze a screenshot and return both the report and reusable geometry."""
+    """Analyze one in-memory BGR frame and return the report and reusable geometry."""
+    total_started = time.perf_counter()
+    if isinstance(screenshot, (str, Path)):
+        image = cv2.imread(str(screenshot))
+        if image is None:
+            raise FileNotFoundError(f"Could not read screenshot: {screenshot}")
+    else:
+        image = np.asarray(screenshot)
+    if image is None or image.ndim != 3:
+        raise ValueError("Expected a color screenshot (H x W x 3).")
+
+    timings: dict[str, float] = {}
+
+    started = time.perf_counter()
     failure_debug_image = None
     if debug_image is not None:
         failure_debug_image = Path(debug_image).with_name("grid_failure.png")
-    layout = detect_grid(screenshot, failure_debug_image=failure_debug_image)
+    layout = detect_grid(image, failure_debug_image=failure_debug_image)
+    timings["grid"] = time.perf_counter() - started
+
+    started = time.perf_counter()
     layout = read_filled_tile_letters(
-        screenshot, layout, tesseract_cmd=tesseract_cmd
+        image, layout, tesseract_cmd=tesseract_cmd
     )
-    wheel = detect_wheel_letters(screenshot, tesseract_cmd=tesseract_cmd)
+    timings["fixed_letters"] = time.perf_counter() - started
+
+    started = time.perf_counter()
+    wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd)
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
         raise ValueError("No wheel letters were recognized. Check the screenshot and OCR setup.")
+    timings["wheel"] = time.perf_counter() - started
+
     lexicon = lexicon or Lexicon.from_file(dictionary)
+    started = time.perf_counter()
     result = solve_crossword(layout, letters, lexicon, max_solutions=max_solutions)
+    timings["solver"] = time.perf_counter() - started
+
+    started = time.perf_counter()
+    level = detect_level(image, tesseract_cmd=tesseract_cmd)
+    timings["level"] = time.perf_counter() - started
+
     debug_path = None
     if debug_image is not None:
-        debug_path = str(save_debug_image(screenshot, debug_image, layout, wheel))
+        started = time.perf_counter()
+        debug_path = str(save_debug_image(image, debug_image, layout, wheel))
+        timings["debug_image"] = time.perf_counter() - started
+
+    timings["total"] = time.perf_counter() - total_started
     report = {
-        "level": detect_level(screenshot, tesseract_cmd=tesseract_cmd),
+        "level": level,
         "letters": letters,
         "filled_cells": {
             f"{cell.row},{cell.col}": tile.letter
@@ -55,6 +91,7 @@ def analyze_image(
         "contradictions": result.contradictions,
         "dictionary_words": len(lexicon.words),
         "debug_image": debug_path,
+        "timings": {key: round(value, 3) for key, value in timings.items()},
     }
     return report, layout, wheel
 
