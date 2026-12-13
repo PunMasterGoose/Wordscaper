@@ -416,3 +416,27 @@ def test_post_hit_board_rejects_foliage_edges_without_losing_icon_covered_tile()
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5], detected
     assert sum(tile.filled for tile in layout.tiles.values()) == 19, detected
     assert sum(not tile.filled for tile in layout.tiles.values()) == 1, detected
+
+def test_green_anchor_fallback_recovers_last_butterfly_tile(monkeypatch):
+    import wordscaper.vision.grid as grid
+
+    image = synthetic_post_hit_board_with_forest_false_edges()
+    # The live final tile has a dark border and a smaller yellow butterfly.
+    # Keep the pale face visible as a square but invalidate bright-edge
+    # assumptions that are appropriate for ordinary empty tiles.
+    cx, cy = 64, 458
+    cv2.rectangle(image, (cx-40, cy-40), (cx+40, cy+40), (15, 15, 15), -1)
+    cv2.rectangle(image, (cx-34, cy-34), (cx+34, cy+34), (215, 230, 225), -1)
+    cv2.ellipse(image, (cx-7, cy-3), (8, 20), -25, 0, 360, (30, 215, 240), -1)
+    cv2.ellipse(image, (cx+7, cy-3), (8, 20), 25, 0, 360, (30, 215, 240), -1)
+
+    # Force the standard detectors to fail so the new fallback itself is tested.
+    monkeypatch.setattr(grid, "_layout_from_boxes", lambda *args: (None, float("-inf")))
+    monkeypatch.setattr(grid, "_layout_from_bright_boxes", lambda *args: (None, float("-inf")))
+    layout = grid.detect_grid(image)
+    assert layout.detection_threshold == "green-anchors"
+    assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
+    assert sum(tile.filled for tile in layout.tiles.values()) == 19
+    assert [(cell.row, cell.col) for cell, tile in layout.tiles.items() if not tile.filled] == [(2, 0)]
+
