@@ -590,3 +590,43 @@ def test_level_23_catalog_repairs_endpoint_with_ambiguous_positions():
     }
     assert len(word_slot_options(result.solutions)["LAD"]) == 2
     assert _repair_catalog_scan(layout, wheel, 23, path, 1) is None
+
+
+def test_level_23_two_water_droplet_false_cells():
+    from wordscaper.vision.analyze import _repair_catalog_scan
+    from wordscaper.vision.wheel import WheelLetter
+
+    rows = ("...#####", "...#..#.", "####..#.",
+            "..#..#..", "..#..#..", ".#####..", "....#...")
+    cells = {Cell(r, c) for r, row in enumerate(rows)
+             for c, value in enumerate(row) if value == "#"}
+    revealed = {Cell(0, 3): "D", Cell(3, 5): "L", Cell(5, 2): "L"}
+    tiles = {c: Tile(c, c.col * 85, c.row * 85, 80, 80,
+                     letter=revealed.get(c)) for c in cells}
+    layout = GridLayout(7, 8, tiles, build_slots(cells))
+    wheel = [WheelLetter(ch, 130+100*i, 1100, 50, 80)
+             for i, ch in enumerate("ADILY")]
+    path = Path("data/wordscapes_answers.json")
+    fixed, _, match, result, extras, _ = _repair_catalog_scan(
+        layout, wheel, 23, path, 25
+    )
+    assert set(extras) == {Cell(5, 1), Cell(6, 4)}
+    assert fixed.occupied_count == 20
+    assert match["level"] == 23
+    assert len(result.solutions) == 2
+    assert consensus_words(result.solutions) == set(match["answers"])
+    assert _repair_catalog_scan(layout, wheel, 24, path, 25) is None
+
+
+def test_square_outline_support_distinguishes_solid_square_from_round_highlight():
+    import cv2
+    import numpy as np
+    from wordscaper.vision.analyze import _square_outline_supported
+
+    tile = Tile(Cell(0, 0), 60, 60, 80, 80, filled=True)
+    image = np.full((200, 200, 3), (30, 80, 30), np.uint8)
+    cv2.rectangle(image, (60, 60), (139, 139), (30, 220, 30), -1)
+    assert _square_outline_supported(image, tile)
+    image[:] = (30, 80, 30)
+    cv2.circle(image, (100, 100), 30, (30, 220, 30), -1)
+    assert not _square_outline_supported(image, tile)

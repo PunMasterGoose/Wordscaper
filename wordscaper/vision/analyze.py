@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from itertools import combinations
 from dataclasses import replace
 from pathlib import Path
 
@@ -333,14 +334,40 @@ def _merge_wheel_fragments(wheel, wrong, right):
     return keep + [replace(closest, letter=right, confidence=None)]
 
 
-def _repair_catalog_scan(layout, wheel, level, path, limit):
-    """Require one complete catalog fill after correcting a glyph or endpoint."""
+def _square_outline_supported(image, tile):
+    """Look for sustained contrast along three straight tile boundaries."""
+    x, y = tile.center
+    size = min(tile.width, tile.height)
+    inner, outer, span = (round(size * k) for k in (.40, .54, .25))
+    if not isinstance(image, np.ndarray) or size < 12:
+        return True
+    if (x-outer < 0 or y-outer < 0 or x+outer >= image.shape[1]
+            or y+outer >= image.shape[0]):
+        return True
+    patch = image.astype(np.int16) if image.dtype != np.int16 else image
+    pairs = []
+    for sign in (-1, 1):
+        pairs.append((patch[y-span:y+span+1, x+sign*inner],
+                      patch[y-span:y+span+1, x+sign*outer]))
+        pairs.append((patch[y+sign*inner, x-span:x+span+1],
+                      patch[y+sign*outer, x-span:x+span+1]))
+    return sum(np.mean(np.max(np.abs(a-b), axis=1) >= 24) >= .70
+               for a, b in pairs) >= 3
+
+
+def _repair_catalog_scan(layout, wheel, level, path, limit, *, image=None):
+    """Require a unique repaired geometry and an exhaustive catalog answer set."""
     letters = "".join(sorted(g.letter for g in wheel))
     observed = Counter(letters)
     spurs = []
     for c, tile in layout.tiles.items():
         owners = [s for s in layout.slots if c in s.cells]
-        if (not tile.filled and not tile.letter and len(owners) == 1
+        # Foliage can even be classified as green. Never discard a read
+        # letter, or a green tile with a visible square boundary.
+        possible_false_green = (tile.filled and image is not None
+                                and not _square_outline_supported(image, tile))
+        if (not tile.letter and (not tile.filled or possible_false_green)
+                and len(owners) == 1
                 and c in (owners[0].cells[0], owners[0].cells[-1])):
             spurs.append(c)
     repairs = []
@@ -348,7 +375,10 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
         if not entry.get("catalog"):
             continue
         surplus = layout.occupied_count - entry["tile_count"]
-        if surplus not in (0, 1) or (surplus == 1 and not spurs):
+        if surplus not in (0, 1, 2) or surplus > len(spurs):
+            continue
+        # Multiple deletions require the on-screen level as a second anchor.
+        if surplus > 1 and level != entry["level"]:
             continue
         expected = entry["wheel"]
         change = None
@@ -371,14 +401,17 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
             change = (wrong, right)
         elif not surplus:
             continue
-        for extra in spurs if surplus else [None]:
-            if extra is not None and level != entry["level"] and not any(
-                s.length == 2 and extra in s.cells for s in layout.slots
+        for extras in combinations(spurs, surplus):
+            if level != entry["level"] and any(
+                layout.tiles[c].filled or not any(
+                    s.length == 2 and c in s.cells for s in layout.slots
+                ) for c in extras
             ):
                 continue
-            tiles = {c: t for c, t in layout.tiles.items() if c != extra}
+            tiles = {c: t for c, t in layout.tiles.items() if c not in extras}
             slots = build_slots(tiles)
-            if sorted(s.length for s in slots) != entry["slot_lengths"]:
+            if ({c for s in slots for c in s.cells} != set(tiles)
+                    or sorted(s.length for s in slots) != entry["slot_lengths"]):
                 continue
             trial = GridLayout(max(c.row for c in tiles)+1, max(c.col for c in tiles)+1,
                                tiles, slots)
@@ -393,6 +426,7 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
             match = match_answer_bank(trial, expected, path)
             if not match or match["id"] != entry["id"]:
                 continue
+            extra = extras[0] if len(extras) == 1 else (extras or None)
             repairs.append((trial, corrected, match, solved, extra, change))
     return repairs[0] if len(repairs) == 1 else None
 
@@ -513,6 +547,7 @@ def analyze_image(
                 answer_bank_match = repaired_match
                 result = bank_result
     removed_tile = None
+    removed_tiles = []
     wheel_change = None
     # A cropped three-letter word can itself form a valid two-letter
     # dictionary word. Prefer a proven full board over that incidental fit.
@@ -526,12 +561,17 @@ def analyze_image(
         if repair is not None:
             layout, answer_bank_match, result, ocr_corrections, extra = repair
             removed_tile = [extra.row, extra.col] if extra is not None else None
+            removed_tiles = [removed_tile] if removed_tile is not None else []
         elif answer_bank_match is None:
-            recovered = _repair_catalog_scan(layout, wheel, level, answer_bank_path, max_solutions)
+            recovered = _repair_catalog_scan(
+                layout, wheel, level, answer_bank_path, max_solutions, image=image
+            )
             if recovered is not None:
                 layout, wheel, answer_bank_match, result, extra, wheel_change = recovered
                 letters = answer_bank_match["wheel"]
-                removed_tile = [extra.row, extra.col] if extra is not None else None
+                extras = extra if isinstance(extra, tuple) else (() if extra is None else (extra,))
+                removed_tiles = [[c.row, c.col] for c in extras]
+                removed_tile = removed_tiles[0] if len(removed_tiles) == 1 else None
     if answer_bank_match and len(result.solutions) == 1 and not result.truncated:
         _recover_animated_crossings(image, layout, result.solutions[0])
     timings["solver"] = time.perf_counter() - started
@@ -562,6 +602,7 @@ def analyze_image(
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
         "removed_extra_tile": removed_tile,
+        "removed_extra_tiles": removed_tiles,
         "wheel_correction": wheel_change,
         "ocr_corrections": ocr_corrections,
         "dictionary_words": len(lexicon.words),
