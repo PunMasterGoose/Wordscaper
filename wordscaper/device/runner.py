@@ -22,6 +22,7 @@ from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.device.bank_first import BankFirstState, play_bank_first
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
     special_screen_hints,
@@ -573,6 +574,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     retry_lost_match = True
     expected_next = None
     drop_session = DropSession()
+    bank_first_state = BankFirstState()
+    bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
     cached_drop_wheel = []
     drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
@@ -594,6 +597,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 recovery_streak = 0
                 attempted_words.clear()
                 attempt_board = None
+                bank_first_state.reset()
                 if perpetual:
                     print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
@@ -689,6 +693,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         level_complete = True
                         break
                 finished = completion_level(frame, args.tesseract_cmd)
+                if bank_first_enabled and attempt == 0 and finished is None:
+                    handled, progressed, frame = play_bank_first(
+                        native, frame, entries, bank_first_state,
+                        guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
+                        to_bgr=pil_to_bgr, same_surface=_same_play_surface,
+                        build_path=build_wheel_path, completion_level=completion_level,
+                    )
+                    made_progress = made_progress or progressed
+                    if handled:
+                        level_complete = True
+                        break
                 if finished is None and (attempt == 0 or attempt == 1):
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
@@ -753,6 +768,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         attempt_board = None
                         made_progress = True
                         print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
+                        bank_first_state.reset()
+                        if bank_first_enabled:
+                            handled, progressed, frame = play_bank_first(
+                                native, frame, entries, bank_first_state,
+                                guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
+                                to_bgr=pil_to_bgr, same_surface=_same_play_surface,
+                                build_path=build_wheel_path, completion_level=completion_level,
+                            )
+                            made_progress = made_progress or progressed
+                            if handled:
+                                level_complete = True
+                                break
                         # The numbered button was already rechecked and opened.
                         # Try the crossword first; unknown screens retain popup
                         # recovery on the next attempt.
