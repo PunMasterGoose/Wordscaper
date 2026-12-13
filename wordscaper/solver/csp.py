@@ -12,6 +12,7 @@ class SolveResult:
     candidates: dict[str, list[str]]
     solutions: list[dict[str, str]]
     contradictions: list[str]
+    truncated: bool = False
 
 
 def _intersections(slots: list[WordSlot]) -> dict[tuple[str, str], list[tuple[int, int]]]:
@@ -93,9 +94,12 @@ def solve_crossword(
         return True
 
     solutions: list[dict[str, str]] = []
+    search_truncated = False
 
     def search(state: dict[str, list[str]]) -> None:
+        nonlocal search_truncated
         if len(solutions) >= max_solutions:
+            search_truncated = True
             return
         if not propagate(state):
             return
@@ -106,13 +110,14 @@ def solve_crossword(
         # Minimum Remaining Values: branch on the most constrained slot.
         choice = min(unresolved, key=lambda slot_id: (len(state[slot_id]), -len(slot_by_id[slot_id].cells)))
         for candidate in state[choice]:
+            if len(solutions) >= max_solutions:
+                search_truncated = True
+                return
             next_state = {key: list(values) for key, values in state.items()}
             next_state[choice] = [candidate]
             search(next_state)
-            if len(solutions) >= max_solutions:
-                return
 
     search({key: list(value) for key, value in domains.items()})
     if not solutions:
         contradictions.append("No combination of dictionary words satisfies all crossword intersections.")
-    return SolveResult(initial, solutions, contradictions)
+    return SolveResult(initial, solutions, contradictions, search_truncated)
