@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
+from functools import lru_cache
 
 from wordscaper.models import GridLayout
 from wordscaper.solver.csp import solve_crossword
@@ -25,11 +26,29 @@ def load_answer_bank(path: str | Path | None) -> list[dict]:
     file_path = Path(path)
     if not file_path.exists():
         return []
+    stat = file_path.stat()
+    return list(_read_bank(file_path.resolve(), stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=4)
+def _read_bank(file_path, modified, size):
+    """Cache the parsed catalog until a pull changes its timestamp or size."""
     payload = json.loads(file_path.read_text(encoding="utf-8"))
     puzzles = payload.get("puzzles", [])
     if not isinstance(puzzles, list):
         raise ValueError(f"Invalid Wordscapes answer bank: {file_path}")
-    return [item for item in puzzles if isinstance(item, dict)]
+    entries = [item for item in puzzles if isinstance(item, dict)]
+    for level, pack, wheel, count, words in payload.get("catalog", []):
+        answers = words.split()
+        entries.append({
+            "id": f"catalog-{level}-{wheel.lower()}",
+            "level": level, "pack": pack, "wheel": wheel,
+            "tile_count": count, "answers": answers,
+            "slot_lengths": sorted(map(len, answers)),
+            "source": f"https://wordscapesanswer.com/level-{level}/",
+            "catalog": True,
+        })
+    return tuple(entries)
 
 
 def _match_payload(puzzle: dict, answers: list[str], remaining: list[str]) -> dict:
@@ -38,6 +57,7 @@ def _match_payload(puzzle: dict, answers: list[str], remaining: list[str]) -> di
         "level": puzzle.get("level"),
         "pack": puzzle.get("pack"),
         "source": puzzle.get("source"),
+        "catalog": puzzle.get("catalog", False),
         "wheel": str(puzzle.get("wheel", "")).upper(),
         "answers": [str(word).upper() for word in answers],
         "remaining_answers": [str(word).upper() for word in remaining],
@@ -76,6 +96,18 @@ def match_answer_bank(
 
         answers = [str(word).upper() for word in puzzle.get("answers", [])]
         if not answers:
+            continue
+
+        if puzzle.get("catalog"):
+            # Numbers can be misread and level orders vary across versions.
+            # Require a complete assignment using every listed answer once.
+            if (puzzle["slot_lengths"] != slot_lengths
+                    or puzzle["tile_count"] != layout.occupied_count
+                    or not filled_words <= set(answers)):
+                continue
+            trial = solve_crossword(layout, wheel, Lexicon(answers), max_solutions=1)
+            if trial.solutions and Counter(trial.solutions[0].values()) == Counter(answers):
+                alternatives.append((0, puzzle, answers, answers))
             continue
 
         if sorted(puzzle.get("slot_lengths", [])) == slot_lengths:
