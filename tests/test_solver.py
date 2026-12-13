@@ -1,5 +1,5 @@
 from wordscaper.models import Cell, GridLayout, Tile, build_slots
-from wordscaper.solver.csp import solve_crossword
+from wordscaper.solver.csp import solve_crossword, solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
 
 
@@ -127,3 +127,52 @@ def test_solver_reports_when_solution_enumeration_is_truncated():
     assert limited.truncated
     assert len(exhaustive.solutions) == 2
     assert not exhaustive.truncated
+
+
+def test_recover_drint_on_observed_level_17_grid():
+    occupied = {Cell(r, c) for r, c in (
+        (0,6), (1,0), (1,1), (1,2), (1,3), (1,4), (1,6),
+        (2,0), (2,4), (2,5), (2,6), (3,0), (3,1), (3,2),
+        (3,4), (4,2), (4,4), (5,2),
+    )}
+    fixed = {Cell(1, c): ch for c, ch in enumerate("DRINT")}
+    tiles = {
+        cell: Tile(cell, cell.col * 100, cell.row * 100, 90, 90,
+                   filled=cell in fixed, letter=fixed.get(cell))
+        for cell in occupied
+    }
+    layout = GridLayout(6, 7, tiles, build_slots(occupied))
+    lexicon = Lexicon(["PRINT", "TRIP", "RIP", "NIP", "PIT", "TIP", "PIN"])
+    assert not solve_crossword(layout, "INPRT", lexicon).solutions
+    result, repairs = solve_with_ocr_recovery(layout, "INPRT", lexicon, max_solutions=100)
+    assert result.solutions and not result.truncated
+    assert repairs == [{"row": 1, "col": 0, "before": "D", "after": "P"}]
+    assert layout.tiles[Cell(1, 0)].letter == "P"
+    assert layout.tiles[Cell(1, 0)].filled
+    assert all(solution["A2.1"] == "PRINT" for solution in result.solutions)
+
+
+def test_ocr_recovery_refuses_ambiguous_letter_and_preserves_layout():
+    tiles = {
+        Cell(0, i): Tile(Cell(0, i), i * 100, 0, 90, 90,
+                         filled=True, letter=ch)
+        for i, ch in enumerate("DIT")
+    }
+    layout = GridLayout(1, 3, tiles, build_slots(tiles))
+    result, repairs = solve_with_ocr_recovery(layout, "HIPST", Lexicon(["HIT", "SIT", "PIT"]))
+    assert not result.solutions
+    assert repairs == []
+    assert layout.tiles[Cell(0, 0)].letter == "D"
+
+
+def test_ocr_recovery_refuses_capped_search():
+    tiles = {
+        Cell(0, i): Tile(Cell(0, i), i * 100, 0, 90, 90,
+                         filled=True, letter=ch)
+        for i, ch in enumerate("DIT")
+    }
+    layout = GridLayout(1, 3, tiles, build_slots(tiles))
+    result, repairs = solve_with_ocr_recovery(layout, "HIPST", Lexicon(["HIT", "SIT", "PIT"]), max_solutions=1)
+    assert not result.solutions
+    assert not repairs
+    assert layout.tiles[Cell(0, 0)].letter == "D"
