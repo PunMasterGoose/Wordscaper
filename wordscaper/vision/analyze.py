@@ -25,6 +25,8 @@ def analyze_image(
     debug_image: str | Path | None = None,
     lexicon: Lexicon | None = None,
     answer_bank_path: str | Path | None = "data/wordscapes_answers.json",
+    answer_bank_override: dict | None = None,
+    excluded_answers: set[str] | None = None,
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -60,19 +62,52 @@ def analyze_image(
     timings["wheel"] = time.perf_counter() - started
 
     lexicon = lexicon or Lexicon.from_file(dictionary)
-    answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
-    solver_lexicon = (
-        Lexicon(answer_bank_match["answers"])
-        if answer_bank_match is not None
-        else lexicon
-    )
-    started = time.perf_counter()
-    result = solve_crossword(layout, letters, solver_lexicon, max_solutions=max_solutions)
-    timings["solver"] = time.perf_counter() - started
 
     started = time.perf_counter()
     level = detect_level(image, tesseract_cmd=tesseract_cmd)
     timings["level"] = time.perf_counter() - started
+
+    answer_bank_match = None
+    if answer_bank_override is not None:
+        override_wheel = "".join(sorted(str(answer_bank_override.get("wheel", "")).upper()))
+        current_wheel = "".join(sorted(letters.upper()))
+        answer_lengths = Counter(
+            len(str(word)) for word in answer_bank_override.get("answers", [])
+        )
+        current_lengths = Counter(slot.length for slot in layout.slots)
+        level_compatible = (
+            level is None
+            or answer_bank_override.get("level") is None
+            or level == answer_bank_override.get("level")
+        )
+        shape_compatible = all(
+            count <= answer_lengths[length]
+            for length, count in current_lengths.items()
+        )
+        if (
+            override_wheel == current_wheel
+            and level_compatible
+            and shape_compatible
+        ):
+            answer_bank_match = dict(answer_bank_override)
+    if answer_bank_match is None:
+        answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
+
+    started = time.perf_counter()
+    if answer_bank_match is not None:
+        bank_words = answer_bank_match.get(
+            "remaining_answers", answer_bank_match["answers"]
+        )
+        excluded = {str(word).upper() for word in (excluded_answers or set())}
+        solver_words = [
+            str(word).upper() for word in bank_words
+            if str(word).upper() not in excluded
+        ]
+        solver_lexicon = Lexicon(solver_words)
+    else:
+        solver_lexicon = lexicon
+    result = solve_crossword(layout, letters, solver_lexicon, max_solutions=max_solutions)
+    timings["solver"] = time.perf_counter() - started
 
     debug_path = None
     if debug_image is not None:
@@ -96,10 +131,7 @@ def analyze_image(
         "grid": layout.to_dict(),
         "candidates": result.candidates,
         "solutions": result.solutions,
-        "answer_bank_match": (
-            {key: value for key, value in answer_bank_match.items() if key != "answers"}
-            if answer_bank_match is not None else None
-        ),
+        "answer_bank_match": answer_bank_match,
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
         "dictionary_words": len(lexicon.words),
