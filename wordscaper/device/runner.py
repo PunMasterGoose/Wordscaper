@@ -182,55 +182,50 @@ def wait_for_any_slot_confirmation(
     *,
     timeout: float = 5.0,
     poll_interval: float = 0.12,
+    guard=lambda: None,
 ):
-    """Wait for a persistent tile fill or two stable frames of grid shrink."""
+    """Poll cheap tile checks; do not spend the deadline rediscovering the grid.
+
+    Missing contours are not proof of a completed word. Require the expected
+    previously empty cells to become green in the same candidate slot.
+    """
     deadline = time.monotonic() + max(0.0, timeout)
     latest = before
-    last_grid_signature = None
-    grid_streak = 0
 
-    def require_stable_grid_change(result):
-        nonlocal last_grid_signature, grid_streak
-        if not result.get("accepted") or result.get("mode") != "grid-shrink":
-            last_grid_signature = None
-            grid_streak = 0
-            return result
-        signature = (
-            tuple(result.get("matched_slot_ids", [])),
-            result.get("grid_tiles_after"),
-            tuple(
-                (slot_id, tuple(details.get("grid_cells_removed", [])))
-                for slot_id, details in sorted(result.get("checks", {}).items())
-                if details.get("grid_cells_removed")
-            ),
-        )
-        if signature == last_grid_signature:
-            grid_streak += 1
-        else:
-            last_grid_signature = signature
-            grid_streak = 1
-        result["stable_grid_frames"] = grid_streak
-        if grid_streak < 2:
-            result["accepted"] = False
-        return result
+    def check(frame):
+        image = pil_to_bgr(frame)
+        checks = {
+            slot.slot_id: verify_slot_changed(before_bgr, image, layout, slot)
+            for slot in slots
+        }
+        matched = [
+            slot_id for slot_id, result in checks.items()
+            if result["green_cells_changed"] >= result["expected_new_cells"]
+            and result["expected_new_cells"] > 0
+        ]
+        return {
+            "accepted": bool(matched),
+            "mode": "green-fill" if matched else None,
+            "matched_slot_ids": matched,
+            "checks": checks,
+        }
 
-    verification = require_stable_grid_change(
-        verify_any_slot_changed(before_bgr, pil_to_bgr(latest), layout, slots)
-    )
+    verification = check(before)
     while not verification["accepted"] and time.monotonic() < deadline:
-        remaining = max(0.05, deadline - time.monotonic())
-        fresh = native.capture_fresh(
-            latest, timeout=min(0.55, remaining)
-        )
-        if fresh is None:
-            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
-            continue
-        latest = fresh
-        verification = require_stable_grid_change(
-            verify_any_slot_changed(before_bgr, pil_to_bgr(latest), layout, slots)
-        )
+        guard()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        fresh = native.capture_fresh(latest, timeout=min(0.55, remaining))
+        if fresh is not None:
+            latest = fresh
+            verification = check(latest)
         if not verification["accepted"]:
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    if not verification["accepted"]:
+        guard()
+        latest = native.capture()
+        verification = check(latest)
     return latest, verification
 
 
@@ -706,6 +701,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     layout,
                     candidate_slots,
                     timeout=5.0,
+                    guard=lambda: hotkeys.guard(stop),
                 )
                 (DIAGNOSTICS / "last_verification.json").write_text(
                     json.dumps({"word": word, **verification}, indent=2),
