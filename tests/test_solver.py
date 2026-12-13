@@ -64,3 +64,48 @@ def test_prefilled_green_letters_constrain_crossword_candidates():
     assert all(solution["D6.1"] == "LUSH" for solution in result.solutions)
     assert all(solution["A5.1"] == "BLUSH" for solution in result.solutions)
 
+def test_prefilled_cells_do_not_consume_wheel_letters():
+    occupied = {Cell(0, col) for col in range(4)}
+    tiles = {
+        cell: Tile(
+            cell,
+            cell.col * 100,
+            0,
+            90,
+            90,
+            filled=cell.col in (0, 2),
+            letter={0: "B", 2: "A"}.get(cell.col),
+        )
+        for cell in occupied
+    }
+    layout = GridLayout(1, 4, tiles, build_slots(occupied))
+    lexicon = Lexicon(["bats", "bags", "bass", "bast"])
+
+    result = solve_crossword(layout, "TS", lexicon)
+
+    assert result.solutions == [{"A1.1": "BATS"}]
+    assert result.candidates["A1.1"] == ["BATS"]
+
+
+def test_prefilled_letters_still_respect_wheel_letter_multiplicity():
+    occupied = {Cell(0, col) for col in range(4)}
+    tiles = {
+        cell: Tile(
+            cell,
+            cell.col * 100,
+            0,
+            90,
+            90,
+            filled=cell.col in (0, 2),
+            letter={0: "B", 2: "A"}.get(cell.col),
+        )
+        for cell in occupied
+    }
+    layout = GridLayout(1, 4, tiles, build_slots(occupied))
+    lexicon = Lexicon(["bats", "bass"])
+
+    result = solve_crossword(layout, "TS", lexicon)
+
+    assert result.solutions == [{"A1.1": "BATS"}]
+    assert "BASS" not in result.candidates["A1.1"]
+
