@@ -13,6 +13,7 @@ from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import solve_crossword
 from wordscaper.solver.lexicon import Lexicon
+from wordscaper.solver.answer_bank import match_answer_bank
 
 
 def analyze_image(
@@ -23,6 +24,7 @@ def analyze_image(
     tesseract_cmd: str | None = None,
     debug_image: str | Path | None = None,
     lexicon: Lexicon | None = None,
+    answer_bank_path: str | Path | None = "data/wordscapes_answers.json",
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -58,8 +60,14 @@ def analyze_image(
     timings["wheel"] = time.perf_counter() - started
 
     lexicon = lexicon or Lexicon.from_file(dictionary)
+    answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
+    solver_lexicon = (
+        Lexicon(answer_bank_match["answers"])
+        if answer_bank_match is not None
+        else lexicon
+    )
     started = time.perf_counter()
-    result = solve_crossword(layout, letters, lexicon, max_solutions=max_solutions)
+    result = solve_crossword(layout, letters, solver_lexicon, max_solutions=max_solutions)
     timings["solver"] = time.perf_counter() - started
 
     started = time.perf_counter()
@@ -88,6 +96,10 @@ def analyze_image(
         "grid": layout.to_dict(),
         "candidates": result.candidates,
         "solutions": result.solutions,
+        "answer_bank_match": (
+            {key: value for key, value in answer_bank_match.items() if key != "answers"}
+            if answer_bank_match is not None else None
+        ),
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
         "dictionary_words": len(lexicon.words),
@@ -104,6 +116,7 @@ def analyze_screenshot(
     max_solutions: int = 25,
     tesseract_cmd: str | None = None,
     debug_image: str | Path | None = None,
+    answer_bank_path: str | Path | None = "data/wordscapes_answers.json",
 ) -> dict:
     report, _, _ = analyze_image(
         screenshot,
@@ -111,5 +124,6 @@ def analyze_screenshot(
         max_solutions=max_solutions,
         tesseract_cmd=tesseract_cmd,
         debug_image=debug_image,
+        answer_bank_path=answer_bank_path,
     )
     return report
