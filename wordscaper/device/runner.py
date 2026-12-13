@@ -3,19 +3,19 @@ from __future__ import annotations
 import json
 import math
 import re
-
-import pytesseract
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
 import numpy as np
+import pytesseract
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
-from wordscaper.vision.analyze import analyze_image
+from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
@@ -471,6 +471,41 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None):
     raise ValueError(f"LEVEL {current.level} did not open after one tap; not tapping again.")
 
 
+def _same_play_surface(reference, current, wheel, layout):
+    """Check the wheel glyphs and existing green tiles before reusing coordinates."""
+    if reference.shape != current.shape or not wheel:
+        return False
+    radius = max(8, round(current.shape[1] * .052))
+    for glyph in wheel:
+        x, y = map(round, glyph.center)
+        if x < radius or y < radius or x+radius > current.shape[1] or y+radius > current.shape[0]:
+            return False
+        region = np.s_[y-radius:y+radius:2, x-radius:x+radius:2]
+        original = reference[region].mean(axis=2)
+        latest = current[region].mean(axis=2)
+        # Compare glyph contrast independently of background brightness.
+        if original.std() < 20 or latest.std() < 20:
+            return False
+        correlation = np.mean((original-original.mean()) * (latest-latest.mean()))
+        if correlation < .65 * original.std() * latest.std():
+            return False
+    return all(_green_face(current, t) >= .35 for t in layout.tiles.values() if t.filled)
+
+
+def _record_fill(layout, solutions, word, matched):
+    """Commit only a uniquely verified slot and retain consistent fills."""
+    if len(matched) != 1:
+        return []
+    slot_id = matched[0]
+    viable = [s for s in solutions if s.get(slot_id) == word]
+    slot = next((s for s in layout.slots if s.slot_id == slot_id), None)
+    if not viable or slot is None or len(word) != slot.length:
+        return []
+    for cell, letter in zip(slot.cells, word):
+        layout.tiles[cell] = replace(layout.tiles[cell], filled=True, letter=letter)
+    return viable
+
+
 def run_interactive(native: NativeIOS, args, stop) -> None:
     hotkeys = Hotkeys()
     dictionary_path = Path(args.dictionary)
@@ -496,12 +531,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     verified_words: set[str] = set()
     rescan_next = False
     retry_lost_match = True
+    expected_next = None
     while not stop.is_set():
         automatic_rescan = rescan_next
         rescan_next = False
         if not automatic_rescan and not hotkeys.wait_to_start(stop):
             return
         try:
+            if not automatic_rescan:
+                expected_next = None
             hotkeys.guard(stop)
             print(
                 "Rescanning after confirmed word..." if automatic_rescan
@@ -517,6 +555,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
                 finished = completion_level(frame, args.tesseract_cmd)
+                if automatic_rescan and expected_next is not None and finished is None:
+                    # The final tile can turn green before the results animation.
+                    # Poll for navigation before spending seconds on another grid.
+                    for _ in range(10):
+                        hotkeys.guard(stop)
+                        if detect_level_button(pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd):
+                            break
+                        time.sleep(.2)
+                        frame = native.capture()
+                        finished = completion_level(frame, args.tesseract_cmd)
+                        if finished is not None:
+                            break
                 if finished is not None:
                     active_signature = active_answer_bank = None
                     active_completed_words.clear()
@@ -534,7 +584,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     button = detect_level_button(
                         pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
                     )
-                    if button is not None:
+                    if button is not None and button.level != expected_next:
                         print(f"Next level button: LEVEL {button.level}. Press F12 to open.", flush=True)
                         level_complete = True
                         break
@@ -548,6 +598,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         level_complete = True
                         break
                     if opened_level is not None:
+                        expected_next = None
                         active_signature = None
                         active_answer_bank = None
                         active_completed_words.clear()
@@ -790,7 +841,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
             slots_by_id = {slot.slot_id: slot for slot in layout.slots}
             submitted = 0
-            for word in pending_words:
+            reference = pil_to_bgr(frame)
+            solutions = report["solutions"]
+            queue = list(pending_words)
+            while queue:
+                word = queue.pop(0)
                 hotkeys.guard(stop)
                 possible_slot_ids = sorted(slot_options.get(word, set()))
                 candidate_slots = [
@@ -812,6 +867,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
                 before = native.capture()
                 before_bgr = pil_to_bgr(before)
+                if submitted and not _same_play_surface(reference, before_bgr, wheel, layout):
+                    print("Wheel or board moved. Refreshing coordinates.", flush=True)
+                    rescan_next = True
+                    break
                 path = build_wheel_path(word, wheel)
                 route = " -> ".join(
                     f"{letter}@({point[0]},{point[1]})"
@@ -871,12 +930,26 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
                 if args.max_words == 0:
-                    # Give the oversized last letter time to shrink before OCR.
-                    time.sleep(.35)
+                    solutions = _record_fill(
+                        layout, solutions, word, verification["matched_slot_ids"]
+                    )
+                    time.sleep(.45)
                     hotkeys.guard(stop)
-                    # Rebuild the puzzle and wheel before another gesture:
-                    # new crossings and banner-driven layout shifts invalidate
-                    # the previous scan's verification geometry.
+                    if solutions:
+                        filled_words = completed_slot_words(layout)
+                        slot_options = word_slot_options(solutions)
+                        pending_words = sorted(
+                            consensus_words(solutions) - filled_words
+                            - active_completed_words - verified_words,
+                            key=lambda candidate: (-len(candidate), candidate),
+                        )
+                        queue = list(pending_words)
+                        if queue:
+                            continue
+                        if all(t.filled for t in layout.tiles.values()) and matched_bank:
+                            level_number = matched_bank.get("level")
+                            if isinstance(level_number, int):
+                                expected_next = level_number + 1
                     rescan_next = True
                     break
                 if args.max_words > 0 and submitted >= args.max_words:
