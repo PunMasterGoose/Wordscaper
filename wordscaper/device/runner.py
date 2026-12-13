@@ -495,6 +495,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     active_completed_words: set[str] = set()
     verified_words: set[str] = set()
     rescan_next = False
+    retry_lost_match = True
     while not stop.is_set():
         automatic_rescan = rescan_next
         rescan_next = False
@@ -611,6 +612,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
             matched_bank = report.get("answer_bank_match")
             if matched_bank is not None:
+                retry_lost_match = True
                 if (
                     active_answer_bank is None
                     or matched_bank.get("id") != active_answer_bank.get("id")
@@ -632,6 +634,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     active_signature = None
                 active_answer_bank = matched_bank
             elif active_answer_bank is not None:
+                if sorted(active_answer_bank.get("wheel", "")) == sorted(report["letters"]):
+                    # Never discard confirmed words and switch to dictionary
+                    # guesses on a transient geometry change.
+                    if automatic_rescan and retry_lost_match:
+                        print("Board changed during animation. Retrying with confirmed words.", flush=True)
+                        retry_lost_match = False
+                        time.sleep(.4)
+                        rescan_next = True
+                    else:
+                        print("Known board still unclear. Keeping confirmed words. Press F12 to retry.", flush=True)
+                    continue
                 active_answer_bank = None
                 active_completed_words.clear()
                 verified_words.clear()
@@ -858,6 +871,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
                 if args.max_words == 0:
+                    # Give the oversized last letter time to shrink before OCR.
+                    time.sleep(.35)
+                    hotkeys.guard(stop)
                     # Rebuild the puzzle and wheel before another gesture:
                     # new crossings and banner-driven layout shifts invalidate
                     # the previous scan's verification geometry.
