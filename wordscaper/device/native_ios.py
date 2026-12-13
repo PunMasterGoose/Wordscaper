@@ -38,7 +38,7 @@ class NativeIOS(_TransportNativeIOS):
         *,
         guard=lambda: None,
         duration=None,
-        start_hold=0.18,
+        start_hold=0.14,
     ):
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
