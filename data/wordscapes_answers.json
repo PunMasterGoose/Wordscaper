@@ -38,7 +38,7 @@
           "tile_count": 5,
           "slot_patterns": {
             "A3.1": "_I_",
-            "D3.1": "___"
+            "D3.1": "_I_"
           },
           "remaining_answers": [
             "HIT",
