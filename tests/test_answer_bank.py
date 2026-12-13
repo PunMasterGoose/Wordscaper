@@ -106,3 +106,55 @@ def test_level_16_answer_bank_still_matches_after_one_more_word_is_filled():
     )
 
     assert match is not None
+
+def level_16_after_sigh_layout():
+    occupied = {
+        Cell(2, 1), Cell(2, 2), Cell(2, 3),
+        Cell(1, 2), Cell(3, 2),
+    }
+    tiles = {
+        cell: Tile(
+            cell, cell.col * 100, cell.row * 100, 90, 90,
+            filled=cell == Cell(2, 2),
+            letter="I" if cell == Cell(2, 2) else None,
+        )
+        for cell in occupied
+    }
+    return GridLayout(4, 4, tiles, build_slots(occupied))
+
+
+def test_level_16_partial_board_matches_progress_signature():
+    layout = level_16_after_sigh_layout()
+    match = match_answer_bank(
+        layout,
+        "GHIST",
+        Path("data/wordscapes_answers.json"),
+    )
+
+    assert match is not None
+    assert match["id"] == "wordscapes-level-16-pine-4"
+    assert match["remaining_answers"] == ["HIT", "SIT"]
+    assert match["answers"] == [
+        "HIT", "ITS", "SIT", "HITS", "SIGH", "THIS", "SIGHT"
+    ]
+
+
+def test_level_16_partial_board_leaves_only_hit_and_sit():
+    layout = level_16_after_sigh_layout()
+    match = match_answer_bank(
+        layout,
+        "GHIST",
+        Path("data/wordscapes_answers.json"),
+    )
+    assert match is not None
+
+    result = solve_crossword(
+        layout,
+        "GHIST",
+        Lexicon(match["remaining_answers"]),
+        max_solutions=20,
+    )
+
+    assert len(result.solutions) == 2
+    assert consensus_words(result.solutions) == {"HIT", "SIT"}
+    assert word_slot_options(result.solutions)["HIT"] == {"A3.1", "D3.1"}
