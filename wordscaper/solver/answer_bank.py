@@ -5,6 +5,8 @@ from collections import Counter
 from pathlib import Path
 
 from wordscaper.models import GridLayout
+from wordscaper.solver.csp import solve_crossword
+from wordscaper.solver.lexicon import Lexicon
 
 
 def completed_slot_words(layout: GridLayout) -> set[str]:
@@ -65,6 +67,7 @@ def match_answer_bank(
         for slot in layout.slots
     }
     matches = []
+    alternatives = []
 
     for puzzle in load_answer_bank(path):
         puzzle_wheel = "".join(sorted(str(puzzle.get("wheel", "")).upper()))
@@ -76,12 +79,22 @@ def match_answer_bank(
             continue
 
         if sorted(puzzle.get("slot_lengths", [])) == slot_lengths:
+            required = {str(word).upper() for word in puzzle.get("required_filled_words", [])}
             expected_cells = puzzle.get("occupied_cells")
             if expected_cells is not None and {
                 tuple(cell) for cell in expected_cells
             } != {(cell.row, cell.col) for cell in layout.tiles}:
+                # A shifted scan can preserve the crossword despite different
+                # coordinates. Prove every crossing against the live slots.
+                if (len(expected_cells) == layout.occupied_count
+                        and len(answers) == len(layout.slots)
+                        and len(filled_words) >= 2
+                        and required <= filled_words <= set(answers)):
+                    trial = solve_crossword(layout, wheel, Lexicon(answers), max_solutions=2)
+                    if (not trial.truncated and len(trial.solutions) == 1
+                            and Counter(trial.solutions[0].values()) == Counter(answers)):
+                        alternatives.append((0, puzzle, answers, answers))
                 continue
-            required = {str(word).upper() for word in puzzle.get("required_filled_words", [])}
             if required and required.issubset(filled_words):
                 matches.append((len(required), puzzle, answers, answers))
                 continue
@@ -106,6 +119,8 @@ def match_answer_bank(
             fixed_count = sum(len(pattern) - pattern.count("_") for pattern in expected_patterns.values())
             matches.append((100 + fixed_count, puzzle, answers, remaining))
 
+    if not matches:
+        matches = alternatives
     if not matches:
         return None
     matches.sort(key=lambda item: item[0], reverse=True)
