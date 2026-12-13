@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 from wordscaper.models import GridLayout
@@ -29,49 +30,87 @@ def load_answer_bank(path: str | Path | None) -> list[dict]:
     return [item for item in puzzles if isinstance(item, dict)]
 
 
+def _match_payload(puzzle: dict, answers: list[str], remaining: list[str]) -> dict:
+    return {
+        "id": puzzle.get("id"),
+        "level": puzzle.get("level"),
+        "pack": puzzle.get("pack"),
+        "source": puzzle.get("source"),
+        "wheel": str(puzzle.get("wheel", "")).upper(),
+        "answers": [str(word).upper() for word in answers],
+        "remaining_answers": [str(word).upper() for word in remaining],
+        "required_filled_words": sorted(
+            str(word).upper() for word in puzzle.get("required_filled_words", [])
+        ),
+    }
+
+
 def match_answer_bank(
     layout: GridLayout,
     letters: str,
     path: str | Path | None,
 ) -> dict | None:
-    """Match a known puzzle using wheel, grid word lengths and already-filled words.
+    """Match a known puzzle by its full signature or an explicit progression signature.
 
-    Requiring several independently observed filled words prevents a repeated
-    letter wheel from selecting the wrong level/version.
+    Full-board matches require wheel, all slot lengths, and several completed
+    words. A progression signature is an exact, pre-recorded partial board
+    shape and letter pattern, allowing recovery after the game removes solved
+    words from the visible crossword.
     """
     wheel = "".join(sorted(letters.upper()))
     slot_lengths = sorted(slot.length for slot in layout.slots)
     filled_words = completed_slot_words(layout)
+    observed_patterns = {
+        slot.slot_id: "".join(layout.tiles[cell].letter or "_" for cell in slot.cells)
+        for slot in layout.slots
+    }
     matches = []
+
     for puzzle in load_answer_bank(path):
-        if "".join(sorted(str(puzzle.get("wheel", "")).upper())) != wheel:
+        puzzle_wheel = "".join(sorted(str(puzzle.get("wheel", "")).upper()))
+        if puzzle_wheel != wheel:
             continue
-        if sorted(puzzle.get("slot_lengths", [])) != slot_lengths:
-            continue
-        required = {str(word).upper() for word in puzzle.get("required_filled_words", [])}
-        if not required or not required.issubset(filled_words):
-            continue
+
         answers = [str(word).upper() for word in puzzle.get("answers", [])]
         if not answers:
             continue
-        matches.append((len(required), puzzle, answers))
+
+        if sorted(puzzle.get("slot_lengths", [])) == slot_lengths:
+            required = {str(word).upper() for word in puzzle.get("required_filled_words", [])}
+            if required and required.issubset(filled_words):
+                matches.append((len(required), puzzle, answers, answers))
+                continue
+
+        for signature in puzzle.get("progress_signatures", []):
+            expected_patterns = {
+                str(slot_id): str(pattern).upper()
+                for slot_id, pattern in signature.get("slot_patterns", {}).items()
+            }
+            if not expected_patterns or observed_patterns != expected_patterns:
+                continue
+            expected_count = signature.get("tile_count")
+            if expected_count is not None and layout.occupied_count != int(expected_count):
+                continue
+            remaining = [
+                str(word).upper()
+                for word in signature.get("remaining_answers", [])
+            ]
+            if not remaining or not set(remaining).issubset(answers):
+                continue
+            # Prefer exact partial signatures with more observed fixed letters.
+            fixed_count = sum(pattern.count("_") == 0 for pattern in expected_patterns.values())
+            matches.append((100 + fixed_count, puzzle, answers, remaining))
 
     if not matches:
         return None
     matches.sort(key=lambda item: item[0], reverse=True)
     best_score = matches[0][0]
     best = [item for item in matches if item[0] == best_score]
-    answer_sets = {tuple(sorted(item[2])) for item in best}
+    answer_sets = {
+        (tuple(sorted(item[2])), tuple(sorted(item[3])))
+        for item in best
+    }
     if len(answer_sets) != 1:
         return None
-    _, puzzle, answers = best[0]
-    return {
-        "id": puzzle.get("id"),
-        "level": puzzle.get("level"),
-        "pack": puzzle.get("pack"),
-        "source": puzzle.get("source"),
-        "answers": answers,
-        "required_filled_words": sorted(
-            str(word).upper() for word in puzzle.get("required_filled_words", [])
-        ),
-    }
+    _, puzzle, answers, remaining = best[0]
+    return _match_payload(puzzle, answers, remaining)
