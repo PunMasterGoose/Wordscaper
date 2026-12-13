@@ -408,7 +408,11 @@ def test_post_hit_board_rejects_foliage_edges_without_losing_icon_covered_tile()
     image = synthetic_post_hit_board_with_forest_false_edges()
     layout = detect_grid(image)
 
-    assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20)
-    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
-    assert sum(tile.filled for tile in layout.tiles.values()) == 19
-    assert sum(not tile.filled for tile in layout.tiles.values()) == 1
+    detected = sorted(
+        (cell.row, cell.col, tile.filled)
+        for cell, tile in layout.tiles.items()
+    )
+    assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20), detected
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5], detected
+    assert sum(tile.filled for tile in layout.tiles.values()) == 19, detected
+    assert sum(not tile.filled for tile in layout.tiles.values()) == 1, detected
