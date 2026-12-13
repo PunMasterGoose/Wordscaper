@@ -17,6 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze = sub.add_parser("analyze", help="detect the grid and letter wheel, then solve")
     analyze.add_argument("screenshot", type=Path)
     analyze.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
+    analyze.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     analyze.add_argument("--max-solutions", type=int, default=25)
     analyze.add_argument("--tesseract-cmd", type=str, default=None)
     analyze.add_argument("--debug-image", type=Path, default=None, help="write an annotated screenshot")
@@ -24,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ios = sub.add_parser("ios", help="connect to an iPhone over USB and play the live puzzle")
     ios.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
+    ios.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     ios.add_argument("--max-solutions", type=int, default=100)
     ios.add_argument("--max-words", type=int, default=1,
                      help="stop after this many confirmed words per F12 run; 0 means no limit")
@@ -49,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_solutions=args.max_solutions,
                 tesseract_cmd=args.tesseract_cmd,
                 debug_image=args.debug_image,
+                answer_bank_path=args.answer_bank,
             )
         except Exception as exc:  # CLI boundary: show a useful error without traceback by default.
             print(f"ERROR: {exc}", file=sys.stderr)
