@@ -11,6 +11,7 @@ import numpy as np
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
+from wordscaper.solver.answer_bank import completed_slot_words
 from wordscaper.vision.analyze import analyze_image
 
 DIAGNOSTICS = Path("diagnostics")
@@ -170,6 +171,39 @@ def wait_for_slot_confirmation(
     return latest, verification
 
 
+def wait_for_any_slot_confirmation(
+    native: NativeIOS,
+    before,
+    before_bgr: np.ndarray,
+    layout,
+    slots,
+    *,
+    timeout: float = 2.5,
+    poll_interval: float = 0.12,
+):
+    """Wait until any geometrically valid slot for this word is visibly filled."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    latest = before
+    verification = verify_any_slot_changed(
+        before_bgr, pil_to_bgr(latest), layout, slots
+    )
+    while not verification["accepted"] and time.monotonic() < deadline:
+        remaining = max(0.05, deadline - time.monotonic())
+        fresh = native.capture_fresh(
+            latest, timeout=min(0.55, remaining)
+        )
+        if fresh is None:
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+            continue
+        latest = fresh
+        verification = verify_any_slot_changed(
+            before_bgr, pil_to_bgr(latest), layout, slots
+        )
+        if not verification["accepted"]:
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    return latest, verification
+
+
 def consensus_assignments(solutions):
     if not solutions:
         return {}
@@ -177,6 +211,39 @@ def consensus_assignments(solutions):
     return {
         slot_id: word for slot_id, word in first.items()
         if all(solution.get(slot_id) == word for solution in solutions)
+    }
+
+
+def consensus_words(solutions):
+    """Words present in every complete solution, independent of slot assignment."""
+    if not solutions:
+        return set()
+    common = set(solutions[0].values())
+    for solution in solutions[1:]:
+        common.intersection_update(solution.values())
+    return common
+
+
+def word_slot_options(solutions):
+    """Map each word to every slot it can occupy across the solution set."""
+    options = {}
+    for solution in solutions:
+        for slot_id, word in solution.items():
+            options.setdefault(word, set()).add(slot_id)
+    return options
+
+
+def verify_any_slot_changed(before_bgr, after_bgr, layout, slots) -> dict:
+    """Accept a word fill if any slot it can occupy visibly becomes completed."""
+    checks = {
+        slot.slot_id: verify_slot_changed(before_bgr, after_bgr, layout, slot)
+        for slot in slots
+    }
+    matched = [slot_id for slot_id, result in checks.items() if result["accepted"]]
+    return {
+        "accepted": bool(matched),
+        "matched_slot_ids": matched,
+        "checks": checks,
     }
 
 
@@ -234,7 +301,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     print(f"Loaded {len(lexicon.words):,} dictionary words from {dictionary_path}.", flush=True)
 
     active_signature = None
-    verified_slots = set()
+    verified_words = set()
     while not stop.is_set():
         if not hotkeys.wait_to_start(stop):
             return
@@ -253,6 +320,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 tesseract_cmd=args.tesseract_cmd,
                 debug_image=DIAGNOSTICS / "last_detection.png",
                 lexicon=lexicon,
+                answer_bank_path=args.answer_bank,
             )
             timings = report.get("timings", {})
             print(
@@ -271,6 +339,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 + ", ".join(f"{slot.slot_id}:{slot.length}" for slot in layout.slots),
                 flush=True,
             )
+            if report.get("answer_bank_match"):
+                matched = report["answer_bank_match"]
+                print(
+                    f"Matched verified answer set: Level {matched.get('level')} "
+                    f"({matched.get('pack')}).",
+                    flush=True,
+                )
+
             known_tiles = [
                 tile for tile in layout.tiles.values() if tile.letter
             ]
@@ -298,10 +374,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             )
             if signature != active_signature:
                 active_signature = signature
-                verified_slots.clear()
+                verified_words.clear()
 
             exhaustive = report.get("solutions_exhaustive", True)
-            assignments = consensus_assignments(report["solutions"])
             if len(report["solutions"]) > 1:
                 count_prefix = "" if exhaustive else "At least "
                 cap_note = "" if exhaustive else " (search cap reached)"
@@ -311,81 +386,68 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 )
             if not exhaustive:
                 print(
-                    "The solution search was capped. Partial consensus is not safe "
+                    "The solution search was capped. Partial word agreement is not safe "
                     "to swipe; no new word will be submitted.",
                     flush=True,
                 )
-                unresolved = unresolved_slot_patterns(
-                    layout, resolved_slot_ids=verified_slots
-                )
-                if unresolved:
-                    print(
-                        "Unresolved entries: "
-                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
-                        + ". Not advancing.",
-                        flush=True,
-                    )
                 continue
 
-            if not assignments:
-                print("Ambiguous dictionary result. No speculative swipe will be sent.", flush=True)
-                unresolved = unresolved_slot_patterns(layout, resolved_slot_ids=verified_slots)
-                if unresolved:
-                    print(
-                        "Unresolved entries: "
-                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
-                        + ". Not advancing.",
-                        flush=True,
-                    )
-                continue
+            safe_words = consensus_words(report["solutions"])
+            slot_options = word_slot_options(report["solutions"])
+            filled_words = completed_slot_words(layout)
+            already_filled = sorted(safe_words & filled_words)
+            if already_filled:
+                print(
+                    "Already-filled answers: " + ", ".join(already_filled) + ".",
+                    flush=True,
+                )
 
-            if len(report["solutions"]) > 1:
-                print(
-                    f"{len(assignments)} word(s) agree across every explored solution.",
-                    flush=True,
-                )
-            slots_by_id = {slot.slot_id: slot for slot in layout.slots}
-            ordered = sorted(assignments.items(), key=lambda item: (-slots_by_id[item[0]].length, item[0]))
-            pending = [
-                (slot_id, word)
-                for slot_id, word in ordered
-                if slot_id not in verified_slots
-                and not all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
-            ]
-            prefilled = [
-                slot_id for slot_id, _ in ordered
-                if all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
-            ]
-            if prefilled:
-                print(
-                    "Already-filled words detected; skipping swipes for "
-                    + ", ".join(prefilled) + ".",
-                    flush=True,
-                )
-            if not pending:
-                unresolved = unresolved_slot_patterns(
-                    layout,
-                    resolved_slot_ids=set(assignments) | verified_slots,
-                )
+            pending_words = sorted(
+                safe_words - filled_words - verified_words,
+                key=lambda word: (-len(word), word),
+            )
+            if not pending_words:
+                unresolved = unresolved_slot_patterns(layout)
                 if unresolved:
                     print(
-                        "Unresolved entries remain: "
-                        + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
-                        + ". No safe swipe is available; not advancing.",
+                        "No unfilled answer is common to every valid solution. "
+                        + ", ".join(
+                            f"{slot_id} ({pattern})"
+                            for slot_id, pattern in unresolved.items()
+                        )
+                        + ". Not advancing.",
                         flush=True,
                     )
                 else:
                     print(
-                        "All detected crossword entries are filled or visually confirmed. "
+                        "All detected crossword entries are filled. "
                         "Advance to the next level, then press F12.",
                         flush=True,
                     )
                 continue
 
+            slots_by_id = {slot.slot_id: slot for slot in layout.slots}
             submitted = 0
-            for slot_id, word in pending:
+            for word in pending_words:
                 hotkeys.guard(stop)
-                slot = slots_by_id[slot_id]
+                possible_slot_ids = sorted(slot_options.get(word, set()))
+                candidate_slots = [
+                    slots_by_id[slot_id]
+                    for slot_id in possible_slot_ids
+                    if slot_id in slots_by_id
+                    and not all(
+                        layout.tiles[cell].filled
+                        for cell in slots_by_id[slot_id].cells
+                    )
+                ]
+                if not candidate_slots:
+                    print(
+                        f"{word} is a common answer but has no unfilled candidate slot. "
+                        "Rescan required; not swiping.",
+                        flush=True,
+                    )
+                    continue
+
                 before = native.capture()
                 before_bgr = pil_to_bgr(before)
                 path = build_wheel_path(word, wheel)
@@ -393,23 +455,27 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     f"{letter}@({point[0]},{point[1]})"
                     for letter, point in zip(word, path)
                 )
-                print(f"Submitting {word} ({slot.direction}, {slot.length} letters).", flush=True)
+                possible_labels = ", ".join(slot.slot_id for slot in candidate_slots)
+                print(
+                    f"Submitting {word}; possible slot(s): {possible_labels}.",
+                    flush=True,
+                )
                 print(f"Wheel route: {route}.", flush=True)
                 save_swipe_path(
                     before_bgr, word, path, DIAGNOSTICS / "last_swipe_path.png"
                 )
                 native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
 
-                after, verification = wait_for_slot_confirmation(
+                after, verification = wait_for_any_slot_confirmation(
                     native,
                     before,
                     before_bgr,
                     layout,
-                    slot,
+                    candidate_slots,
                     timeout=2.5,
                 )
                 (DIAGNOSTICS / "last_verification.json").write_text(
-                    json.dumps({"word": word, "slot": slot_id, **verification}, indent=2),
+                    json.dumps({"word": word, **verification}, indent=2),
                     encoding="utf-8",
                 )
                 if not verification["accepted"]:
@@ -422,43 +488,37 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     break
 
-                verified_slots.add(slot_id)
+                verified_words.add(word)
                 submitted += 1
+                matched_slots = ", ".join(verification["matched_slot_ids"])
                 print(
-                    f"Confirmed {word}: {verification['changed_cells']}/{verification['slot_cells']} "
-                    "crossword cells changed.",
+                    f"Confirmed {word} in slot {matched_slots}; "
+                    f"{sum(result['changed_cells'] for result in verification['checks'].values())} "
+                    "candidate-cell changes detected.",
                     flush=True,
                 )
                 if args.max_words > 0 and submitted >= args.max_words:
-                    print(f"Test limit reached ({args.max_words} confirmed word(s)). Press F12 to continue.", flush=True)
+                    print(
+                        f"Test limit reached ({args.max_words} confirmed word(s)). "
+                        "Press F12 to rescan and continue.",
+                        flush=True,
+                    )
                     break
 
-            remaining = [
-                slot_id for slot_id, _ in ordered
-                if slot_id not in verified_slots
-                and not all(layout.tiles[cell].filled for cell in slots_by_id[slot_id].cells)
+            remaining_words = [
+                word for word in pending_words
+                if word not in verified_words and word not in filled_words
             ]
-            unresolved = unresolved_slot_patterns(
-                layout,
-                resolved_slot_ids=set(assignments) | verified_slots,
-            )
-            if remaining:
+            if remaining_words:
                 print(
-                    "Still unverified: " + ", ".join(remaining)
-                    + ". Press F12 to retry/rescan.",
+                    "Still to enter: " + ", ".join(remaining_words)
+                    + ". Press F12 to rescan/continue.",
                     flush=True,
                 )
-            if unresolved:
+            elif submitted:
                 print(
-                    "Still ambiguous: "
-                    + ", ".join(f"{slot_id} ({pattern})" for slot_id, pattern in unresolved.items())
-                    + ". Not advancing.",
-                    flush=True,
-                )
-            if not remaining and not unresolved:
-                print(
-                    "All detected crossword entries are filled or visually confirmed. "
-                    "Advance manually, then press F12.",
+                    "All remaining words from the current answer set were confirmed. "
+                    "Press F12 to verify the updated board before advancing.",
                     flush=True,
                 )
 
