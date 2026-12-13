@@ -295,6 +295,51 @@ def _project_known_slots(layout, letters, level, path, active, limit, *, image=N
     return bank, result, corrections, layout
 
 
+def _repair_catalog_scan(layout, wheel, level, path, limit):
+    """Prove a single V/W swap or a stray two-letter spur against a full fill."""
+    letters = "".join(sorted(g.letter for g in wheel))
+    observed = Counter(letters)
+    spurs = [c for c, t in layout.tiles.items() if not t.filled and not t.letter
+             and [s.length for s in layout.slots if c in s.cells] == [2]]
+    repairs = []
+    for entry in load_answer_bank(path):
+        if not entry.get("catalog"):
+            continue
+        surplus = layout.occupied_count - entry["tile_count"]
+        if surplus not in (0, 1) or (surplus == 1 and not spurs):
+            continue
+        expected = entry["wheel"]
+        change = None
+        if expected != letters:
+            if level != entry["level"]:
+                continue
+            target = Counter(expected)
+            wrong = "".join((observed-target).elements())
+            right = "".join((target-observed).elements())
+            if (wrong, right) not in (("V", "W"), ("W", "V")) or observed[wrong] != 1:
+                continue
+            change = (wrong, right)
+        elif not surplus:
+            continue
+        for extra in spurs if surplus else [None]:
+            tiles = {c: t for c, t in layout.tiles.items() if c != extra}
+            slots = build_slots(tiles)
+            if sorted(s.length for s in slots) != entry["slot_lengths"]:
+                continue
+            trial = GridLayout(max(c.row for c in tiles)+1, max(c.col for c in tiles)+1,
+                               tiles, slots)
+            solved = solve_crossword(trial, expected, Lexicon(entry["answers"]), max_solutions=limit)
+            if solved.truncated or len(solved.solutions) != 1:
+                continue
+            match = match_answer_bank(trial, expected, path)
+            if not match or match["id"] != entry["id"]:
+                continue
+            corrected = [replace(g, letter=change[1], confidence=None)
+                         if change and g.letter == change[0] else g for g in wheel]
+            repairs.append((trial, corrected, match, solved, extra, change))
+    return repairs[0] if len(repairs) == 1 else None
+
+
 def analyze_image(
     screenshot: str | Path | np.ndarray,
     dictionary: str | Path,
@@ -411,6 +456,7 @@ def analyze_image(
                 answer_bank_match = repaired_match
                 result = bank_result
     removed_tile = None
+    wheel_change = None
     # A cropped three-letter word can itself form a valid two-letter
     # dictionary word. Prefer a proven full board over that incidental fit.
     if not result.solutions or (
@@ -423,6 +469,12 @@ def analyze_image(
         if repair is not None:
             layout, answer_bank_match, result, ocr_corrections, extra = repair
             removed_tile = [extra.row, extra.col] if extra is not None else None
+        elif answer_bank_match is None:
+            recovered = _repair_catalog_scan(layout, wheel, level, answer_bank_path, max_solutions)
+            if recovered is not None:
+                layout, wheel, answer_bank_match, result, extra, wheel_change = recovered
+                letters = answer_bank_match["wheel"]
+                removed_tile = [extra.row, extra.col] if extra is not None else None
     if answer_bank_match and len(result.solutions) == 1 and not result.truncated:
         _recover_animated_crossings(image, layout, result.solutions[0])
     timings["solver"] = time.perf_counter() - started
@@ -453,6 +505,7 @@ def analyze_image(
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
         "removed_extra_tile": removed_tile,
+        "wheel_correction": wheel_change,
         "ocr_corrections": ocr_corrections,
         "dictionary_words": len(lexicon.words),
         "debug_image": debug_path,
