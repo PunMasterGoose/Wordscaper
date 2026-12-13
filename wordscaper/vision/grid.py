@@ -447,6 +447,7 @@ def _layout_from_bright_boxes(
     if geometry is None:
         return None, float("-inf")
 
+    height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
     tile_size = geometry["tile_size"]
