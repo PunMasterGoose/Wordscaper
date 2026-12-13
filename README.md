@@ -190,3 +190,24 @@ is an experimental local tool; use it at your own discretion.
 ### First-letter swipe reliability
 
 Native wheel swipes hold the initial touch for 140 ms and send an explicit position event before moving to the second glyph. This prevents the first letter from being skipped and a remaining suffix from being accepted as a bonus word.
+
+
+### Popup controls
+
+The iOS runner checks for English dismissal controls at board entry, during
+the results transition, and after an unconfirmed swipe in unlimited mode.
+It compares two frames before tapping and stops if a control persists. A
+standalone X requires a recognized panel heading. Contextual actions such
+as OK need a matching message. The numbered results screen has its own
+handler. Unknown screens may still require manual intervention.
+
+The rules in `data/popup_controls.json` are candidate labels and context
+restrictions. The references identify observed examples. Other labels are
+heuristics. OCR can miss text or mistake an unrelated control for a match.
+Stay in Wordscapes while the runner is active and use Esc to stop.
+
+Generate synthetic examples with Pillow 10.1+ using
+`py scripts/popup_dataset.py diagnostics/popup_dataset`. The output contains
+generic mock screens, pixel annotations and YOLO labels. Negative examples
+have empty label files. The detector uses OCR and contrast checks directly.
+It does not require a model download or training.
