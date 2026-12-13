@@ -3,9 +3,11 @@ import numpy as np
 import pytest
 import shutil
 
+from PIL import Image
+
 from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.models import Cell, GridLayout, Tile, build_slots
-from wordscaper.device.runner import verify_slot_changed
+from wordscaper.device.runner import verify_slot_changed, wait_for_slot_confirmation
 
 
 def synthetic_green_word():
@@ -109,4 +111,45 @@ def test_swipe_verification_accepts_majority_green_transition():
     assert result["green_cells_changed"] == 4
     assert result["required_cells"] == 3
     assert result["accepted"]
+
+
+def test_waits_for_delayed_green_tile_animation(monkeypatch):
+    before_bgr, layout = synthetic_five_cell_slot()
+    after_bgr = before_bgr.copy()
+    for col in range(4):
+        tile = layout.tiles[Cell(0, col)]
+        cv2.rectangle(
+            after_bgr,
+            (tile.x, tile.y),
+            (tile.x + tile.width, tile.y + tile.height),
+            (18, 205, 20),
+            -1,
+        )
+
+    def to_pil(image):
+        return Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+
+    frames = [to_pil(before_bgr), to_pil(before_bgr), to_pil(after_bgr)]
+
+    class FakeNative:
+        def __init__(self):
+            self.index = 0
+
+        def capture_fresh(self, previous, timeout):
+            self.index += 1
+            return frames[self.index] if self.index < len(frames) else None
+
+    latest, result = wait_for_slot_confirmation(
+        FakeNative(),
+        frames[0],
+        before_bgr,
+        layout,
+        layout.slots[0],
+        timeout=1.0,
+        poll_interval=0.0,
+    )
+
+    assert result["accepted"]
+    assert result["green_cells_changed"] == 4
+    assert latest is frames[2]
 
