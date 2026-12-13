@@ -131,6 +131,45 @@ def verify_slot_changed(before_bgr, after_bgr, layout, slot) -> dict:
     }
 
 
+
+def wait_for_slot_confirmation(
+    native: NativeIOS,
+    before,
+    before_bgr: np.ndarray,
+    layout,
+    slot,
+    *,
+    timeout: float = 2.5,
+    poll_interval: float = 0.12,
+):
+    """Wait for the crossword animation to finish before judging a swipe.
+
+    Wordscapes briefly displays a green word capsule while the crossword tiles
+    are still animating. Capture successive native frames and stop as soon as
+    the expected cells visibly turn green, or return the last frame at timeout.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    latest = before
+    verification = verify_slot_changed(
+        before_bgr, pil_to_bgr(latest), layout, slot
+    )
+    while not verification["accepted"] and time.monotonic() < deadline:
+        remaining = max(0.05, deadline - time.monotonic())
+        fresh = native.capture_fresh(
+            latest, timeout=min(0.55, remaining)
+        )
+        if fresh is None:
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+            continue
+        latest = fresh
+        verification = verify_slot_changed(
+            before_bgr, pil_to_bgr(latest), layout, slot
+        )
+        if not verification["accepted"]:
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    return latest, verification
+
+
 def consensus_assignments(solutions):
     if not solutions:
         return {}
@@ -297,13 +336,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 )
                 native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
 
-                after_one = native.capture_fresh(before, timeout=3.0)
-                if after_one is None:
-                    print(f"No fresh frame after {word}; stopping this pass.", flush=True)
-                    break
-                time.sleep(0.38)
-                after = native.capture_fresh(after_one, timeout=2.0) or after_one
-                verification = verify_slot_changed(before_bgr, pil_to_bgr(after), layout, slot)
+                after, verification = wait_for_slot_confirmation(
+                    native,
+                    before,
+                    before_bgr,
+                    layout,
+                    slot,
+                    timeout=2.5,
+                )
                 (DIAGNOSTICS / "last_verification.json").write_text(
                     json.dumps({"word": word, "slot": slot_id, **verification}, indent=2),
                     encoding="utf-8",
