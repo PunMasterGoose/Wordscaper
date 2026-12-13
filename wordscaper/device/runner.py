@@ -741,7 +741,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
             if report.get("wheel_correction"):
                 old, new = report["wheel_correction"]
-                print(f"Wheel OCR recovery: {old} -> {new} at the same swipe position.", flush=True)
+                print(f"Wheel OCR recovery: {old} -> {new} using wheel geometry.", flush=True)
             if report.get("removed_extra_tile") is not None:
                 row, col = report["removed_extra_tile"]
                 print(f"Ignored extra blank tile r{row}c{col}.", flush=True)
@@ -766,6 +766,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
             if not report["solutions"]:
+                print("Wheel centers: " + ", ".join(
+                    f"{g.letter}@{g.center}" for g in wheel
+                ), flush=True)
                 print("No complete crossword solution. " + " | ".join(report["contradictions"]), flush=True)
                 detected_cells = " ".join(
                     f"r{cell.row}c{cell.col}={tile.letter or '_'}"
