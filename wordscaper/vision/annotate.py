@@ -3,21 +3,27 @@ from __future__ import annotations
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from wordscaper.models import GridLayout
 from wordscaper.vision.wheel import WheelLetter
 
 
 def save_debug_image(
-    screenshot: str | Path,
+    screenshot: str | Path | np.ndarray,
     output: str | Path,
     layout: GridLayout,
     wheel: list[WheelLetter],
 ) -> Path:
     """Save a visual audit overlay of detected crossword cells and wheel glyphs."""
-    image = cv2.imread(str(screenshot))
-    if image is None:
-        raise FileNotFoundError(f"Could not read screenshot: {screenshot}")
+    if isinstance(screenshot, (str, Path)):
+        image = cv2.imread(str(screenshot))
+        if image is None:
+            raise FileNotFoundError(f"Could not read screenshot: {screenshot}")
+    else:
+        image = np.asarray(screenshot).copy()
+    if image is None or image.ndim != 3:
+        raise ValueError("Expected a color screenshot (H x W x 3).")
     for cell, tile in layout.tiles.items():
         color = (0, 220, 40) if tile.filled else (40, 220, 100)
         cv2.rectangle(
