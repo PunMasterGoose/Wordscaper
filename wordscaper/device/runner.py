@@ -388,27 +388,102 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     print(f"Loaded {len(lexicon.words):,} dictionary words from {dictionary_path}.", flush=True)
 
     active_signature = None
-    verified_words = set()
+    active_answer_bank = None
+    active_completed_words: set[str] = set()
+    verified_words: set[str] = set()
     while not stop.is_set():
         if not hotkeys.wait_to_start(stop):
             return
         try:
             print("F12 received; capturing and analyzing the current board...", flush=True)
             capture_started = time.perf_counter()
-            frame = native.capture()
-            capture_seconds = time.perf_counter() - capture_started
-            DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
-            current_path = DIAGNOSTICS / "current.png"
-            frame.save(current_path)
-            report, layout, wheel = analyze_image(
-                pil_to_bgr(frame),
-                dictionary_path,
-                max_solutions=args.max_solutions,
-                tesseract_cmd=args.tesseract_cmd,
-                debug_image=DIAGNOSTICS / "last_detection.png",
-                lexicon=lexicon,
-                answer_bank_path=args.answer_bank,
-            )
+            capture_seconds = 0.0
+            report = layout = wheel = None
+            level_complete = False
+            for attempt in range(3):
+                frame_started = time.perf_counter()
+                frame = native.capture()
+                capture_seconds += time.perf_counter() - frame_started
+                DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
+                current_path = DIAGNOSTICS / "current.png"
+                frame.save(current_path)
+                try:
+                    report, layout, wheel = analyze_image(
+                        pil_to_bgr(frame),
+                        dictionary_path,
+                        max_solutions=args.max_solutions,
+                        tesseract_cmd=args.tesseract_cmd,
+                        debug_image=DIAGNOSTICS / "last_detection.png",
+                        lexicon=lexicon,
+                        answer_bank_path=args.answer_bank,
+                        answer_bank_override=active_answer_bank,
+                        excluded_answers=verified_words,
+                    )
+                    break
+                except ValueError as exc:
+                    if "No connected crossword grid detected" not in str(exc):
+                        raise
+                    if active_answer_bank is not None:
+                        all_answers = {
+                            str(word).upper()
+                            for word in active_answer_bank.get("answers", [])
+                        }
+                        accounted = active_completed_words | verified_words
+                        if all_answers and all_answers.issubset(accounted):
+                            print(
+                                "All known answers for "
+                                f"Level {active_answer_bank.get('level')} are accounted for. "
+                                "Waiting for the next puzzle.",
+                                flush=True,
+                            )
+                            level_complete = True
+                            break
+                    if attempt < 2:
+                        print(
+                            f"Crossword grid not stable yet; retrying capture "
+                            f"({attempt + 2}/3)...",
+                            flush=True,
+                        )
+                        time.sleep(0.40)
+                        continue
+                    raise
+            if level_complete:
+                active_signature = None
+                active_answer_bank = None
+                active_completed_words.clear()
+                verified_words.clear()
+                continue
+            if report is None or layout is None or wheel is None:
+                raise RuntimeError("Board analysis did not produce a result after retries.")
+
+            matched_bank = report.get("answer_bank_match")
+            if matched_bank is not None:
+                if (
+                    active_answer_bank is None
+                    or matched_bank.get("id") != active_answer_bank.get("id")
+                ):
+                    verified_words.clear()
+                    remaining_in_signature = {
+                        str(word).upper()
+                        for word in matched_bank.get(
+                            "remaining_answers", matched_bank.get("answers", [])
+                        )
+                    }
+                    all_in_signature = {
+                        str(word).upper() for word in matched_bank.get("answers", [])
+                    }
+                    active_completed_words = (
+                        completed_slot_words(layout)
+                        | (all_in_signature - remaining_in_signature)
+                    )
+                    active_signature = None
+                active_answer_bank = matched_bank
+            elif active_answer_bank is not None:
+                active_answer_bank = None
+                active_completed_words.clear()
+                verified_words.clear()
+                active_signature = None
+
             timings = report.get("timings", {})
             print(
                 "Startup timing: frame "
@@ -461,7 +536,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             )
             if signature != active_signature:
                 active_signature = signature
-                verified_words.clear()
+                if active_answer_bank is None:
+                    verified_words.clear()
 
             exhaustive = report.get("solutions_exhaustive", True)
             if len(report["solutions"]) > 1:
@@ -490,7 +566,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 )
 
             pending_words = sorted(
-                safe_words - filled_words - verified_words,
+                safe_words - filled_words - active_completed_words - verified_words,
                 key=lambda word: (-len(word), word),
             )
             if not pending_words:
@@ -559,7 +635,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     before_bgr,
                     layout,
                     candidate_slots,
-                    timeout=2.5,
+                    timeout=5.0,
                 )
                 (DIAGNOSTICS / "last_verification.json").write_text(
                     json.dumps({"word": word, **verification}, indent=2),
