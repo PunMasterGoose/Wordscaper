@@ -331,3 +331,30 @@ def test_shifted_blend_board_requires_two_anchors_and_consistent_crossings():
     tiles[crossing] = replace(tiles[crossing], letter=None)
     tiles[Cell(2, 7)] = replace(tiles[Cell(2, 7)], filled=False, letter=None)
     assert match_answer_bank(layout, "BDELN", path) is None
+
+
+def test_after_bed_recovers_cropped_column_and_animated_crossing():
+    import numpy as np
+    from wordscaper.vision.analyze import _recover_extra_tile, _recover_animated_crossings
+
+    rows = (".BLEND.", ".L...E.", ".E.LEND", "E_._...", "_.._...", "_......")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, 107 + 86*c, 278 + 86*r, 80, 80,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    raw = GridLayout(6, 7, tiles, build_slots(tiles))
+    image = np.zeros((1561, 720, 3), dtype=np.uint8)
+    image[535:615, 21:101] = (20, 205, 20)
+    image[538:610, 198:218] = (20, 205, 20)
+    fixed, match, result, _, _ = _recover_extra_tile(
+        raw, "BDELN", 10, Path("data/wordscapes_answers.json"), None, 100, image=image
+    )
+    assert match["level"] == 18 and fixed.occupied_count == 19
+    _recover_animated_crossings(np.zeros_like(image), fixed, result.solutions[0])
+    assert not fixed.tiles[Cell(3, 2)].filled
+    _recover_animated_crossings(image, fixed, result.solutions[0])
+    assert completed_slot_words(fixed) == {"BLED", "BLEND", "BED", "DEN", "LEND"}
+    assert consensus_words(result.solutions) - completed_slot_words(fixed) == {"END", "LED"}
