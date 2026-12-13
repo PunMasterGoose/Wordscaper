@@ -347,7 +347,7 @@ def analyze_image(
     timings["level"] = time.perf_counter() - started
 
     answer_bank_match = None
-    if answer_bank_override is not None:
+    if answer_bank_override is not None and not answer_bank_override.get("catalog"):
         override_wheel = "".join(sorted(str(answer_bank_override.get("wheel", "")).upper()))
         current_wheel = "".join(sorted(letters.upper()))
         answer_lengths = Counter(
