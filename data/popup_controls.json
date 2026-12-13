@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "language": "en",
+  "dismiss": ["NO THANKS", "NO THANK YOU", "NOT NOW", "MAYBE LATER", "REMIND ME LATER", "LATER", "CLOSE", "DISMISS", "NO THANKS MAYBE LATER", "CONTINUE WITHOUT REWARD"],
+  "contextual": {
+    "LEVEL COMPLETE": ["TAP TO SKIP", "CONTINUE", "TAP TO CONTINUE", "NEXT LEVEL"],
+    "EVENT ENDED": ["OK", "CONTINUE", "GOT IT"],
+    "TOURNAMENT RESULTS": ["OK", "CONTINUE", "GOT IT"],
+    "WHATS NEW": ["OK", "GOT IT", "CONTINUE"],
+    "HOW TO PLAY": ["GOT IT", "OK", "TAP TO CONTINUE"],
+    "NEW FEATURE": ["GOT IT", "OK"],
+    "DAILY PUZZLE COMPLETE": ["CONTINUE", "TAP TO CONTINUE"],
+    "WELCOME BACK": ["CONTINUE", "OK"]
+  },
+  "close_icon_contexts": ["RATE US", "RATE WORDSCAPES", "ENJOYING WORDSCAPES", "WHAT DO YOU THINK OF WORDSCAPES", "SPECIAL OFFER", "LIMITED TIME OFFER", "DAILY GIFT", "DAILY REWARD", "FREE COINS", "JOIN A TEAM", "TEAM INVITE", "WHATS NEW", "NEW EVENT", "TOURNAMENT RESULTS", "EVENT ENDED", "TURN ON NOTIFICATIONS", "ENABLE NOTIFICATIONS", "WORDSCAPES WILDLIFE", "REMOVE ADS", "GET MORE COINS", "OUT OF COINS", "DAILY PUZZLE", "WELCOME BACK"],
+  "block_screen": ["PRIVACY", "TERMS OF USE", "TERMS OF SERVICE", "CONSENT", "PERSONAL DATA", "ALLOW TRACKING", "ASK APP NOT TO TRACK", "WOULD LIKE TO", "CONFIRM PURCHASE", "DOUBLE CLICK TO PAY", "APPLE ID", "APPLE ACCOUNT", "RESTORE PROGRESS", "DELETE ACCOUNT", "DELETE PROGRESS", "SAVE CONFLICT", "SIGN IN WITH", "OPEN IN APP STORE", "INSTALL NOW", "DOWNLOAD NOW", "SPONSORED", "ADVERTISEMENT", "REWARD WILL BE LOST", "LOSE YOUR REWARD", "FORFEIT"],
+  "never_target": ["BUY", "GET", "CLAIM", "COLLECT", "WATCH", "WATCH AD", "INSTALL", "OPEN", "PLAY", "PLAY NOW", "ACCEPT", "ALLOW", "AGREE", "CONNECT", "SUBSCRIBE", "FREE", "RATE US", "PICK FOR ME", "CANCEL", "SKIP", "YES", "NO", "OK", "CONTINUE"],
+  "references": [
+    {"screen": "Wordscapes rating dialog", "observed": ["RATE US", "X"], "source": "https://assets-us-01.kc-usercontent.com/1eeb16db-4934-006e-40a6-38fa91285ebb/2f167feb-05e5-4a3a-ad5f-415e5a5a685f/PMC%20620%20Declaration%20of%20Joseph%20H.%20Meltzer%20in%20Support%20of%20Motions%20for%20Final%20Approval%20of%20Settlement%20and%20Attorneys_%20Fees%2C%20Expenses%20and%20Service%20Awards.pdf#page=146"},
+    {"screen": "Daily gift", "observed": ["DAILY GIFT", "PICK FOR ME"], "source": "https://peoplefun.helpshift.com/hc/en/6-wordscapes/faq/271-what-is-the-daily-gift-and-how-does-it-work/"},
+    {"screen": "Level 17 results", "observed": ["LEVEL COMPLETE", "TAP TO SKIP"], "source": "Local Wordscapes screenshot, 720x1561"}
+  ]
+}
