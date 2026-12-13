@@ -258,3 +258,76 @@ def test_detects_new_layout_with_green_this_and_revealed_i():
     assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
     assert sum(tile.filled for tile in layout.tiles.values()) == 4
 
+def synthetic_sparse_late_game_wordscapes_board():
+    """Mostly solved board: three visible pale seeds and many green cells."""
+    height, width = 1561, 720
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(314)
+    noise = rng.normal(0, 5, (height, width))
+    image = np.stack((
+        78 + 7 * np.sin(xx / 43) + noise,
+        100 + 9 * np.sin(yy / 59) + noise,
+        103 + 7 * np.cos((xx + yy) / 73) + noise,
+    ), axis=2).clip(0, 255).astype(np.uint8)
+
+    xs = [64, 150, 236, 322, 408, 494, 580, 666]
+    ys = [286, 372, 458, 544, 630, 716]
+    pale = {(0, 2), (1, 2), (2, 0)}
+    green = {
+        (2, 1), (2, 4), (2, 5), (2, 6), (2, 7),
+        (3, 1), (3, 5), (3, 7),
+        (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 7),
+        (5, 5), (5, 7),
+    }
+    for row, col in pale:
+        cx, cy = xs[col], ys[row]
+        overlay = image.copy()
+        cv2.rectangle(
+            overlay, (cx - 40, cy - 40), (cx + 40, cy + 40),
+            (215, 230, 225), -1,
+        )
+        image = cv2.addWeighted(overlay, 0.84, image, 0.16, 0)
+
+    # The fourth pale tile is obscured by a butterfly. Only separated edge
+    # strips remain visible, so it cannot become a square threshold contour.
+    cx, cy = xs[2], ys[2]
+    for offset in (-35, 35):
+        cv2.rectangle(
+            image, (cx + offset - 3, cy - 19),
+            (cx + offset + 3, cy + 19), (215, 230, 225), -1,
+        )
+        cv2.rectangle(
+            image, (cx - 19, cy + offset - 3),
+            (cx + 19, cy + offset + 3), (215, 230, 225), -1,
+        )
+    cv2.ellipse(image, (cx - 12, cy - 2), (17, 28), 25, 0, 360, (35, 35, 205), -1)
+    cv2.ellipse(image, (cx + 12, cy - 2), (17, 28), -25, 0, 360, (35, 35, 205), -1)
+    cv2.line(image, (cx, cy - 13), (cx, cy + 15), (20, 20, 20), 4)
+
+    letters = {
+        (2, 1): "I", (2, 4): "T", (2, 5): "H", (2, 6): "I", (2, 7): "S",
+        (3, 1): "T", (3, 5): "I", (3, 7): "I",
+        (4, 1): "S", (4, 2): "I", (4, 3): "G", (4, 4): "H",
+        (4, 5): "T", (4, 7): "G", (5, 5): "S", (5, 7): "H",
+    }
+    for row, col in green:
+        cx, cy = xs[col], ys[row]
+        cv2.rectangle(
+            image, (cx - 40, cy - 40), (cx + 40, cy + 40),
+            (18, 205, 20), -1,
+        )
+        cv2.putText(
+            image, letters[(row, col)], (cx - 18, cy + 20),
+            cv2.FONT_HERSHEY_SIMPLEX, 2.0, (250, 250, 250), 5, cv2.LINE_AA,
+        )
+    return image
+
+
+def test_detects_sparse_late_game_board_with_only_three_pale_seeds():
+    image = synthetic_sparse_late_game_wordscapes_board()
+    layout = detect_grid(image)
+
+    assert (layout.rows, layout.cols, layout.occupied_count) == (6, 8, 20)
+    assert sorted(slot.length for slot in layout.slots) == [3, 3, 3, 4, 4, 4, 5]
+    assert sum(tile.filled for tile in layout.tiles.values()) == 16
+    assert sum(not tile.filled for tile in layout.tiles.values()) == 4
