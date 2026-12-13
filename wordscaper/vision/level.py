@@ -4,16 +4,22 @@ from pathlib import Path
 import re
 
 import cv2
+import numpy as np
 import pytesseract
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 
 
-def detect_level(source: str | Path, *, tesseract_cmd: str | None = None) -> int | None:
+def detect_level(source: str | Path | np.ndarray, *, tesseract_cmd: str | None = None) -> int | None:
     """Read the level number from the top-center heading, when visible."""
-    image = cv2.imread(str(source))
-    if image is None:
-        raise FileNotFoundError(f"Could not read screenshot: {source}")
+    if isinstance(source, (str, Path)):
+        image = cv2.imread(str(source))
+        if image is None:
+            raise FileNotFoundError(f"Could not read screenshot: {source}")
+    else:
+        image = np.asarray(source)
+    if image is None or image.ndim != 3:
+        raise ValueError("Expected a color screenshot (H x W x 3).")
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if resolved_tesseract is None:
         return None
