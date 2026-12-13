@@ -117,3 +117,25 @@ def test_pale_wheel_uses_only_dark_glyph_components():
     boxes = _letter_components(image, center_y_ratio=0.72)
 
     assert len(boxes) == 5
+
+def test_wheel_detector_checks_banner_free_position(monkeypatch):
+    import wordscaper.vision.wheel as wheel_module
+    image = np.full((1561, 720, 3), 200, dtype=np.uint8)
+    calls = []
+
+    def fake_components(source, *, center_y_ratio):
+        calls.append(center_y_ratio)
+        count = 5 if center_y_ratio == 0.79 else 3
+        return [(index * 50, 500, 30, 80) for index in range(count)]
+
+    def fake_batch(source, boxes):
+        return [(letter, 90.0) for letter in ("GHIST" if len(boxes) == 5 else "GST")]
+
+    monkeypatch.setattr(wheel_module, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    monkeypatch.setattr(wheel_module, "_letter_components", fake_components)
+    monkeypatch.setattr(wheel_module, "_read_glyph_batch", fake_batch)
+
+    result = wheel_module.detect_wheel_letters(image)
+    assert calls == [0.755, 0.72, 0.79]
+    assert "".join(item.letter for item in result) == "GHIST"
+
