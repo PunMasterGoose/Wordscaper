@@ -8,8 +8,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from wordscaper.models import Cell, build_slots
-from wordscaper.vision.grid import detect_grid
+from wordscaper.models import Cell, Tile, build_slots
+from wordscaper.vision.grid import detect_grid, _is_green_filled_tile
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.filled import read_filled_tile_letters
@@ -19,10 +19,40 @@ from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import load_answer_bank, match_answer_bank
 
 
-def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions):
-    """Try one blank spur only when an exact known board proves the repair."""
-    if not any(slot.length == 2 for slot in layout.slots):
+def _restore_left_column(layout, expected):
+    """Reindex a cropped board using its measured horizontal tile spacing."""
+    missing = {c for c in expected if c.col == 0}
+    tiles = {}
+    pitches = []
+    for cell, tile in layout.tiles.items():
+        shifted = Cell(cell.row, cell.col + 1)
+        tiles[shifted] = replace(tile, cell=shifted)
+        right = layout.tiles.get(Cell(cell.row, cell.col + 1))
+        if right:
+            pitches.append(right.center[0] - tile.center[0])
+    if not missing or len(pitches) < 2 or not expected - missing <= tiles.keys():
         return None
+    pitch = float(np.median(pitches))
+    width = round(float(np.median([t.width for t in tiles.values()])))
+    height = round(float(np.median([t.height for t in tiles.values()])))
+    if not 0.85 * width <= pitch <= 1.5 * width:
+        return None
+    x = round(float(np.median([t.center[0] - c.col * pitch for c, t in tiles.items()])))
+    if x < width * 0.35:
+        return None
+    for cell in missing:
+        ys = [t.center[1] for c, t in tiles.items() if c.row == cell.row]
+        if not ys:
+            return None
+        y = round(float(np.median(ys)))
+        tiles[cell] = Tile(cell, max(0, x - width // 2), y - height // 2,
+                           width, height, filled=True)
+    return replace(layout, cols=layout.cols + 1, tiles=tiles, slots=build_slots(tiles))
+
+
+def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions,
+                        *, image=None, verified=()):
+    """Repair an exact known board after ordinary solving fails."""
     repairs = []
     for puzzle in load_answer_bank(bank_path):
         if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
@@ -32,22 +62,53 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
         if level is None and (not active or active.get("id") != puzzle.get("id")):
             continue
         expected = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
-        observed = set(layout.tiles)
-        if not expected or not expected < observed or len(observed - expected) != 1:
+        if not expected:
             continue
-        extra, = observed - expected
-        tile = layout.tiles[extra]
-        if tile.filled or tile.letter:
+        aligned = layout
+        restored = set()
+        if not expected <= layout.tiles.keys():
+            if image is None:
+                continue
+            aligned = _restore_left_column(layout, expected)
+            if aligned is None:
+                continue
+            restored = {c for c in expected if c.col == 0}
+        extras = aligned.tiles.keys() - expected
+        if len(extras) > 1 or not (extras or restored):
             continue
-        if [s.length for s in layout.slots if extra in s.cells] != [2]:
-            continue
-        trial = replace(layout, tiles={c: t for c, t in layout.tiles.items() if c != extra},
+        extra = next(iter(extras), None)
+        if extra is not None:
+            tile = aligned.tiles[extra]
+            if tile.filled or tile.letter or not any(
+                s.length == 2 and extra in s.cells for s in aligned.slots
+            ):
+                continue
+        trial = replace(aligned, tiles={c: t for c, t in aligned.tiles.items() if c != extra},
                         slots=build_slots(expected))
         result, corrections = solve_with_ocr_recovery(
             trial, letters, Lexicon(puzzle["answers"]), max_solutions=max_solutions
         )
         if not result.solutions or result.truncated:
             continue
+        if restored:
+            # Never count a missing column as completed on shape alone.
+            if len(result.solutions) != 1:
+                continue
+            solution = result.solutions[0]
+            proven = set()
+            for slot in trial.slots:
+                word = solution[slot.slot_id]
+                if active and active.get("id") == puzzle.get("id") and word in verified:
+                    proven.update(slot.cells)
+                for cell, letter in zip(slot.cells, word):
+                    if cell in restored:
+                        trial.tiles[cell] = replace(trial.tiles[cell], letter=letter)
+            if any(
+                c not in proven and not _is_green_filled_tile(
+                    image, *trial.tiles[c].center, min(trial.tiles[c].width, trial.tiles[c].height)
+                ) for c in restored
+            ):
+                continue
         match = match_answer_bank(trial, letters, bank_path)
         if match and match["id"] == puzzle.get("id"):
             repairs.append((trial, match, result, corrections, extra))
@@ -165,11 +226,12 @@ def analyze_image(
     removed_tile = None
     if not result.solutions:
         repair = _recover_extra_tile(
-            layout, letters, level, answer_bank_path, answer_bank_override, max_solutions
+            layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
+            image=image, verified=excluded_answers or (),
         )
         if repair is not None:
             layout, answer_bank_match, result, ocr_corrections, extra = repair
-            removed_tile = [extra.row, extra.col]
+            removed_tile = [extra.row, extra.col] if extra is not None else None
     timings["solver"] = time.perf_counter() - started
 
     debug_path = None
