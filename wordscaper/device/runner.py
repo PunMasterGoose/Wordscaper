@@ -14,6 +14,7 @@ from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words
 from wordscaper.vision.analyze import analyze_image
 from wordscaper.vision.grid import detect_grid
+from wordscaper.vision.level_button import detect_level_button
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -377,6 +378,45 @@ def save_swipe_path(image, word: str, points, output: Path) -> None:
     cv2.imwrite(str(output), canvas)
 
 
+def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None):
+    """Tap a recognized level button once and wait for its outline to vanish."""
+    button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
+    if button is None:
+        return frame, None
+
+    # Reconfirm the same numbered button on the latest screen before touching.
+    guard()
+    frame = native.capture()
+    current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
+    if current is None or current.level != button.level:
+        raise ValueError("Level button changed before tap; press F12 to rescan.")
+    print(f"Level button detected: LEVEL {current.level} at {current.center}. Opening puzzle.", flush=True)
+    guard()
+    native.tap(frame, current.center)
+    deadline = time.monotonic() + 7.0
+    latest = frame
+    x, y, w, h = current.bounds
+    original = pil_to_bgr(frame)[y:y+h, x:x+w]
+    while time.monotonic() < deadline:
+        guard()
+        fresh = native.capture_fresh(latest, timeout=0.5)
+        if fresh is None:
+            continue
+        latest = fresh
+        image = pil_to_bgr(latest)
+        patch = image[y:y+h, x:x+w]
+        if patch.shape != original.shape:
+            raise ValueError("Screen size changed while opening level.")
+        if np.mean(cv2.absdiff(original, patch)) < 8:
+            continue
+        if detect_level_button(image, tesseract_cmd=tesseract_cmd) is None:
+            # Give the crossword entrance animation time to settle.
+            time.sleep(0.65)
+            guard()
+            return native.capture(), current.level
+    raise ValueError(f"LEVEL {current.level} did not open after one tap; not tapping again.")
+
+
 def run_interactive(native: NativeIOS, args, stop) -> None:
     hotkeys = Hotkeys()
     dictionary_path = Path(args.dictionary)
@@ -404,6 +444,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame_started = time.perf_counter()
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
+                if attempt == 0:
+                    frame, opened_level = open_level_if_visible(
+                        native, frame, guard=lambda: hotkeys.guard(stop),
+                        tesseract_cmd=args.tesseract_cmd,
+                    )
+                    if opened_level is not None:
+                        active_signature = None
+                        active_answer_bank = None
+                        active_completed_words.clear()
+                        verified_words.clear()
+                        print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
                 DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
                 current_path = DIAGNOSTICS / "current.png"
                 frame.save(current_path)
