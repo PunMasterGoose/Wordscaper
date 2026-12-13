@@ -508,3 +508,28 @@ def test_level_20_catalog_requires_consistent_crossings():
     assert match_answer_bank(layout, "SHAKE", path) is None
     tiles[Cell(2, 2)] = replace(tiles[Cell(2, 2)], letter="K")
     assert match_answer_bank(layout, "SHACK", path) is None
+
+def test_level_22_repairs_v_and_spurious_bottom_tile():
+    from dataclasses import replace
+    from wordscaper.vision.analyze import _repair_catalog_scan
+    from wordscaper.vision.wheel import WheelLetter
+    from wordscaper.device.runner import build_wheel_path
+
+    rows = [[7], [7], [5, 6, 7], [0, 1, 2, 5, 7], [2, 5], [2, 3, 4, 5, 6], [4]]
+    tiles = {Cell(r, c): Tile(Cell(r, c), c*80, r*80, 75, 75)
+             for r, cols in enumerate(rows) for c in cols}
+    layout = GridLayout(7, 8, tiles, build_slots(tiles))
+    wheel = [WheelLetter(ch, 130+100*i, 1100, 50, 80) for i, ch in enumerate("EHINV")]
+    path = Path("data/wordscapes_answers.json")
+    fixed, glyphs, match, result, extra, change = _repair_catalog_scan(layout, wheel, 22, path, 100)
+    assert match["level"] == 22 and change == ("V", "W")
+    assert extra == Cell(6, 4) and fixed.occupied_count == 17
+    assert build_wheel_path("WHINE", glyphs)[0] == wheel[-1].center
+    assert result.solutions == [{"A3.1": "WIN", "A4.1": "HEN", "A6.1": "WHINE",
+                                 "D3.1": "NEW", "D6.1": "WHEN", "D8.1": "WINE"}]
+    assert _repair_catalog_scan(layout, wheel, 21, path, 100) is None
+    assert _repair_catalog_scan(layout, wheel, None, path, 100) is None
+    assert _repair_catalog_scan(layout, glyphs, None, path, 100) is not None
+    assert _repair_catalog_scan(fixed, wheel, 22, path, 100) is not None
+    tiles[extra] = replace(tiles[extra], filled=True)
+    assert _repair_catalog_scan(layout, wheel, 22, path, 100) is None
