@@ -95,7 +95,9 @@ def match_answer_bank(
                             and Counter(trial.solutions[0].values()) == Counter(answers)):
                         alternatives.append((0, puzzle, answers, answers))
                 continue
-            if required and required.issubset(filled_words):
+            exact_start = (puzzle.get("match_empty_layout") and expected_cells
+                           and filled_words <= set(answers))
+            if (required and required.issubset(filled_words)) or exact_start:
                 matches.append((len(required), puzzle, answers, answers))
                 continue
 
