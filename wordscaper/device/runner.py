@@ -524,6 +524,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 )
             if not report["solutions"]:
                 print("No complete crossword solution. " + " | ".join(report["contradictions"]), flush=True)
+                detected_cells = " ".join(
+                    f"r{cell.row}c{cell.col}={tile.letter or '_'}"
+                    + ("[green]" if tile.filled else "[pale]")
+                    for cell, tile in sorted(layout.tiles.items())
+                )
+                detected_slots = " | ".join(
+                    f"{slot.slot_id}="
+                    + "".join(layout.tiles[cell].letter or "_" for cell in slot.cells)
+                    for slot in layout.slots
+                )
+                print("Detected cells: " + detected_cells, flush=True)
+                print("Detected slots: " + detected_slots, flush=True)
                 continue
 
             signature = (
