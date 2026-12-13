@@ -184,3 +184,36 @@ def test_level_17_inprt_variant_matches_and_resolves_all_entries():
         "NIP", "PIT", "RIP", "TIN", "TIP"
     }
 
+
+def test_inprt_after_nip_recovers_only_the_blank_spur():
+    from dataclasses import replace
+    from wordscaper.vision.analyze import _recover_extra_tile
+
+    path = Path("data/wordscapes_answers.json")
+    rows = ("......_", "DRINT._", "_...R__", "__N.I..", "..I.D..", "..D_...")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, c*100, r*100, 90, 90,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    raw = GridLayout(6, 7, tiles, build_slots(tiles))
+
+    def recover(level=17, active=None):
+        return _recover_extra_tile(raw, "INPRT", level, path, active, 100)
+
+    fixed, match, result, corrections, extra = recover()
+    assert extra == Cell(5, 3) and fixed.occupied_count == 18
+    assert len(corrections) == 3 and len(result.solutions) == 1
+    assert completed_slot_words(fixed) == {"PRINT", "TRIP", "NIP"}
+    assert consensus_words(result.solutions) - completed_slot_words(fixed) == {
+        "PIT", "RIP", "TIN", "TIP"
+    }
+    assert raw.occupied_count == 19 and tiles[Cell(5, 2)].letter == "D"
+    assert recover(None, match) is not None
+    assert recover(18) is None and recover(None) is None
+    tiles[extra] = replace(tiles[extra], filled=True)
+    assert recover() is None
+    tiles[extra] = replace(tiles[extra], filled=False, letter="P")
+    assert recover() is None
