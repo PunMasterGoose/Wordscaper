@@ -50,12 +50,14 @@ def solve_crossword(
             for index, cell in enumerate(slot.cells)
             if layout.tiles[cell].letter
         ]
-        fixed_inventory = Counter(letter for _, letter in fixed)
+        # Wordscapes requires swiping the entire word, including letters
+        # already present at crossword crossings. Fixed cells constrain the
+        # spelling but never grant extra letters to the wheel inventory.
         candidates = [
             word
             for word in lexicon.by_length.get(slot.length, ())
             if all(word[index] == letter for index, letter in fixed)
-            and not (Counter(word) - fixed_inventory - wheel_inventory)
+            and not (Counter(word) - wheel_inventory)
         ]
         domains[slot.slot_id] = candidates
     initial = {key: list(value) for key, value in domains.items()}
