@@ -426,11 +426,19 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     active_answer_bank = None
     active_completed_words: set[str] = set()
     verified_words: set[str] = set()
+    rescan_next = False
     while not stop.is_set():
-        if not hotkeys.wait_to_start(stop):
+        automatic_rescan = rescan_next
+        rescan_next = False
+        if not automatic_rescan and not hotkeys.wait_to_start(stop):
             return
         try:
-            print("F12 received; capturing and analyzing the current board...", flush=True)
+            hotkeys.guard(stop)
+            print(
+                "Rescanning after confirmed word..." if automatic_rescan
+                else "F12 received; capturing and analyzing the current board...",
+                flush=True,
+            )
             capture_started = time.perf_counter()
             capture_seconds = 0.0
             report = layout = wheel = None
@@ -439,6 +447,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame_started = time.perf_counter()
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
+                if attempt == 0 and automatic_rescan:
+                    button = detect_level_button(
+                        pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
+                    )
+                    if button is not None:
+                        print(f"Next level button: LEVEL {button.level}. Press F12 to open.", flush=True)
+                        level_complete = True
+                        break
                 if attempt == 0:
                     frame, opened_level = open_level_if_visible(
                         native, frame, guard=lambda: hotkeys.guard(stop),
@@ -726,6 +742,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     "candidate-cell changes detected.",
                     flush=True,
                 )
+                if args.max_words == 0:
+                    # Rebuild the puzzle and wheel before another gesture:
+                    # new crossings and banner-driven layout shifts invalidate
+                    # the previous scan's verification geometry.
+                    rescan_next = True
+                    break
                 if args.max_words > 0 and submitted >= args.max_words:
                     print(
                         f"Test limit reached ({args.max_words} confirmed word(s)). "
@@ -733,6 +755,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         flush=True,
                     )
                     break
+
+            if rescan_next:
+                continue
 
             remaining_words = [
                 word for word in pending_words
