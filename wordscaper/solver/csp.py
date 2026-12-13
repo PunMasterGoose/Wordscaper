@@ -75,6 +75,25 @@ def solve_crossword(
         changed = True
         while changed:
             changed = False
+
+            # A crossword answer list contains distinct entries. Once a slot is
+            # fixed to a word, remove that word from every other slot's domain.
+            singleton_words = [
+                values[0] for values in state.values() if len(values) == 1
+            ]
+            if len(singleton_words) != len(set(singleton_words)):
+                return False
+            fixed_words = set(singleton_words)
+            for slot_id, domain in state.items():
+                if len(domain) <= 1:
+                    continue
+                allowed = [word for word in domain if word not in fixed_words]
+                if not allowed:
+                    return False
+                if len(allowed) != len(domain):
+                    state[slot_id] = allowed
+                    changed = True
+
             for (left_id, right_id), pairs in links.items():
                 left_domain = state[left_id]
                 right_domain = state[right_id]
