@@ -80,11 +80,10 @@ def _letter_components(
     *,
     center_y_ratio: float = 0.72,
 ) -> list[tuple[int, int, int, int]]:
-    """Find wheel glyphs in either light-on-dark or dark-on-light themes.
+    """Find wheel glyphs using only the contrast polarity of the wheel disc.
 
-    Wordscapes themes vary: some wheels show white glyphs on a dark translucent
-    disc, while others show black glyphs on a pale translucent disc. Restrict
-    segmentation to the wheel ellipse and sweep both contrast polarities.
+    Pale wheels use dark glyphs and dark wheels use bright glyphs. Applying
+    both polarities to a pale wheel mistakes forest highlights for letters.
     """
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -103,72 +102,15 @@ def _letter_components(
 
     for threshold in values:
         binary = cv2.threshold(gray, threshold, 255, threshold_type)[1]
-            binary = cv2.bitwise_and(binary, wheel_mask)
-            count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
-            for index in range(1, count):
-                x, y, box_width, box_height, area = stats[index]
-                if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
-                    continue
-                if not (0.040 * height <= box_height <= 0.10 * height):
-                    continue
-                if area < 0.0003 * width * height:
-                    continue
-                aspect = box_width / max(box_height, 1)
-                if not (0.08 <= aspect <= 1.35):
-                    continue
-                center_x = x + box_width / 2
-                center_y = y + box_height / 2
-                ellipse = (
-                    ((center_x - width * 0.50) / (width * 0.29)) ** 2
-                    + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
-                )
-                # Real glyph centers sit on the wheel's letter ring. The
-                # broad ellipse admitted rim/background fragments that caused
-                # dozens of unnecessary Tesseract launches on a single scan.
-                if not (0.30 <= ellipse <= 0.72):
-                    continue
-                candidates.append((
-                    int(x), int(y), int(box_width), int(box_height),
-                    polarity, threshold, int(area),
-                ))
-
-    # Threshold sweeps rediscover the same glyph. Keep the first, cleanest
-    # low-threshold component and discard overlapping copies.
-    candidates.sort(key=lambda item: (0 if item[4] == "dark" else 1, item[5], -item[6]))
-    boxes: list[tuple[int, int, int, int]] = []
-    for x, y, box_width, box_height, _, _, _ in candidates:
-        box = (x, y, box_width, box_height)
-        if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
-            continue
-        boxes.append(box)
-
-    # Forest texture can merge with dark glyphs in a global grayscale
-    # threshold. Add low-saturation ink components as a secondary source,
-    # but never let them replace a component already found by the threshold
-    # sweep.
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    hue, saturation, value = cv2.split(hsv)
-    color_mask = (
-        (value < 100) & (saturation < 90)
-        if polarity == "dark"
-        else (value > 205) & (saturation < 90)
-    )
-    for color_mask in (color_mask,):
-        binary = (color_mask.astype(np.uint8) * 255)
         binary = cv2.bitwise_and(binary, wheel_mask)
-        binary = cv2.morphologyEx(
-            binary,
-            cv2.MORPH_OPEN,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
-        )
         count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
         for index in range(1, count):
             x, y, box_width, box_height, area = stats[index]
             if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
                 continue
-            if not (0.032 * height <= box_height <= 0.10 * height):
+            if not (0.040 * height <= box_height <= 0.10 * height):
                 continue
-            if area < 0.0002 * width * height:
+            if area < 0.0003 * width * height:
                 continue
             aspect = box_width / max(box_height, 1)
             if not (0.08 <= aspect <= 1.35):
@@ -181,10 +123,62 @@ def _letter_components(
             )
             if not (0.30 <= ellipse <= 0.72):
                 continue
-            box = (int(x), int(y), int(box_width), int(box_height))
-            if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
-                continue
-            boxes.append(box)
+            candidates.append((
+                int(x), int(y), int(box_width), int(box_height),
+                polarity, threshold, int(area),
+            ))
+
+    # Threshold sweeps rediscover the same glyph. Keep the first, cleanest
+    # low-threshold component and discard overlapping copies.
+    candidates.sort(key=lambda item: (item[5], -item[6]))
+    boxes: list[tuple[int, int, int, int]] = []
+    for x, y, box_width, box_height, _, _, _ in candidates:
+        box = (x, y, box_width, box_height)
+        if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
+            continue
+        boxes.append(box)
+
+    # A color-space pass recovers glyphs whose strokes were fragmented by
+    # global grayscale thresholding. Keep the same selected polarity so
+    # opposite-polarity forest texture cannot become phantom glyphs.
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    _, saturation, value = cv2.split(hsv)
+    color_mask = (
+        (value < 100) & (saturation < 90)
+        if polarity == "dark"
+        else (value > 205) & (saturation < 90)
+    )
+    binary = (color_mask.astype(np.uint8) * 255)
+    binary = cv2.bitwise_and(binary, wheel_mask)
+    binary = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
+    )
+    count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+    for index in range(1, count):
+        x, y, box_width, box_height, area = stats[index]
+        if not (max(8, 0.012 * width) <= box_width <= 0.14 * width):
+            continue
+        if not (0.032 * height <= box_height <= 0.10 * height):
+            continue
+        if area < 0.0002 * width * height:
+            continue
+        aspect = box_width / max(box_height, 1)
+        if not (0.08 <= aspect <= 1.35):
+            continue
+        center_x = x + box_width / 2
+        center_y = y + box_height / 2
+        ellipse = (
+            ((center_x - width * 0.50) / (width * 0.29)) ** 2
+            + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
+        )
+        if not (0.30 <= ellipse <= 0.72):
+            continue
+        box = (int(x), int(y), int(box_width), int(box_height))
+        if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
+            continue
+        boxes.append(box)
 
     return boxes
 
