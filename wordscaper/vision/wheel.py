@@ -379,7 +379,12 @@ def detect_wheel_letters(
     ]
     preferred_center = 0.755 if float(np.median(probe)) > 150 else 0.72
     alternatives: list[list[WheelLetter]] = []
-    for center_y_ratio in (preferred_center, 0.72 if preferred_center == 0.755 else 0.755):
+    centers = (preferred_center, 0.72 if preferred_center == 0.755 else 0.755, 0.79)
+    for center_y_ratio in centers:
+        # Banner-free layouts move the whole wheel down by roughly 7% of
+        # screen height. Check this position when the usual scans are partial.
+        if center_y_ratio == 0.79 and any(len(items) >= 5 for items in alternatives):
+            break
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
         recognized_items = _read_glyph_batch(image, boxes)
         if recognized_items is None:
