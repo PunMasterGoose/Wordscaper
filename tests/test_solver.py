@@ -96,8 +96,8 @@ def test_prefilled_letters_still_respect_wheel_letter_multiplicity():
             0,
             90,
             90,
-            filled=cell.col in (0, 2),
-            letter={0: "B", 2: "A"}.get(cell.col),
+            filled=cell.col in (0, 1),
+            letter={0: "B", 1: "A"}.get(cell.col),
         )
         for cell in occupied
     }
@@ -108,4 +108,3 @@ def test_prefilled_letters_still_respect_wheel_letter_multiplicity():
 
     assert result.solutions == [{"A1.1": "BATS"}]
     assert "BASS" not in result.candidates["A1.1"]
-
