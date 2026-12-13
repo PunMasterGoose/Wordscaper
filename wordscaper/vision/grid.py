@@ -346,25 +346,34 @@ def _tile_edge_metrics(
     ):
         return None
 
-    inside_parts = []
-    outside_parts = []
+    side_inside: dict[str, list[np.ndarray]] = {
+        "left": [], "right": [], "top": [], "bottom": []
+    }
+    side_outside: dict[str, list[np.ndarray]] = {
+        "left": [], "right": [], "top": [], "bottom": []
+    }
     for offset in range(inner_start, inner_end + 1):
-        inside_parts.extend((
-            gray[y - span:y + span + 1, x - offset],
-            gray[y - span:y + span + 1, x + offset],
-            gray[y - offset, x - span:x + span + 1],
-            gray[y + offset, x - span:x + span + 1],
-        ))
+        side_inside["left"].append(gray[y - span:y + span + 1, x - offset])
+        side_inside["right"].append(gray[y - span:y + span + 1, x + offset])
+        side_inside["top"].append(gray[y - offset, x - span:x + span + 1])
+        side_inside["bottom"].append(gray[y + offset, x - span:x + span + 1])
     for offset in range(outer_start, outer_end + 1):
-        outside_parts.extend((
-            gray[y - span:y + span + 1, x - offset],
-            gray[y - span:y + span + 1, x + offset],
-            gray[y - offset, x - span:x + span + 1],
-            gray[y + offset, x - span:x + span + 1],
-        ))
+        side_outside["left"].append(gray[y - span:y + span + 1, x - offset])
+        side_outside["right"].append(gray[y - span:y + span + 1, x + offset])
+        side_outside["top"].append(gray[y - offset, x - span:x + span + 1])
+        side_outside["bottom"].append(gray[y + offset, x - span:x + span + 1])
 
+    inside_parts = [part for parts in side_inside.values() for part in parts]
+    outside_parts = [part for parts in side_outside.values() for part in parts]
     inside = np.concatenate(inside_parts)
     outside = np.concatenate(outside_parts)
+    edge_sides = {
+        side: float(
+            np.mean(np.concatenate(side_inside[side]))
+            - np.mean(np.concatenate(side_outside[side]))
+        )
+        for side in side_inside
+    }
     patch = gray[
         y - patch_radius:y + patch_radius + 1,
         x - patch_radius:x + patch_radius + 1,
@@ -380,6 +389,7 @@ def _tile_edge_metrics(
         "edge": inside_mean - outside_mean,
         "p25": float(np.percentile(patch, 25)),
         "saturation": float(np.median(sat_patch)),
+        "edge_sides": edge_sides,
     }
 
 
@@ -509,6 +519,14 @@ def _layout_from_bright_boxes(
                 metrics["p25"] >= p25_threshold
                 or metrics["edge"] >= edge_threshold * 1.6
             )
+            # A forest highlight can be brighter than its surroundings on
+            # one or two sides and mimic a pale tile in the aggregate score.
+            # A real translucent square has a visible boundary on at least
+            # three sides, including when a butterfly or hint covers its face.
+            and sum(
+                edge >= max(12.0, edge_threshold * 0.55)
+                for edge in metrics["edge_sides"].values()
+            ) >= 3
         ):
             left_hits.append(row)
     if left_hits:
