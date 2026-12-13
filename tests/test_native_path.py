@@ -8,6 +8,7 @@ from wordscaper.device.native_ios import NativeIOS
 from wordscaper.device.runner import (
     build_wheel_path,
     unresolved_slot_patterns,
+    verify_any_slot_changed,
     verify_slot_changed,
 )
 from wordscaper.models import Cell, GridLayout, Tile, WordSlot, build_slots
@@ -132,3 +133,40 @@ def test_unresolved_entries_are_not_treated_as_completed():
         "D1.1": "___",
         "D4.1": "S___",
     }
+
+def test_grid_shrink_confirms_word_removed_from_board(monkeypatch):
+    occupied = {
+        Cell(2, 1), Cell(2, 2), Cell(2, 3),
+        Cell(1, 2), Cell(3, 2),
+    }
+    tiles = {
+        cell: Tile(
+            cell, cell.col * 100, cell.row * 100, 90, 90,
+            filled=cell == Cell(2, 2),
+            letter="I" if cell == Cell(2, 2) else None,
+        )
+        for cell in occupied
+    }
+    before_layout = GridLayout(4, 4, tiles, build_slots(occupied))
+    across = next(slot for slot in before_layout.slots if slot.slot_id == "A3.1")
+    down = next(slot for slot in before_layout.slots if slot.slot_id == "D3.1")
+
+    remaining_cells = {Cell(1, 2), Cell(2, 2), Cell(3, 2)}
+    after_tiles = {
+        cell: tiles[cell] for cell in remaining_cells
+    }
+    after_layout = GridLayout(4, 3, after_tiles, build_slots(remaining_cells))
+
+    import wordscaper.device.runner as runner
+    monkeypatch.setattr(runner, "detect_grid", lambda image: after_layout)
+
+    frame = np.full((500, 500, 3), 30, dtype=np.uint8)
+    result = verify_any_slot_changed(
+        frame, frame.copy(), before_layout, [across, down]
+    )
+
+    assert result["accepted"]
+    assert result["mode"] == "grid-shrink"
+    assert result["matched_slot_ids"] == ["A3.1"]
+    assert result["checks"]["A3.1"]["grid_tiles_before"] == 5
+    assert result["checks"]["A3.1"]["grid_tiles_after"] == 3
