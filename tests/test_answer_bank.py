@@ -255,3 +255,32 @@ def test_after_pit_shifted_grid_needs_confirmed_word_or_green_column():
         "RIP", "TIN", "TIP"
     }
     assert raw.occupied_count == 16
+
+
+
+def test_after_tin_projects_visible_slots_without_resubmitting_rip():
+    from dataclasses import replace
+    from wordscaper.vision.analyze import _project_known_slots
+
+    path = Path("data/wordscapes_answers.json")
+    rows = (".._", "T._", "RID", "I..", "D..")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, 400 + c*100, 200 + r*100, 90, 90,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    raw = GridLayout(5, 3, tiles, build_slots(tiles))
+    active = {"id": "wordscapes-level-17-pine-5-inprt"}
+    for level, bank in [(17, None), (None, active), (None, None)]:
+        scan = replace(raw, tiles=dict(tiles))
+        match, result, corrections = _project_known_slots(scan, "INPRT", level, path, bank, 100)
+        assert match["level"] == 17 and len(corrections) == 2
+        assert result.solutions == [{"A3.1": "RIP", "D1.1": "TRIP", "D3.1": "TIP"}]
+        assert consensus_words(result.solutions) - completed_slot_words(scan) == {"TIP"}
+        assert scan.occupied_count == 8 and scan.tiles[Cell(0, 2)].center == (645, 245)
+    assert _project_known_slots(raw, "INPRT", 18, path, active, 100) is None
+    assert _project_known_slots(raw, "INPRT", 17, path, active, 0) is None
+    tiles[Cell(1, 0)] = replace(tiles[Cell(1, 0)], letter="N")
+    assert _project_known_slots(raw, "INPRT", 17, path, active, 100) is None
