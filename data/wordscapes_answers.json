@@ -256,6 +256,105 @@
       ],
       "source": "https://wordscapesanswer.com/level-18/",
       "source_note": "BDELN variant matched by wheel, 19-cell layout and completed BLEND even when the level number is unreadable."
+    },
+    {
+      "id": "wordscapes-level-19-pine-7-acilm",
+      "level": 19,
+      "pack": "Pine 7",
+      "wheel": "ACILM",
+      "slot_lengths": [
+        3,
+        3,
+        4,
+        4,
+        4,
+        5
+      ],
+      "occupied_cells": [
+        [
+          0,
+          7
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          7
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          3
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          3,
+          6
+        ],
+        [
+          3,
+          7
+        ],
+        [
+          4,
+          2
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ]
+      ],
+      "match_empty_layout": true,
+      "answers": [
+        "AIL",
+        "AIM",
+        "CALM",
+        "CLAM",
+        "MAIL",
+        "CLAIM"
+      ],
+      "source": "https://wordscapesanswer.com/level-19/",
+      "source_note": "ACILM variant with the observed 18-cell slot layout."
     }
   ]
 }
