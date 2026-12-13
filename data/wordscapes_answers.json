@@ -46,6 +46,109 @@
           ]
         }
       ]
+    },
+    {
+      "id": "wordscapes-level-17-pine-5-inprt",
+      "level": 17,
+      "pack": "Pine 5",
+      "wheel": "INPRT",
+      "slot_lengths": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        5
+      ],
+      "occupied_cells": [
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          2,
+          6
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          2
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          5,
+          2
+        ]
+      ],
+      "required_filled_words": [
+        "PRINT"
+      ],
+      "answers": [
+        "NIP",
+        "PIT",
+        "RIP",
+        "TIN",
+        "TIP",
+        "TRIP",
+        "PRINT"
+      ],
+      "source": "https://wordscapesanswer.com/level-17/",
+      "source_note": "INPRT variant, cross-checked against gameanswer.net and observed 18-cell grid; not the CLODU variant."
     }
   ]
 }
