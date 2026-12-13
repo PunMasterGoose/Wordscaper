@@ -630,3 +630,39 @@ def test_square_outline_support_distinguishes_solid_square_from_round_highlight(
     image[:] = (30, 80, 30)
     cv2.circle(image, (100, 100), 30, (30, 220, 30), -1)
     assert not _square_outline_supported(image, tile)
+
+
+def test_level_25_recovers_missing_endpoint_with_catalog_and_pixel_evidence():
+    import cv2
+    import numpy as np
+    from wordscaper.vision.analyze import _near_catalog_entry, _repair_missing_catalog_tile
+
+    # A synthetic 15-cell fill with the same 14-cell / five-slot failure
+    # signature as the live log. The actual screenshot is not required.
+    rows = ("...S..", "...E..", "..WEEK", "..E...",
+            "SKEW..", "E.K...", "W.S...")
+    missing = Cell(6,2)
+    all_cells = {Cell(r,c) for r,row in enumerate(rows)
+                 for c,ch in enumerate(row) if ch != "."}
+    image = np.full((1561,720,3), 30, np.uint8)
+    def tile_for(c):
+        return Tile(c, 80+c.col*80, 200+c.row*80, 74,74)
+    for cell in all_cells:
+        t = tile_for(cell)
+        cv2.rectangle(image,(t.x,t.y),(t.x+t.width-1,t.y+t.height-1),
+                      (220,220,220),-1)
+    tiles = {c:tile_for(c) for c in all_cells if c != missing}
+    layout = GridLayout(7,6,tiles,build_slots(tiles))
+    path = Path("data/wordscapes_answers.json")
+    assert layout.occupied_count == 14
+    assert sorted(s.length for s in layout.slots) == [3,3,4,4,4]
+    entry = _near_catalog_entry(layout,"EEKSW",25,path)
+    assert entry["answers"] == ["SEE","SEW","SKEW","WEEK","WEEKS"]
+    assert _near_catalog_entry(layout,"EEKSW",26,path) is None
+    fixed,result,cell = _repair_missing_catalog_tile(layout,"EEKSW",entry,100,image=image)
+    assert cell == missing
+    assert fixed.occupied_count == 15
+    assert consensus_words(result.solutions) == set(entry["answers"])
+    t = tile_for(missing)
+    image[t.y:t.y+t.height,t.x:t.x+t.width] = 30
+    assert _repair_missing_catalog_tile(layout,"EEKSW",entry,100,image=image) is None

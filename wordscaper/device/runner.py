@@ -891,6 +891,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             if report.get("wheel_correction"):
                 old, new = report["wheel_correction"]
                 print(f"Wheel OCR recovery: {old} -> {new} using wheel geometry.", flush=True)
+            if report.get("restored_missing_tile") is not None:
+                row, col = report["restored_missing_tile"]
+                print(f"Recovered missing crossword tile r{row}c{col} from catalog and screen.", flush=True)
             for row, col in report.get("removed_extra_tiles", []):
                 print(f"Ignored false crossword tile r{row}c{col}.", flush=True)
             for correction in report.get("ocr_corrections", []):

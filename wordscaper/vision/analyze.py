@@ -431,6 +431,78 @@ def _repair_catalog_scan(layout, wheel, level, path, limit, *, image=None):
     return repairs[0] if len(repairs) == 1 else None
 
 
+def _near_catalog_entry(layout, letters, level, path):
+    """A level/wheel match with a nearby shape is stronger than a dictionary guess."""
+    if level is None:
+        return None
+    matches = [entry for entry in load_answer_bank(path)
+               if entry.get("catalog") and entry.get("level") == level
+               and entry["wheel"] == letters
+               and abs(layout.occupied_count - entry["tile_count"]) <= 2
+               and abs(len(layout.slots) - len(entry["answers"])) <= 1]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _repair_missing_catalog_tile(layout, letters, entry, limit, *, image=None):
+    """Restore a missed lattice cell only when the catalog and pixels support it."""
+    if not entry or entry["tile_count"] != layout.occupied_count + 1:
+        return None
+    tiles = layout.tiles
+    if not tiles:
+        return None
+    # Estimate pitch using all same-row / same-column pairs. This handles
+    # non-contiguous rows and a cropped outer edge without using fixed pixels.
+    pairs = list(combinations(tiles.values(), 2))
+    px = [(b.center[0]-a.center[0])/(b.cell.col-a.cell.col)
+          for a,b in pairs if a.cell.row == b.cell.row and a.cell.col != b.cell.col]
+    py = [(b.center[1]-a.center[1])/(b.cell.row-a.cell.row)
+          for a,b in pairs if a.cell.col == b.cell.col and a.cell.row != b.cell.row]
+    if not px or not py:
+        return None
+    pitch_x, pitch_y = float(np.median(px)), float(np.median(py))
+    tw = round(float(np.median([t.width for t in tiles.values()])))
+    th = round(float(np.median([t.height for t in tiles.values()])))
+    if not (.8*tw <= pitch_x <= 1.6*tw and .8*th <= pitch_y <= 1.6*th):
+        return None
+    ox = float(np.median([t.center[0]-c.col*pitch_x for c,t in tiles.items()]))
+    oy = float(np.median([t.center[1]-c.row*pitch_y for c,t in tiles.items()]))
+    neighbors = {Cell(c.row+dr,c.col+dc) for c in tiles
+                 for dr,dc in ((-1,0),(1,0),(0,-1),(0,1))} - set(tiles)
+    lex = Lexicon(entry["answers"])
+    repairs = []
+    for missing in sorted(neighbors):
+        x,y = round(ox+missing.col*pitch_x), round(oy+missing.row*pitch_y)
+        if image is not None:
+            h,w = image.shape[:2]
+            if not (tw/2 <= x <= w-tw/2 and .10*h+th/2 <= y <= .60*h-th/2):
+                continue
+        tile = Tile(missing, x-tw//2, y-th//2, tw, th)
+        # Normalize any newly recovered negative row/column.
+        cells = set(tiles) | {missing}
+        r0,c0 = min(0,min(c.row for c in cells)), min(0,min(c.col for c in cells))
+        corrected = {}
+        for c,t in {**tiles, missing:tile}.items():
+            key = Cell(c.row-r0,c.col-c0)
+            corrected[key] = replace(t, cell=key)
+        slots = build_slots(corrected)
+        if (sorted(s.length for s in slots) != entry["slot_lengths"]
+                or {c for s in slots for c in s.cells} != set(corrected)):
+            continue
+        trial = GridLayout(max(c.row for c in corrected)+1,
+                           max(c.col for c in corrected)+1, corrected, slots)
+        result = solve_crossword(trial, letters, lex, max_solutions=limit)
+        if (result.truncated or not result.solutions
+                or any(Counter(s.values()) != Counter(entry["answers"])
+                       for s in result.solutions)):
+            continue
+        # Require a real tile boundary, including for coin-covered faces.
+        if image is not None and not _square_outline_supported(image, tile):
+            continue
+        key = Cell(missing.row-r0, missing.col-c0)
+        repairs.append((trial,result,key))
+    return repairs[0] if len(repairs) == 1 else None
+
+
 def analyze_image(
     screenshot: str | Path | np.ndarray,
     dictionary: str | Path,
@@ -509,6 +581,7 @@ def analyze_image(
         answer_bank_match = match_answer_bank(layout, letters, answer_bank_path)
 
     started = time.perf_counter()
+    catalog_hint = _near_catalog_entry(layout, letters, level, answer_bank_path)
     projected = _project_known_slots(
         layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
         image=image,
@@ -529,6 +602,10 @@ def analyze_image(
                 if full_board or str(word).upper() not in excluded
             ]
             solver_lexicon = Lexicon(solver_words)
+        elif catalog_hint is not None:
+            # Even an internally consistent dictionary fill is suspect when a
+            # known board is missing tiles. Do not submit non-catalog words.
+            solver_lexicon = Lexicon(catalog_hint["answers"])
         else:
             solver_lexicon = lexicon
         result, ocr_corrections = solve_with_ocr_recovery(
@@ -548,11 +625,23 @@ def analyze_image(
                 result = bank_result
     removed_tile = None
     removed_tiles = []
+    restored_tile = None
     wheel_change = None
+    if answer_bank_match is None and catalog_hint is not None:
+        recovered = _repair_missing_catalog_tile(
+            layout, letters, catalog_hint, max_solutions, image=image
+        )
+        if recovered is not None:
+            trial, repaired_result, cell = recovered
+            match = match_answer_bank(trial, letters, answer_bank_path)
+            if match and match["id"] == catalog_hint["id"]:
+                layout, result, answer_bank_match = trial, repaired_result, match
+                restored_tile = [cell.row,cell.col]
     # A cropped three-letter word can itself form a valid two-letter
     # dictionary word. Prefer a proven full board over that incidental fit.
     if not result.solutions or (
-        answer_bank_match is None and any(slot.length == 2 for slot in layout.slots)
+        answer_bank_match is None and (catalog_hint is not None or
+                                      any(slot.length == 2 for slot in layout.slots))
     ):
         repair = _recover_extra_tile(
             layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
@@ -572,6 +661,12 @@ def analyze_image(
                 extras = extra if isinstance(extra, tuple) else (() if extra is None else (extra,))
                 removed_tiles = [[c.row, c.col] for c in extras]
                 removed_tile = removed_tiles[0] if len(removed_tiles) == 1 else None
+    if catalog_hint is not None and answer_bank_match is None:
+        result = SolveResult({}, [], [
+            f"Level {level} catalog agrees with wheel {letters}, but geometry is not yet verified; "
+            f"expected {catalog_hint['tile_count']} tiles, detected {layout.occupied_count}. "
+            "Refreshing instead of using unrelated dictionary words."
+        ])
     if answer_bank_match and len(result.solutions) == 1 and not result.truncated:
         _recover_animated_crossings(image, layout, result.solutions[0])
     timings["solver"] = time.perf_counter() - started
@@ -603,6 +698,7 @@ def analyze_image(
         "contradictions": result.contradictions,
         "removed_extra_tile": removed_tile,
         "removed_extra_tiles": removed_tiles,
+        "restored_missing_tile": restored_tile,
         "wheel_correction": wheel_change,
         "ocr_corrections": ocr_corrections,
         "dictionary_words": len(lexicon.words),
