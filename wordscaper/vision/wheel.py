@@ -104,7 +104,10 @@ def _letter_components(
                     ((center_x - width * 0.50) / (width * 0.29)) ** 2
                     + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
                 )
-                if ellipse > 0.94:
+                # Real glyph centers sit on the wheel's letter ring. The
+                # broad ellipse admitted rim/background fragments that caused
+                # dozens of unnecessary Tesseract launches on a single scan.
+                if not (0.30 <= ellipse <= 0.72):
                     continue
                 candidates.append((
                     int(x), int(y), int(box_width), int(box_height),
@@ -157,7 +160,7 @@ def _letter_components(
                 ((center_x - width * 0.50) / (width * 0.29)) ** 2
                 + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
             )
-            if ellipse > 0.94:
+            if not (0.30 <= ellipse <= 0.72):
                 continue
             box = (int(x), int(y), int(box_width), int(box_height))
             if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):
@@ -232,6 +235,103 @@ def _read_single_glyph(
 
 
 
+
+def _read_glyph_batch(
+    image: np.ndarray,
+    boxes: list[tuple[int, int, int, int]],
+    *,
+    min_confidence: float = 25.0,
+) -> list[tuple[str, float]] | None:
+    """Read isolated wheel glyphs in one Tesseract process.
+
+    One glyph is placed on each row of a contact sheet. The narrow uppercase I
+    is recognized geometrically, while Tesseract reads the remaining glyphs
+    together. If segmentation is ambiguous, the caller falls back to the
+    slower per-glyph voting path.
+    """
+    height, width = image.shape[:2]
+    results: list[tuple[str, float] | None] = [None] * len(boxes)
+    pending: list[tuple[int, np.ndarray]] = []
+
+    for index, (x, y, box_width, box_height) in enumerate(boxes):
+        if (
+            box_height >= 0.045 * height
+            and box_width / max(box_height, 1) <= 0.25
+            and box_width <= 0.045 * width
+        ):
+            results[index] = ("I", 95.0)
+            continue
+
+        pad = max(8, int(round(width * 0.018)))
+        crop = image[
+            max(0, y - pad):min(height, y + box_height + pad),
+            max(0, x - pad):min(width, x + box_width + pad),
+        ]
+        if crop.size == 0:
+            return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        _, threshold = cv2.threshold(
+            gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+        if float(np.median(gray)) < 127:
+            threshold = cv2.bitwise_not(threshold)
+        foreground = cv2.findNonZero(255 - threshold)
+        if foreground is None:
+            return None
+        bx, by, bw, bh = cv2.boundingRect(foreground)
+        glyph = threshold[by:by + bh, bx:bx + bw]
+        scale = min(100 / max(1, bh), 100 / max(1, bw))
+        resized = cv2.resize(
+            glyph,
+            (max(1, round(bw * scale)), max(1, round(bh * scale))),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        pending.append((index, resized))
+
+    if not pending:
+        return [item for item in results if item is not None]
+
+    cell_width, cell_height, gap = 160, 140, 18
+    sheet = np.full(
+        (len(pending) * cell_height + (len(pending) - 1) * gap, cell_width),
+        255,
+        dtype=np.uint8,
+    )
+    for row, (_, glyph) in enumerate(pending):
+        x0 = (cell_width - glyph.shape[1]) // 2
+        y0 = row * (cell_height + gap) + (cell_height - glyph.shape[0]) // 2
+        sheet[y0:y0 + glyph.shape[0], x0:x0 + glyph.shape[1]] = glyph
+
+    data = pytesseract.image_to_data(
+        sheet,
+        config=(
+            "--psm 6 "
+            "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        ),
+        output_type=pytesseract.Output.DICT,
+    )
+    readings: list[tuple[int, str, float]] = []
+    for token, confidence, top in zip(
+        data["text"], data["conf"], data["top"]
+    ):
+        value = "".join(char for char in token.strip().upper() if char.isalpha())
+        try:
+            score = float(confidence)
+        except (TypeError, ValueError):
+            continue
+        if len(value) == 1 and score >= min_confidence:
+            readings.append((int(top), value, score))
+
+    readings.sort(key=lambda item: item[0])
+    if len(readings) != len(pending):
+        return None
+    for (index, _), (_, letter, confidence) in zip(pending, readings):
+        results[index] = (letter, confidence)
+    if any(item is None for item in results):
+        return None
+    return [item for item in results if item is not None]
+
+
 def detect_wheel_letters(
     source: str | Path | np.ndarray,
     *,
@@ -268,11 +368,14 @@ def detect_wheel_letters(
     alternatives: list[list[WheelLetter]] = []
     for center_y_ratio in (preferred_center, 0.72 if preferred_center == 0.755 else 0.755):
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
+        recognized_items = _read_glyph_batch(image, boxes)
+        if recognized_items is None:
+            # Preserve the proven multi-pass reader as a safety fallback.
+            recognized_items = [
+                _read_single_glyph(image, box) for box in boxes
+            ]
         letters: list[WheelLetter] = []
-        for x, y, box_width, box_height in boxes:
-            recognized = _read_single_glyph(
-                image, (x, y, box_width, box_height)
-            )
+        for (x, y, box_width, box_height), recognized in zip(boxes, recognized_items):
             if recognized is None:
                 continue
             letter, confidence = recognized
@@ -281,7 +384,7 @@ def detect_wheel_letters(
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
         alternatives.append(letters)
-        if len(boxes) == 5 and len(letters) == 5:
+        if len(boxes) >= 3 and len(letters) == len(boxes):
             return letters
 
     return max(
