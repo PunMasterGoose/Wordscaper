@@ -31,7 +31,7 @@ def _is_narrow_i(
             continue
         if width > tile_width * 0.22:
             continue
-        if width / max(height, 1) > 0.22:
+        if width / max(height, 1) > 0.28:
             continue
         center_x = x + width / 2
         if abs(center_x - gray.shape[1] / 2) > gray.shape[1] * 0.22:
