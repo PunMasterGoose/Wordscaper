@@ -217,3 +217,41 @@ def test_inprt_after_nip_recovers_only_the_blank_spur():
     assert recover() is None
     tiles[extra] = replace(tiles[extra], filled=False, letter="P")
     assert recover() is None
+
+
+
+def test_after_pit_shifted_grid_needs_confirmed_word_or_green_column():
+    from unittest.mock import patch
+    from wordscaper.vision.analyze import _recover_extra_tile
+
+    rows = ("....._", "RINT._", ".._R__", "_N.I..", ".I.D..", ".P....")
+    tiles = {}
+    for r, row in enumerate(rows):
+        for c, ch in enumerate(row):
+            if ch != ".":
+                cell = Cell(r, c)
+                tiles[cell] = Tile(cell, 100 + c*100, 200 + r*100, 90, 90,
+                                   filled=ch != "_", letter=None if ch == "_" else ch)
+    raw = GridLayout(6, 6, tiles, build_slots(tiles))
+    active = {"id": "wordscapes-level-17-pine-5-inprt"}
+
+    def recover(bank=None, verified=()):
+        return _recover_extra_tile(raw, "INPRT", 17, Path("data/wordscapes_answers.json"),
+                                   bank, 100, image=object(), verified=verified)
+
+    with patch("wordscaper.vision.analyze._is_green_filled_tile", return_value=False) as green:
+        assert recover() is None
+        assert recover(active, {"NIP"}) is None
+        repaired = recover(active, {"PIT"})
+        green.return_value = True
+        assert recover() is not None
+        assert green.call_args.args[1] == 45
+
+    fixed, match, result, changes, extra = repaired
+    assert extra == Cell(2, 3) and fixed.occupied_count == 18
+    assert all(c == t.cell for c, t in fixed.tiles.items())
+    assert completed_slot_words(fixed) == {"PRINT", "TRIP", "NIP", "PIT"}
+    assert consensus_words(result.solutions) - completed_slot_words(fixed) == {
+        "RIP", "TIN", "TIP"
+    }
+    assert raw.occupied_count == 16
