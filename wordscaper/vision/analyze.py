@@ -295,12 +295,54 @@ def _project_known_slots(layout, letters, level, path, active, limit, *, image=N
     return bank, result, corrections, layout
 
 
+def _merge_wheel_fragments(wheel, wrong, right):
+    """Find one missing wheel position from the other regularly spaced glyphs."""
+    pieces = [g for g in wheel if g.letter in wrong]
+    keep = [g for g in wheel if g.letter not in wrong]
+    if len(pieces) != 2 or len(keep) < 4:
+        return None
+    points = np.array([g.center for g in keep], dtype=float)
+    origin = points.mean(axis=0)
+    offsets = points - origin
+    matrix = np.column_stack((2*offsets, np.ones(len(keep))))
+    fit, _, rank, _ = np.linalg.lstsq(matrix, (offsets**2).sum(axis=1), rcond=None)
+    if rank != 3:
+        return None
+    center = origin + fit[:2]
+    radii = np.linalg.norm(points-center, axis=1)
+    radius = float(np.mean(radii))
+    if radius < 10 or np.max(abs(radii-radius)) > .12*radius:
+        return None
+    angles = np.sort(np.arctan2(*(points-center).T[::-1]))
+    gaps = np.diff(np.r_[angles, angles[0]+2*np.pi])
+    step = 2*np.pi/(len(keep)+1)
+    gap = int(np.argmax(gaps))
+    expected = np.full_like(gaps, step)
+    expected[gap] *= 2
+    if np.max(abs(gaps-expected)) > .18*step:
+        return None
+    angle = angles[gap] + gaps[gap]/2
+    target = center + radius*np.array([np.cos(angle), np.sin(angle)])
+    closest = min(pieces, key=lambda g: np.linalg.norm(g.center-target))
+    if np.linalg.norm(closest.center-target) > .40*radius:
+        return None
+    # Keep the measured position for a whole glyph, or center a split W.
+    if all(np.linalg.norm(g.center-target) < .40*radius for g in pieces):
+        x, y = np.rint(target).astype(int)
+        closest = replace(closest, x=int(x)-closest.width//2, y=int(y)-closest.height//2)
+    return keep + [replace(closest, letter=right, confidence=None)]
+
+
 def _repair_catalog_scan(layout, wheel, level, path, limit):
-    """Prove a single V/W swap or a stray two-letter spur against a full fill."""
+    """Require one complete catalog fill after correcting a glyph or endpoint."""
     letters = "".join(sorted(g.letter for g in wheel))
     observed = Counter(letters)
-    spurs = [c for c, t in layout.tiles.items() if not t.filled and not t.letter
-             and [s.length for s in layout.slots if c in s.cells] == [2]]
+    spurs = []
+    for c, tile in layout.tiles.items():
+        owners = [s for s in layout.slots if c in s.cells]
+        if (not tile.filled and not tile.letter and len(owners) == 1
+                and c in (owners[0].cells[0], owners[0].cells[-1])):
+            spurs.append(c)
     repairs = []
     for entry in load_answer_bank(path):
         if not entry.get("catalog"):
@@ -310,18 +352,30 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
             continue
         expected = entry["wheel"]
         change = None
+        corrected = wheel
         if expected != letters:
             if level != entry["level"]:
                 continue
             target = Counter(expected)
             wrong = "".join((observed-target).elements())
             right = "".join((target-observed).elements())
-            if (wrong, right) not in (("V", "W"), ("W", "V")) or observed[wrong] != 1:
+            if (wrong, right) in (("V", "W"), ("W", "V")) and observed[wrong] == 1:
+                corrected = [replace(g, letter=right, confidence=None)
+                             if g.letter == wrong else g for g in wheel]
+            elif len(wrong) == 2 and right == "W" and "V" in wrong:
+                corrected = _merge_wheel_fragments(wheel, wrong, right)
+                if corrected is None:
+                    continue
+            else:
                 continue
             change = (wrong, right)
         elif not surplus:
             continue
         for extra in spurs if surplus else [None]:
+            if extra is not None and level != entry["level"] and not any(
+                s.length == 2 and extra in s.cells for s in layout.slots
+            ):
+                continue
             tiles = {c: t for c, t in layout.tiles.items() if c != extra}
             slots = build_slots(tiles)
             if sorted(s.length for s in slots) != entry["slot_lengths"]:
@@ -334,8 +388,6 @@ def _repair_catalog_scan(layout, wheel, level, path, limit):
             match = match_answer_bank(trial, expected, path)
             if not match or match["id"] != entry["id"]:
                 continue
-            corrected = [replace(g, letter=change[1], confidence=None)
-                         if change and g.letter == change[0] else g for g in wheel]
             repairs.append((trial, corrected, match, solved, extra, change))
     return repairs[0] if len(repairs) == 1 else None
 
