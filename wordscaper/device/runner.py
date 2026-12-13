@@ -560,6 +560,13 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
 
+            for correction in report.get("ocr_corrections", []):
+                print(
+                    f"Fixed-letter OCR recovery: r{correction['row']}c{correction['col']} "
+                    f"{correction['before']} -> {correction['after']} "
+                    "(all complete crossword solutions agree).",
+                    flush=True,
+                )
             known_tiles = [
                 tile for tile in layout.tiles.values() if tile.letter
             ]
