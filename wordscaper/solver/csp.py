@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from wordscaper.models import GridLayout, WordSlot
@@ -42,18 +42,20 @@ def solve_crossword(
     """
     slots = layout.slots
     domains = {}
+    wheel_inventory = Counter(letters.upper())
     for slot in slots:
-        candidates = lexicon.candidates(letters, slot.length)
         fixed = [
             (index, layout.tiles[cell].letter)
             for index, cell in enumerate(slot.cells)
             if layout.tiles[cell].letter
         ]
-        if fixed:
-            candidates = [
-                word for word in candidates
-                if all(word[index] == letter for index, letter in fixed)
-            ]
+        fixed_inventory = Counter(letter for _, letter in fixed)
+        candidates = [
+            word
+            for word in lexicon.by_length.get(slot.length, ())
+            if all(word[index] == letter for index, letter in fixed)
+            and not (Counter(word) - fixed_inventory - wheel_inventory)
+        ]
         domains[slot.slot_id] = candidates
     initial = {key: list(value) for key, value in domains.items()}
     slot_lengths = {slot.slot_id: slot.length for slot in slots}
