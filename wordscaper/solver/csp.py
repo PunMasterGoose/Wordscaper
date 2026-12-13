@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from wordscaper.models import GridLayout, WordSlot
+from wordscaper.models import Cell, GridLayout, WordSlot
 from wordscaper.solver.lexicon import Lexicon
 
 
@@ -142,3 +142,58 @@ def solve_crossword(
     if not solutions:
         contradictions.append("No combination of dictionary words satisfies all crossword intersections.")
     return SolveResult(initial, solutions, contradictions, search_truncated)
+
+
+def solve_with_ocr_recovery(
+    layout: GridLayout,
+    letters: str,
+    lexicon: Lexicon,
+    *,
+    max_solutions: int = 25,
+) -> tuple[SolveResult, list[dict]]:
+    """Repair impossible fixed glyphs only when every complete fill agrees.
+
+    Keep all wheel multiplicities, crossings and other OCR letters intact.
+    Never repair a letter based on a capped search or an ambiguous result.
+    The original layout is preserved if recovery cannot be proved.
+    """
+    original = solve_crossword(layout, letters, lexicon, max_solutions=max_solutions)
+    if original.solutions:
+        return original, []
+
+    inventory = set(letters.upper())
+    suspect = {
+        cell: tile for cell, tile in layout.tiles.items()
+        if tile.letter and tile.letter.upper() not in inventory
+    }
+    if not suspect:
+        return original, []
+
+    trial = replace(layout, tiles=dict(layout.tiles))
+    for cell, tile in suspect.items():
+        trial.tiles[cell] = replace(tile, letter=None)
+
+    recovered = solve_crossword(trial, letters, lexicon, max_solutions=max_solutions)
+    if not recovered.solutions or recovered.truncated:
+        return original, []
+
+    changes = []
+    for cell, tile in sorted(suspect.items()):
+        supported = {
+            solution[slot.slot_id][index]
+            for solution in recovered.solutions
+            for slot in trial.slots
+            for index, member in enumerate(slot.cells)
+            if member == cell
+        }
+        if len(supported) != 1:
+            return original, []
+        letter = supported.pop()
+        changes.append({
+            "row": cell.row, "col": cell.col,
+            "before": tile.letter, "after": letter,
+        })
+    for change in changes:
+        cell = Cell(change["row"], change["col"])
+        layout.tiles[cell] = replace(layout.tiles[cell], letter=change["after"])
+    return recovered, changes
