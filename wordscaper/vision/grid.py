@@ -264,7 +264,10 @@ def _bright_grid_geometry(
     cfg: GridDetectionConfig,
 ) -> dict | None:
     """Infer the crossword lattice from the reliable bright tile candidates."""
-    if len(boxes) < 4:
+    # Late-game boards can leave only three pale cells visible while the
+    # rest of the crossword is already green. Three non-collinear anchors
+    # are enough to infer the lattice when one axis has a two-cell gap.
+    if len(boxes) < 3:
         return None
     centers_x = [x + w / 2 for x, _, w, _ in boxes]
     centers_y = [y + h / 2 for _, y, _, h in boxes]
@@ -276,10 +279,17 @@ def _bright_grid_geometry(
 
     def infer_pitch(centers: list[float]) -> float:
         gaps = np.diff(centers)
-        plausible = [gap for gap in gaps if tile_size * 0.92 <= gap <= tile_size * 1.70]
-        # Bounding boxes can shift when letters or hint art obscure a tile edge.
+        expected = tile_size * 1.08
+        plausible = []
+        for gap in gaps:
+            # Sparse seed cells may be separated by one or more missing
+            # columns/rows. Normalize each gap by its nearest lattice multiple.
+            multiple = max(1, int(round(float(gap) / expected)))
+            pitch = float(gap) / multiple
+            if tile_size * 0.82 <= pitch <= tile_size * 1.30:
+                plausible.append(pitch)
         # Median spacing prevents a single distorted gap from accumulating drift.
-        return float(np.median(plausible)) if plausible else tile_size * 1.08
+        return float(np.median(plausible)) if plausible else expected
 
     pitch_x, pitch_y = infer_pitch(x_centers), infer_pitch(y_centers)
     if pitch_x <= 0 or pitch_y <= 0:
@@ -297,7 +307,7 @@ def _bright_grid_geometry(
             continue
         seed_cells.setdefault((row, col), box)
 
-    if len(seed_cells) < 4:
+    if len(seed_cells) < 3:
         return None
     return {
         "origin_x": x_centers[0],
@@ -512,6 +522,33 @@ def _layout_from_bright_boxes(
             for (row, col), metrics in seed_metrics.items()
         }
 
+    # Do not stop at the pale seed-cell bounding box. On a mostly completed
+    # board, green cells can extend several rows and columns beyond the last
+    # remaining pale cells. Probe the screen ROI on the inferred lattice.
+    roi_x0 = int(width * cfg.x_min)
+    roi_x1 = int(width * cfg.x_max)
+    roi_y0 = int(height * cfg.y_min)
+    roi_y1 = int(height * cfg.y_max)
+    max_col = int(np.floor(
+        (roi_x1 - tile_size * 0.5 - geometry["origin_x"]) / geometry["pitch_x"]
+    ))
+    max_row = int(np.floor(
+        (roi_y1 - tile_size * 0.5 - geometry["origin_y"]) / geometry["pitch_y"]
+    ))
+    geometry["cols"] = max(geometry["cols"], max_col + 1)
+    geometry["rows"] = max(geometry["rows"], max_row + 1)
+
+    def valid_pale_metrics(metrics: dict | None) -> bool:
+        return bool(
+            metrics is not None
+            and metrics["edge"] >= edge_threshold
+            and metrics["inside"] >= inside_threshold
+            and (
+                metrics["p25"] >= p25_threshold
+                or metrics["edge"] >= edge_threshold * 1.6
+            )
+        )
+
     tiles: dict[Cell, Tile] = {}
     for row in range(geometry["rows"]):
         for col in range(geometry["cols"]):
@@ -526,14 +563,7 @@ def _layout_from_bright_boxes(
                 x, y, w, h = geometry["seed_cells"][cell_key]
                 cx, cy = int(round(x + w / 2)), int(round(y + h / 2))
                 metrics = seed_metrics.get(cell_key)
-                if metrics is None or (
-                    metrics["edge"] < edge_threshold
-                    or metrics["inside"] < inside_threshold
-                    or (
-                        metrics["p25"] < p25_threshold
-                        and metrics["edge"] < edge_threshold * 1.6
-                    )
-                ):
+                if not valid_pale_metrics(metrics):
                     # Text, bonus art, or a partial contour can shift a seed
                     # box away from the true tile center. Re-sample the lattice.
                     refined = _refine_bright_tile_center(
@@ -543,23 +573,22 @@ def _layout_from_bright_boxes(
                         continue
                     cx, cy, metrics = refined
             else:
-                refined = _refine_bright_tile_center(
+                # Most lattice positions are empty. Check the predicted center
+                # first, and pay for local refinement only near a tile edge.
+                cx, cy = expected_x, expected_y
+                metrics = _tile_edge_metrics(
                     gray, saturation, expected_x, expected_y, tile_size
                 )
-                if refined is None:
-                    continue
-                cx, cy, metrics = refined
-
-            if not is_filled:
-                if metrics is None or (
-                    metrics["edge"] < edge_threshold
-                    or metrics["inside"] < inside_threshold
-                    or (
-                        metrics["p25"] < p25_threshold
-                        and metrics["edge"] < edge_threshold * 1.6
+                if not valid_pale_metrics(metrics):
+                    refined = _refine_bright_tile_center(
+                        gray, saturation, expected_x, expected_y, tile_size
                     )
-                ):
-                    continue
+                    if refined is None:
+                        continue
+                    cx, cy, metrics = refined
+
+            if not is_filled and not valid_pale_metrics(metrics):
+                continue
 
             cell = Cell(row, col)
             tiles[cell] = Tile(
