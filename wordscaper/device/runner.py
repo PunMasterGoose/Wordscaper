@@ -739,6 +739,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
 
+            if report.get("wheel_correction"):
+                old, new = report["wheel_correction"]
+                print(f"Wheel OCR recovery: {old} -> {new} at the same swipe position.", flush=True)
+            if report.get("removed_extra_tile") is not None:
+                row, col = report["removed_extra_tile"]
+                print(f"Ignored extra blank tile r{row}c{col}.", flush=True)
             for correction in report.get("ocr_corrections", []):
                 print(
                     f"Fixed-letter OCR recovery: r{correction['row']}c{correction['col']} "
