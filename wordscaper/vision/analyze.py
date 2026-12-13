@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from wordscaper.models import Cell, build_slots
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
@@ -14,7 +16,42 @@ from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import match_answer_bank
+from wordscaper.solver.answer_bank import load_answer_bank, match_answer_bank
+
+
+def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions):
+    """Try one blank spur only when an exact known board proves the repair."""
+    if not any(slot.length == 2 for slot in layout.slots):
+        return None
+    repairs = []
+    for puzzle in load_answer_bank(bank_path):
+        if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
+            continue
+        if level is not None and level != puzzle.get("level"):
+            continue
+        if level is None and (not active or active.get("id") != puzzle.get("id")):
+            continue
+        expected = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
+        observed = set(layout.tiles)
+        if not expected or not expected < observed or len(observed - expected) != 1:
+            continue
+        extra, = observed - expected
+        tile = layout.tiles[extra]
+        if tile.filled or tile.letter:
+            continue
+        if [s.length for s in layout.slots if extra in s.cells] != [2]:
+            continue
+        trial = replace(layout, tiles={c: t for c, t in layout.tiles.items() if c != extra},
+                        slots=build_slots(expected))
+        result, corrections = solve_with_ocr_recovery(
+            trial, letters, Lexicon(puzzle["answers"]), max_solutions=max_solutions
+        )
+        if not result.solutions or result.truncated:
+            continue
+        match = match_answer_bank(trial, letters, bank_path)
+        if match and match["id"] == puzzle.get("id"):
+            repairs.append((trial, match, result, corrections, extra))
+    return repairs[0] if len(repairs) == 1 else None
 
 
 def analyze_image(
@@ -125,6 +162,14 @@ def analyze_image(
             if bank_result.solutions:
                 answer_bank_match = repaired_match
                 result = bank_result
+    removed_tile = None
+    if not result.solutions:
+        repair = _recover_extra_tile(
+            layout, letters, level, answer_bank_path, answer_bank_override, max_solutions
+        )
+        if repair is not None:
+            layout, answer_bank_match, result, ocr_corrections, extra = repair
+            removed_tile = [extra.row, extra.col]
     timings["solver"] = time.perf_counter() - started
 
     debug_path = None
@@ -152,6 +197,7 @@ def analyze_image(
         "answer_bank_match": answer_bank_match,
         "solutions_exhaustive": not result.truncated,
         "contradictions": result.contradictions,
+        "removed_extra_tile": removed_tile,
         "ocr_corrections": ocr_corrections,
         "dictionary_words": len(lexicon.words),
         "debug_image": debug_path,
