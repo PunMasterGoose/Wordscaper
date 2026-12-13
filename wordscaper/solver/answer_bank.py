@@ -76,6 +76,11 @@ def match_answer_bank(
             continue
 
         if sorted(puzzle.get("slot_lengths", [])) == slot_lengths:
+            expected_cells = puzzle.get("occupied_cells")
+            if expected_cells is not None and {
+                tuple(cell) for cell in expected_cells
+            } != {(cell.row, cell.col) for cell in layout.tiles}:
+                continue
             required = {str(word).upper() for word in puzzle.get("required_filled_words", [])}
             if required and required.issubset(filled_words):
                 matches.append((len(required), puzzle, answers, answers))
