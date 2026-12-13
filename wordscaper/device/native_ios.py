@@ -38,7 +38,7 @@ class NativeIOS(_TransportNativeIOS):
         *,
         guard=lambda: None,
         duration=None,
-        start_hold=0.14,
+        start_hold=0.18,
     ):
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
@@ -51,7 +51,7 @@ class NativeIOS(_TransportNativeIOS):
         ]
         steps_per_segment = [max(2, min(5, round(distance / 48))) for distance in distances]
         total_steps = sum(steps_per_segment)
-        total_duration = duration if duration is not None else max(0.18, min(0.42, 0.075 * (len(points) - 1)))
+        total_duration = duration if duration is not None else max(0.42, min(0.70, 0.14 * (len(points) - 1)))
         delay = max(0.015, total_duration / max(1, total_steps))
         current = normalized[0]
         started = False
@@ -80,6 +80,9 @@ class NativeIOS(_TransportNativeIOS):
                     )
                     self.send(current, self.move_event)
                     time.sleep(delay)
+            # Hold the final wheel glyph briefly before lifting so the game has
+            # time to register the complete path rather than a truncated drag.
+            time.sleep(0.10)
             guard()
         except BaseException:
             if started:
@@ -89,7 +92,7 @@ class NativeIOS(_TransportNativeIOS):
         else:
             if started:
                 self.send(current, self.end_event)
-            time.sleep(0.12)
+            time.sleep(0.18)
 
 
 class Hotkeys:
