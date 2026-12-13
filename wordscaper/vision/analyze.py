@@ -153,10 +153,14 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
 
 
 def _align_green_tiles(image, layout, template, solution):
-    """Rebuild a cropped board only when all missing tiles are visibly green."""
+    """Check each missing position against the current frame before restoring it."""
     anchors = [t for t in layout.tiles.values() if t.filled and t.letter]
     if len(anchors) < 5:
-        return None
+        # Late scans can contain only the pale half of the crossword.
+        # Fit its lattice, then check each omitted cell against the image.
+        if len(layout.tiles) < 6 or len(template.tiles) - len(layout.tiles) < 3:
+            return None
+        anchors = list(layout.tiles.values())
     expected = {c: ch for slot in template.slots
                 for c, ch in zip(slot.cells, solution[slot.slot_id])}
     # Measure pitch from green centers, ignoring pale background highlights.
@@ -183,6 +187,7 @@ def _align_green_tiles(image, layout, template, solution):
         if any(t.letter and expected.get(c) != t.letter for c, t in shifted.items()):
             continue
         tiles = {}
+        recovered_blank = False
         for c, letter in expected.items():
             x = round(x0 + (c.col-dc)*dx)
             y = round(y0 + (c.row-dr)*dy)
@@ -192,7 +197,18 @@ def _align_green_tiles(image, layout, template, solution):
             if observed is None or observed.filled:
                 tile = Tile(c, x-size//2, y-size//2, size, size, filled=True, letter=letter)
                 if _green_face(image, tile) < .55:
-                    break
+                    # A cropped run can also lose one blank beside its green
+                    # crossing. Require a bright, low-contrast tile interior.
+                    if observed or recovered_blank or len(expected) - len(shifted) < 4:
+                        break
+                    r = max(1, round(size * .30))
+                    face = image[y-r:y+r, x-r:x+r]
+                    if (face.shape[:2] != (2*r, 2*r) or face.mean() < 165
+                            or face.mean(axis=(0, 1)).min() < 135
+                            or face.std(axis=(0, 1)).max() > 22):
+                        break
+                    tile = replace(tile, filled=False, letter=None)
+                    recovered_blank = True
             else:
                 tile = replace(observed, cell=c)
                 if _green_face(image, tile) > .15:
@@ -209,10 +225,11 @@ def _project_known_slots(layout, letters, level, path, active, limit, *, image=N
     Green crossings remain constraints even after their words were swiped.
     Keep only real screen tiles and local slot IDs for swipe verification.
     """
-    if not layout.slots or sum(
-        all(layout.tiles[c].filled for c in slot.cells) for slot in layout.slots
-    ) < 2:
+    if not layout.slots:
         return None
+    has_crossings = sum(
+        all(layout.tiles[c].filled for c in slot.cells) for slot in layout.slots
+    ) >= 2
     matches = []
     for puzzle in load_answer_bank(path):
         if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
@@ -238,7 +255,7 @@ def _project_known_slots(layout, letters, level, path, active, limit, *, image=N
                 match = match_answer_bank(rebuilt, letters, path)
                 if match and match["id"] == puzzle.get("id"):
                     return match, result, [], rebuilt
-        if level is not None and level != puzzle.get("level"):
+        if not has_crossings or (level is not None and level != puzzle.get("level")):
             continue
         words = {slot.cells: result.solutions[0][slot.slot_id] for slot in slots}
         anchor = min(layout.tiles)
