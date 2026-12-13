@@ -16,7 +16,7 @@ from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import SolveResult, solve_crossword, solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import load_answer_bank, match_answer_bank
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, match_answer_bank
 
 
 def _restore_left_column(layout, expected):
@@ -50,6 +50,36 @@ def _restore_left_column(layout, expected):
     return replace(layout, cols=layout.cols + 1, tiles=tiles, slots=build_slots(tiles))
 
 
+def _green_face(image, tile):
+    """Measure saturated tile green around a potentially oversized white glyph."""
+    if not isinstance(image, np.ndarray):
+        return 0.0
+    x, y = tile.center
+    radius = round(.45 * min(tile.width, tile.height))
+    patch = image[max(0, y-radius):y+radius, max(0, x-radius):x+radius]
+    if not patch.size:
+        return 0.0
+    b, g, r = patch.astype(np.int16).transpose(2, 0, 1)
+    return float(np.mean((g > 140) & (g-r > 80) & (g-b > 80)))
+
+
+def _recover_animated_crossings(image, layout, solution):
+    # An enlarged final glyph may hide most of the green face for a frame.
+    # Require both intersecting words to be otherwise visibly complete.
+    for cell, tile in layout.tiles.items():
+        if tile.filled:
+            continue
+        slots = [s for s in layout.slots if cell in s.cells]
+        if len(slots) != 2 or not all(
+            layout.tiles[c].filled for s in slots for c in s.cells if c != cell
+        ):
+            continue
+        if _green_face(image, tile) >= .20:
+            slot = slots[0]
+            letter = solution[slot.slot_id][slot.cells.index(cell)]
+            layout.tiles[cell] = replace(tile, filled=True, letter=letter)
+
+
 def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions,
                         *, image=None, verified=()):
     """Repair an exact known board after ordinary solving fails."""
@@ -57,9 +87,13 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
     for puzzle in load_answer_bank(bank_path):
         if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
             continue
-        if level is not None and level != puzzle.get("level"):
-            continue
-        if level is None and (not active or active.get("id") != puzzle.get("id")):
+        # Level OCR can read 18 as 10. Require independent completed words
+        # and a measured missing column before overriding a bad number.
+        anchored = len(completed_slot_words(layout) & set(puzzle["answers"])) >= 2
+        trusted = level == puzzle.get("level") or (
+            level is None and active and active.get("id") == puzzle.get("id")
+        )
+        if not trusted and not anchored:
             continue
         expected = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
         if not expected:
@@ -73,6 +107,8 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
             if aligned is None:
                 continue
             restored = {c for c in expected if c.col == 0}
+        if not trusted and not restored:
+            continue
         extras = aligned.tiles.keys() - expected
         if len(extras) > 1 or not (extras or restored):
             continue
@@ -104,7 +140,8 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
                     if cell in restored:
                         trial.tiles[cell] = replace(trial.tiles[cell], letter=letter)
             if any(
-                c not in proven and not _is_green_filled_tile(
+                c not in proven and _green_face(image, trial.tiles[c]) < .60
+                and not _is_green_filled_tile(
                     image, *trial.tiles[c].center, min(trial.tiles[c].width, trial.tiles[c].height)
                 ) for c in restored
             ):
@@ -299,7 +336,11 @@ def analyze_image(
                 answer_bank_match = repaired_match
                 result = bank_result
     removed_tile = None
-    if not result.solutions:
+    # A cropped three-letter word can itself form a valid two-letter
+    # dictionary word. Prefer a proven full board over that incidental fit.
+    if not result.solutions or (
+        answer_bank_match is None and any(slot.length == 2 for slot in layout.slots)
+    ):
         repair = _recover_extra_tile(
             layout, letters, level, answer_bank_path, answer_bank_override, max_solutions,
             image=image, verified=excluded_answers or (),
@@ -307,6 +348,8 @@ def analyze_image(
         if repair is not None:
             layout, answer_bank_match, result, ocr_corrections, extra = repair
             removed_tile = [extra.row, extra.col] if extra is not None else None
+    if answer_bank_match and len(result.solutions) == 1 and not result.truncated:
+        _recover_animated_crossings(image, layout, result.solutions[0])
     timings["solver"] = time.perf_counter() - started
 
     debug_path = None
