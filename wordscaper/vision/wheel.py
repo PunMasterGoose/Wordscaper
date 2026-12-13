@@ -176,8 +176,7 @@ def _read_single_glyph(
     height, width = image.shape[:2]
     x, y, box_width, box_height = box
 
-    # A single narrow vertical stem is the Wordscapes uppercase I. Tesseract
-    # often drops it or calls it T, especially on a translucent wheel.
+    # A single narrow vertical stem is the Wordscapes uppercase I.
     if (
         box_height >= 0.045 * height
         and box_width / max(box_height, 1) <= 0.25
@@ -195,32 +194,51 @@ def _read_single_glyph(
     _, otsu = cv2.threshold(
         enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
-    # Evaluate both Otsu polarities with both single-glyph segmentation modes.
-    # Majority support avoids a single high-confidence but incorrect reading.
-    variants = [otsu, cv2.bitwise_not(otsu)]
-    votes: dict[str, list[float]] = {}
-    for variant in variants:
-        for psm in (10, 13):
-            data = pytesseract.image_to_data(
-                variant,
-                config=(
-                    f"--psm {psm} "
-                    "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                ),
-                output_type=pytesseract.Output.DICT,
-            )
-            for text, confidence in zip(data["text"], data["conf"]):
-                value = text.strip().upper()
-                try:
-                    score = float(confidence)
-                except (TypeError, ValueError):
-                    continue
-                if len(value) == 1 and value.isalpha() and score >= min_confidence:
-                    votes.setdefault(value, []).append(score)
 
+    def read(binary: np.ndarray, psm: int) -> tuple[str, float] | None:
+        data = pytesseract.image_to_data(
+            binary,
+            config=(
+                f"--psm {psm} "
+                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            ),
+            output_type=pytesseract.Output.DICT,
+        )
+        readings: list[tuple[str, float]] = []
+        for text, confidence in zip(data["text"], data["conf"]):
+            value = text.strip().upper()
+            try:
+                score = float(confidence)
+            except (TypeError, ValueError):
+                continue
+            if len(value) == 1 and value.isalpha() and score >= min_confidence:
+                readings.append((value, score))
+        return max(readings, key=lambda item: item[1]) if readings else None
+
+    # Check both contrast polarities once. This avoids choosing the wrong
+    # polarity on pale translucent wheels while keeping the normal case cheap.
+    readings = [
+        read(otsu, 10),
+        read(cv2.bitwise_not(otsu), 10),
+    ]
+    usable = [item for item in readings if item is not None]
+    if len(usable) == 2 and usable[0][0] == usable[1][0]:
+        return max(usable, key=lambda item: item[1])
+    if len(usable) == 1 and usable[0][1] >= 72:
+        return usable[0]
+
+    # Only ambiguous glyphs pay for the alternate segmentation mode.
+    readings.extend([
+        read(otsu, 13),
+        read(cv2.bitwise_not(otsu), 13),
+    ])
+    votes: dict[str, list[float]] = {}
+    for item in readings:
+        if item is not None:
+            votes.setdefault(item[0], []).append(item[1])
     if not votes:
         return None
-    best_letter, best_scores = max(
+    letter, scores = max(
         votes.items(),
         key=lambda item: (
             len(item[1]),
@@ -228,111 +246,8 @@ def _read_single_glyph(
             max(item[1]),
         ),
     )
-    return best_letter, max(best_scores)
+    return letter, max(scores)
 
-
-
-
-def _read_glyph_batch(
-    image: np.ndarray,
-    boxes: list[tuple[int, int, int, int]],
-    *,
-    min_confidence: float = 25.0,
-) -> list[tuple[str, float]] | None:
-    """Recognize all isolated wheel glyphs in one Tesseract process."""
-    height, width = image.shape[:2]
-    narrow_i = []
-    other_boxes = []
-    for index, (x, y, box_width, box_height) in enumerate(boxes):
-        is_i = (
-            box_height >= 0.045 * height
-            and box_width / max(box_height, 1) <= 0.25
-            and box_width <= 0.045 * width
-        )
-        if is_i:
-            narrow_i.append(index)
-        else:
-            other_boxes.append((index, (x, y, box_width, box_height)))
-
-    if not other_boxes:
-        return [("I", 95.0) for _ in boxes]
-
-    cell_width, cell_height, gap = 150, 140, 28
-    canvas = np.full(
-        (cell_height, len(other_boxes) * cell_width + (len(other_boxes) - 1) * gap),
-        255,
-        dtype=np.uint8,
-    )
-    for cell_index, (_, (x, y, box_width, box_height)) in enumerate(other_boxes):
-        pad = max(8, int(round(width * 0.018)))
-        crop = image[
-            max(0, y - pad):min(height, y + box_height + pad),
-            max(0, x - pad):min(width, x + box_width + pad),
-        ]
-        if crop.size == 0:
-            return None
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        _, threshold = cv2.threshold(
-            gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )
-        # Normalize both supported themes to dark ink on white.
-        if float(np.median(gray)) < 127:
-            threshold = cv2.bitwise_not(threshold)
-        points = cv2.findNonZero(255 - threshold)
-        if points is None:
-            return None
-        bx, by, bw, bh = cv2.boundingRect(points)
-        glyph = threshold[by:by + bh, bx:bx + bw]
-        scale = min(105 / max(1, bh), 118 / max(1, bw))
-        resized = cv2.resize(
-            glyph,
-            (max(1, round(bw * scale)), max(1, round(bh * scale))),
-            interpolation=cv2.INTER_CUBIC,
-        )
-        cell_x = cell_index * (cell_width + gap)
-        x0 = cell_x + (cell_width - resized.shape[1]) // 2
-        y0 = (cell_height - resized.shape[0]) // 2
-        canvas[y0:y0 + resized.shape[0], x0:x0 + resized.shape[1]] = resized
-
-    data = pytesseract.image_to_data(
-        canvas,
-        config=(
-            "--psm 7 "
-            "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ "
-            "-c preserve_interword_spaces=1"
-        ),
-        output_type=pytesseract.Output.DICT,
-    )
-    tokens: list[str] = []
-    confidences: list[float] = []
-    for token, confidence in zip(data["text"], data["conf"]):
-        value = "".join(char for char in token.strip().upper() if char.isalpha())
-        try:
-            score = float(confidence)
-        except (TypeError, ValueError):
-            continue
-        if value:
-            tokens.append(value)
-            confidences.append(score)
-
-    recognized = "".join(tokens)
-    if (
-        len(recognized) != len(other_boxes)
-        or any(not char.isalpha() for char in recognized)
-        or not confidences
-        or max(confidences) < min_confidence
-    ):
-        return None
-
-    shared_confidence = max(confidences)
-    result: list[tuple[str, float] | None] = [None] * len(boxes)
-    for index in narrow_i:
-        result[index] = ("I", 95.0)
-    for (index, _), letter in zip(other_boxes, recognized):
-        result[index] = (letter, shared_confidence)
-    if any(item is None for item in result):
-        return None
-    return [item for item in result if item is not None]
 
 
 def detect_wheel_letters(
@@ -358,24 +273,20 @@ def detect_wheel_letters(
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
 
-    # Try the usual wheel position first. A single batched OCR pass reads all
-    # five glyphs together; only ambiguous boards pay for slower per-glyph OCR.
+    # Try the usual wheel position first. Stop once five clean glyphs are found.
     alternatives: list[list[WheelLetter]] = []
     for center_y_ratio in (0.72, 0.755):
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
         if len(boxes) < 4:
             continue
-        recognized = _read_glyph_batch(image, boxes)
-        if recognized is None:
-            recognized = [
-                _read_single_glyph(image, box)
-                for box in boxes
-            ]
-        letters = []
-        for (x, y, box_width, box_height), item in zip(boxes, recognized):
-            if item is None:
+        letters: list[WheelLetter] = []
+        for x, y, box_width, box_height in boxes:
+            recognized = _read_single_glyph(
+                image, (x, y, box_width, box_height)
+            )
+            if recognized is None:
                 continue
-            letter, confidence = item
+            letter, confidence = recognized
             letters.append(WheelLetter(
                 letter, x, y, box_width, box_height, confidence
             ))
