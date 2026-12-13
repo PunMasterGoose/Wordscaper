@@ -1092,7 +1092,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             running = rescan_next = args._perpetual_active = False
             print("Paused. Any held touch was released. Press F12 to resume or Esc to exit.", flush=True)
         except StopRequested:
-            running = rescan_next = args._perpetual_active = False
+            running = rescan_next = False
+            # The native session also sets stop when the screen service dies.
+            # Preserve the active intent in that case for automatic reconnect.
+            if not stop.is_set() or hotkeys.stopped():
+                args._perpetual_active = False
             print("Stopped. Any held touch was released.", flush=True)
             return
         except NativeConnectionLost:
@@ -1120,5 +1124,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         rescan_next = args._perpetual_active = False
                         print("Paused. Press F12 to resume or Esc to exit.", flush=True)
                     except StopRequested:
-                        rescan_next = args._perpetual_active = False
+                        rescan_next = False
+                        if not stop.is_set() or hotkeys.stopped():
+                            args._perpetual_active = False
                         return

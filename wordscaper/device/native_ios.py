@@ -230,8 +230,10 @@ def run_native(args):
                         return
                     if hotkeys.f12_pressed():
                         args._perpetual_active = False
-                        print("Paused. Reconnect manually to resume.", flush=True)
-                        return
+                        if not hotkeys.wait_to_start(threading.Event()):
+                            return
+                        args._perpetual_active = True
+                        break
                     time.sleep(.1)
     except KeyboardInterrupt:
         print("Wordscaper native iPhone session stopped.", flush=True)
