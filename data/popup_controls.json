@@ -166,8 +166,7 @@
         "PLAY LATER",
         "START"
       ],
-      "action": "Tap PLAY LATER only; never start the duel",
-      "source": "Local Wordscapes screenshot, 720x1561"
+      "source": "Local Wordscapes screenshot (720x1561); Play Later is the safe dismissal control, not Start."
     }
   ]
 }
