@@ -89,3 +89,15 @@ def test_wordsmith_duel_does_not_tap_start_when_play_later_missing(monkeypatch):
     monkeypatch.setattr(popups, "_lines", Mock(side_effect=[lines, []]))
     monkeypatch.setattr(popups, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
     assert popups.detect_popup(frame) is None
+
+
+def test_clear_wordsmith_duel_taps_play_later_and_rescans():
+    first = Image.new("RGB", (720, 1561))
+    confirmed, after = first.copy(), first.copy()
+    target = popups.Target("PLAY LATER", (215, 1107))
+    native = Mock()
+    native.capture_fresh.side_effect = [confirmed, after]
+    with patch.object(popups, "detect_popup", side_effect=[target, target, None]), \\
+         patch.object(popups.time, "sleep"):
+        assert popups.clear_popups(native, first, guard=lambda: None) is after
+    native.tap.assert_called_once_with(confirmed, target.center)
