@@ -156,7 +156,7 @@ def _valid_drop_centers(points,frame):
         return False
     angles = np.sort(np.arctan2(offsets[:,1], offsets[:,0]))
     gaps = np.diff(np.r_[angles, angles[0]+2*np.pi])
-    expected = 2*np.pi/len(wheel)
+    expected = 2*np.pi/len(points)
     return bool(gaps.min() > expected*.55 and gaps.max() < expected*1.45)
 
 
