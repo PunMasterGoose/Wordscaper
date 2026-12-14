@@ -50,6 +50,38 @@ def _entry_green_score(frame, bounds):
     return float(np.mean(cv2.inRange(hsv,(50,140,135),(95,255,255)) != 0))
 
 
+def entry_button_boxes(frame):
+    """Locate the green two-tier entrance, independent of theme or height."""
+    w,h = frame.size
+    if w >= h:
+        return []
+    x0,x1 = round(.20*w),round(.80*w)
+    y0,y1 = round(.63*h),round(.84*h)
+    crop = np.asarray(frame.crop((x0,y0,x1,y1)).convert("RGB"))
+    hsv = cv2.cvtColor(crop,cv2.COLOR_RGB2HSV)
+    mask = cv2.inRange(hsv,(58,150,150),(95,255,255))
+    mask = cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((5,5),np.uint8))
+    contours,_ = cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    boxes = []
+    for contour in contours:
+        x,y,bw,bh = cv2.boundingRect(contour)
+        if (.40*w <= bw <= .56*w and .065*h <= bh <= .115*h
+                and 2.0 <= bw/bh <= 3.5
+                and abs(x0+x+bw/2-w/2) <= .035*w
+                and .22 <= cv2.contourArea(contour)/(bw*bh) <= .95):
+            boxes.append((x0+x,y0+y,bw,bh))
+    return sorted(boxes,key=lambda b:b[2]*b[3],reverse=True)
+
+
+def _button_layout(frame, box):
+    x,y,bw,bh = box
+    w,h = frame.size
+    def bounds(a,b,c,d):
+        return ((x+a*bw)/w,(y+b*bh)/h,(x+c*bw)/w,(y+d*bh)/h)
+    return (bounds(.055,.12,.945,.48),bounds(.17,.65,.83,.92),
+            (y+.32*bh)/h)
+
+
 def special_screen_hints(frame):
     """Cheap color cues for the wooden header and green entrance capsule.
     
@@ -63,7 +95,7 @@ def special_screen_hints(frame):
         return np.mean(cv2.inRange(hsv, lower, upper) != 0)
     wooden = fraction((.15,.137,.85,.158), (5,75,95), (35,255,255)) > .40
     green = any(_entry_green_score(frame, lower) > .35
-                for _,lower,_ in _ENTRY_LAYOUTS)
+                for _,lower,_ in _ENTRY_LAYOUTS) or bool(entry_button_boxes(frame))
     return bool(wooden), bool(green)
 
 
@@ -85,8 +117,11 @@ def word_drop_entry(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
         return None
-    layouts = sorted(_ENTRY_LAYOUTS,
-                     key=lambda item: _entry_green_score(frame,item[1]),reverse=True)
+    # Prefer the live contour: tight text crops avoid animated sparkles
+    # and background detail. Retain historical layouts as a fallback.
+    layouts = [_button_layout(frame,box) for box in entry_button_boxes(frame)]
+    layouts += sorted(_ENTRY_LAYOUTS,
+                      key=lambda item: _entry_green_score(frame,item[1]),reverse=True)
     for upper,lower,center_y in layouts:
         if _read(frame,upper,cmd,white_only=True) != "SPECIALPUZZLE":
             continue

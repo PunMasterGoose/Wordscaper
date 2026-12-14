@@ -112,3 +112,39 @@ def test_raised_button_requires_both_labels(monkeypatch):
     monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
     monkeypatch.setattr(special,"_read",lambda *a,**k:"WORDDROP")
     assert special.word_drop_entry(frame) is None
+
+
+def test_live_entrance_box_moves_with_button():
+    import cv2
+    import numpy as np
+    for y in (1048,1099,1140):
+        image = np.zeros((1561,720,3),np.uint8)
+        cv2.rectangle(image,(190,y),(530,y+82),(0,220,105),-1)
+        cv2.rectangle(image,(231,y+82),(489,y+137),(0,220,105),-1)
+        boxes = special.entry_button_boxes(Image.fromarray(image))
+        assert len(boxes) == 1
+        assert abs(boxes[0][1]-y) <= 1
+
+
+def test_word_drop_rechecks_transient_animation(monkeypatch):
+    from unittest.mock import Mock
+    from wordscaper.device import runner
+    frame = Image.new("RGB",(720,1561))
+    native = Mock()
+    native.capture_fresh.return_value = frame
+    monkeypatch.setattr(runner,"word_drop_entry",Mock(side_effect=[None,None,(360,1143)]))
+    monkeypatch.setattr(runner.time,"sleep",lambda *a:None)
+    assert runner.open_word_drop(native,frame,(360,1142),guard=lambda:None)
+    native.tap.assert_called_once_with(frame,(360,1143))
+
+
+def test_word_drop_never_taps_unverified_entrance(monkeypatch):
+    from unittest.mock import Mock
+    from wordscaper.device import runner
+    frame = Image.new("RGB",(720,1561))
+    native = Mock()
+    native.capture_fresh.return_value = frame
+    monkeypatch.setattr(runner,"word_drop_entry",lambda *a:None)
+    monkeypatch.setattr(runner.time,"sleep",lambda *a:None)
+    assert not runner.open_word_drop(native,frame,(360,1142),guard=lambda:None)
+    native.tap.assert_not_called()

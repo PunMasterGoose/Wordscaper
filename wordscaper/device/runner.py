@@ -605,6 +605,27 @@ def _record_fill(layout, solutions, word, matched):
     return viable
 
 
+def open_word_drop(native, frame, target, *, guard, tesseract_cmd=None):
+    """Recheck on up to six frames, never tap on color evidence alone."""
+    for _ in range(6):
+        guard()
+        fresh = native.capture_fresh(frame,timeout=.35)
+        if fresh is None:
+            fresh = native.capture()
+        frame = fresh
+        confirmed = word_drop_entry(frame,tesseract_cmd)
+        if confirmed is not None:
+            if (abs(confirmed[0]-target[0]) <= .05*frame.width
+                    and abs(confirmed[1]-target[1]) <= .045*frame.height):
+                guard()
+                native.tap(frame,confirmed)
+                return True
+            # Layout shifted; require a new confirmation at its new location.
+            target = confirmed
+        time.sleep(.08)
+    return False
+
+
 def catalog_next_level(entry, accounted):
     """A complete known answer set is enough to enter navigation mode."""
     if not entry or not isinstance(entry.get("level"), int):
@@ -713,6 +734,25 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0:
                     wooden, green_entry = special_screen_hints(frame)
+                    # Home-screen entrance gets priority over WORDS LEFT OCR.
+                    entry = (word_drop_entry(frame,args.tesseract_cmd)
+                             if green_entry or recovery_streak else None)
+                    if entry is not None:
+                        print(f"Word Drop entrance detected at {entry}; confirming.",flush=True)
+                        if open_word_drop(native,frame,entry,
+                                          guard=lambda:hotkeys.guard(stop),
+                                          tesseract_cmd=args.tesseract_cmd):
+                            drop_session.reset()
+                            drop_reference,cached_drop_wheel = None,[]
+                            bank_first_state.reset()
+                            transition_since = None
+                            made_progress = True
+                            print("Opening Special Puzzle: Word Drop.",flush=True)
+                            wait_for_recovery(.35,lambda:hotkeys.guard(stop))
+                        else:
+                            print("Word Drop entrance confirmation obscured; retrying.",flush=True)
+                        level_complete = True
+                        break
                     # On recovery, relax the cheap color dispatch for new themes.
                     count = (word_drop_count(frame, args.tesseract_cmd)
                              if wooden or recovery_streak else None)
@@ -772,21 +812,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             print("Word Drop: zero words left; waiting for results.", flush=True)
                         level_complete = True
                         break
-                    entry = (word_drop_entry(frame, args.tesseract_cmd)
-                             if green_entry or recovery_streak else None)
-                    if entry is not None:
-                        before = native.capture()
-                        confirmed = word_drop_entry(before, args.tesseract_cmd)
-                        if confirmed is not None:
-                            hotkeys.guard(stop)
-                            native.tap(before, confirmed)
-                            drop_session.reset()
-                            drop_reference, cached_drop_wheel = None, []
-                            made_progress = True
-                            print("Opening Special Puzzle: Word Drop.", flush=True)
-                            wait_for_recovery(.8, lambda: hotkeys.guard(stop))
-                        level_complete = True
-                        break
+                    if green_entry:
+                        # A likely animated button may need another fresh frame.
+                        # Do not route this screen into expensive grid recovery.
+                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                        frame.save(DIAGNOSTICS / "word_drop_entry_wait.png")
                 finished = completion_level(frame, args.tesseract_cmd)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                if perpetual and attempt == 0 and finished is None else None)
