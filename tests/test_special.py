@@ -37,11 +37,24 @@ def test_word_drop_wheel_and_candidates():
 
 def test_drop_attempts_persist_until_new_round():
     s = special.DropSession()
+    s.active = True
     s.observe("AEIPRST", 5)
     s.attempted.add("PIRATES")
     s.observe("AEIPRST", 4)
+    assert s.active
     assert s.attempted == {"PIRATES"}
     s.observe("AEIPRST", 5)
+    assert s.active
+    assert not s.attempted
+
+
+def test_drop_session_reset_releases_special_mode():
+    s = special.DropSession(active=True, letters="AEIPRST", count=3)
+    s.attempted.add("SPERM")
+    s.reset()
+    assert not s.active
+    assert s.letters == ""
+    assert s.count is None
     assert not s.attempted
 
 

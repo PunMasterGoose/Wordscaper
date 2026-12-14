@@ -220,6 +220,9 @@ def drop_candidates(lexicon, letters, frequencies, attempted):
 
 @dataclass
 class DropSession:
+    # Once entered, Word Drop owns the screen until a real transition is
+    # recognized. Color/OCR hints may flicker between successful swipes.
+    active: bool = False
     letters: str = ""
     count: int | None = None
     attempted: set[str] = field(default_factory=set)
@@ -230,6 +233,7 @@ class DropSession:
         self.letters, self.count = letters, count
 
     def reset(self):
+        self.active = False
         self.letters = ""
         self.count = None
         self.attempted.clear()

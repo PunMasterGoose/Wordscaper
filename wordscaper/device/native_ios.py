@@ -212,28 +212,32 @@ def run_native(args):
                 asyncio.run(run_session(args))
                 return
             except Exception as exc:
-                if args.max_words != 0 or not getattr(args, "_perpetual_active", False):
+                # In perpetual mode, recover a dropped USB/tunnel stream even
+                # if the user had paused with F12. Reconnect preserves the pause:
+                # the worker waits for F12 again instead of resuming by itself.
+                if args.max_words != 0 or (
+                    not getattr(args, "_perpetual_active", False)
+                    and not isinstance(exc, NativeConnectionLost)
+                ):
                     raise SystemExit(
-                        "Native iPhone setup failed: " + str(exc) + "\n"
+                        "Native iPhone setup failed: " + str(exc) + "\\n"
                         "Check that the iPhone is unlocked, trusted by Windows, in Developer Mode, "
                         "and paired. See README.md > Native iPhone mode."
                     ) from exc
                 if not reconnecting and not isinstance(exc, NativeConnectionLost):
                     raise
                 reconnecting = True
-                print(f"Native session interrupted: {exc}. Reconnecting in 5s (Esc exits).", flush=True)
+                print(
+                    f"Native session interrupted: {exc}. Reconnecting in 5s "
+                    "(play state preserved; F12 resumes if paused; Esc exits).",
+                    flush=True,
+                )
                 hotkeys = Hotkeys()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
                     if hotkeys.stopped():
                         args._perpetual_active = False
                         return
-                    if hotkeys.f12_pressed():
-                        args._perpetual_active = False
-                        if not hotkeys.wait_to_start(threading.Event()):
-                            return
-                        args._perpetual_active = True
-                        break
                     time.sleep(.1)
     except KeyboardInterrupt:
         print("Wordscaper native iPhone session stopped.", flush=True)

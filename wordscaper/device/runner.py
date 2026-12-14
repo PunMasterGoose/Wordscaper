@@ -688,6 +688,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
     cached_drop_wheel = []
+    # Do not re-enter the same daily special after it has been completed.
+    drop_entry_blocked = False
     drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
     recovery_streak = 0
     attempted_words = {}
@@ -734,29 +736,55 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0:
                     wooden, green_entry = special_screen_hints(frame)
-                    # Home-screen entrance gets priority over WORDS LEFT OCR.
+                    # Check the heading on every scan. The wood-color cue is
+                    # useful for diagnostics, but must not gate OCR: animations
+                    # can briefly change the header pixels after a valid swipe.
                     entry = (word_drop_entry(frame,args.tesseract_cmd)
-                             if green_entry or recovery_streak else None)
+                             if green_entry or recovery_streak or drop_session.active else None)
                     if entry is not None:
-                        print(f"Word Drop entrance detected at {entry}; confirming.",flush=True)
-                        if open_word_drop(native,frame,entry,
-                                          guard=lambda:hotkeys.guard(stop),
-                                          tesseract_cmd=args.tesseract_cmd):
+                        if drop_session.active:
+                            print("Word Drop returned to the home screen; leaving special mode.",flush=True)
                             drop_session.reset()
                             drop_reference,cached_drop_wheel = None,[]
-                            bank_first_state.reset()
-                            transition_since = None
-                            made_progress = True
-                            print("Opening Special Puzzle: Word Drop.",flush=True)
-                            wait_for_recovery(.35,lambda:hotkeys.guard(stop))
+                            drop_entry_blocked = True
+                            home_button = detect_level_button(
+                                pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd
+                            )
+                            if home_button is None:
+                                print("Word Drop finished. Waiting for the main level screen; not reopening the daily puzzle.",flush=True)
+                                level_complete = True
+                                break
+                        elif drop_entry_blocked:
+                            home_button = detect_level_button(
+                                pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd
+                            )
+                            if home_button is None:
+                                print("Word Drop was already completed this session; waiting for the main level screen.",flush=True)
+                                level_complete = True
+                                break
                         else:
-                            print("Word Drop entrance confirmation obscured; retrying.",flush=True)
-                        level_complete = True
-                        break
-                    # On recovery, relax the cheap color dispatch for new themes.
-                    count = (word_drop_count(frame, args.tesseract_cmd)
-                             if wooden or recovery_streak else None)
+                            print(f"Word Drop entrance detected at {entry}; confirming.",flush=True)
+                            if open_word_drop(native,frame,entry,
+                                              guard=lambda:hotkeys.guard(stop),
+                                              tesseract_cmd=args.tesseract_cmd):
+                                drop_session.reset()
+                                drop_session.active = True
+                                drop_reference,cached_drop_wheel = None,[]
+                                bank_first_state.reset()
+                                transition_since = None
+                                made_progress = True
+                                print("Opening Special Puzzle: Word Drop.",flush=True)
+                                wait_for_recovery(.35,lambda:hotkeys.guard(stop))
+                            else:
+                                print("Word Drop entrance confirmation obscured; retrying.",flush=True)
+                            level_complete = True
+                            break
+
+                    # OCR is cheap compared with crossword reconstruction and
+                    # lets a process started mid-puzzle recover the special mode.
+                    count = word_drop_count(frame, args.tesseract_cmd)
                     if count is not None:
+                        drop_session.active = True
                         if count > 0:
                             current_drop = pil_to_bgr(frame)
                             if (drop_reference is not None and cached_drop_wheel
@@ -810,13 +838,50 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 print("Word Drop wheel incomplete; refreshing scan.", flush=True)
                         else:
                             print("Word Drop: zero words left; waiting for results.", flush=True)
+                            cleared = clear_popups(
+                                native,frame,guard=lambda:hotkeys.guard(stop),
+                                tesseract_cmd=args.tesseract_cmd,
+                            )
+                            if cleared is not frame:
+                                frame = cleared
+                                made_progress = True
                         level_complete = True
                         break
-                    if green_entry:
-                        # A likely animated button may need another fresh frame.
-                        # Do not route this screen into expensive grid recovery.
+
+                    if drop_session.active:
+                        # A missing counter during an animation/result screen
+                        # is not evidence that the board became a crossword.
+                        finished_drop = completion_level(frame,args.tesseract_cmd)
+                        home_button = detect_level_button(
+                            pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd
+                        )
+                        if finished_drop is None and home_button is None:
+                            cleared = clear_popups(
+                                native,frame,guard=lambda:hotkeys.guard(stop),
+                                tesseract_cmd=args.tesseract_cmd,
+                            )
+                            if cleared is not frame:
+                                frame = cleared
+                                made_progress = True
+                                level_complete = True
+                                break
+                            DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                            frame.save(DIAGNOSTICS / "word_drop_state_wait.png")
+                            print("Word Drop is still active but WORDS LEFT is temporarily unreadable; skipping crossword detection and rescanning.",flush=True)
+                            level_complete = True
+                            break
+                        drop_session.reset()
+                        drop_reference,cached_drop_wheel = None,[]
+                        drop_entry_blocked = True
+
+                    if wooden or green_entry:
+                        # A strong special-screen cue with unreadable text is
+                        # still not a crossword. Save it and retry a fresh frame.
                         DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
-                        frame.save(DIAGNOSTICS / "word_drop_entry_wait.png")
+                        frame.save(DIAGNOSTICS / "word_drop_state_wait.png")
+                        print("Special-puzzle screen detected but its labels are not stable yet; skipping crossword detection.",flush=True)
+                        level_complete = True
+                        break
                 finished = completion_level(frame, args.tesseract_cmd)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                if perpetual and attempt == 0 and finished is None else None)
