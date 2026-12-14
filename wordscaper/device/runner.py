@@ -800,7 +800,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     made_progress = made_progress or progressed
                     if handled:
-                        if bank_first_state.completed:
+                        if (bank_first_state.completed or catalog_next_level(
+                                    bank_first_state.entry, bank_first_state.confirmed) is not None):
                             expected_next = bank_first_state.level + 1
                         level_complete = True
                         break
@@ -888,7 +889,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             )
                             made_progress = made_progress or progressed
                             if handled:
-                                if bank_first_state.completed:
+                                if (bank_first_state.completed or catalog_next_level(
+                                    bank_first_state.entry, bank_first_state.confirmed) is not None):
                                     expected_next = bank_first_state.level + 1
                                 level_complete = True
                                 break
@@ -1362,7 +1364,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         finally:
             if running and not stop.is_set():
                 rescan_next = True
-                recovery_streak = 0 if made_progress else recovery_streak + 1
+                recovery_streak = 0 if made_progress or expected_next is not None else recovery_streak + 1
                 if not made_progress:
                     navigating = expected_next is not None
                     delay = .12 if navigating else recovery_delay(recovery_streak)
