@@ -237,3 +237,10 @@ class DropSession:
         self.letters = ""
         self.count = None
         self.attempted.clear()
+
+
+def should_probe_word_drop(
+    session: DropSession, screen_hint: bool, recovery_streak: int, initial_scan: bool
+) -> bool:
+    """Keep the special-mode detector armed while a Word Drop round is active."""
+    return bool(session.active or screen_hint or recovery_streak > 0 or initial_scan)

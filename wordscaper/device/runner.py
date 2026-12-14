@@ -25,7 +25,7 @@ from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.device.bank_first import BankFirstState, play_bank_first
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
-    special_screen_hints,
+    special_screen_hints, should_probe_word_drop,
 )
 
 DIAGNOSTICS = Path("diagnostics")
@@ -783,7 +783,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
 
                     # OCR is cheap compared with crossword reconstruction and
                     # lets a process started mid-puzzle recover the special mode.
-                    count = word_drop_count(frame, args.tesseract_cmd)
+                    probe_drop = should_probe_word_drop(
+                        drop_session, wooden or green_entry, recovery_streak,
+                        initial_scan=not automatic_rescan,
+                    )
+                    count = (word_drop_count(frame, args.tesseract_cmd)
+                             if probe_drop else None)
                     if count is not None:
                         drop_session.active = True
                         if count > 0:

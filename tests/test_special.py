@@ -58,6 +58,16 @@ def test_drop_session_reset_releases_special_mode():
     assert not s.attempted
 
 
+def test_word_drop_probe_stays_armed_without_color_hints():
+    active = special.DropSession(active=True)
+    inactive = special.DropSession()
+    assert special.should_probe_word_drop(active, False, 0, False)
+    assert special.should_probe_word_drop(inactive, True, 0, False)
+    assert special.should_probe_word_drop(inactive, False, 1, False)
+    assert special.should_probe_word_drop(inactive, False, 0, True)
+    assert not special.should_probe_word_drop(inactive, False, 0, False)
+
+
 def test_dark_drop_wheel_uses_isolated_glyphs(monkeypatch):
     import cv2
     import numpy as np
