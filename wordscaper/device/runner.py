@@ -25,7 +25,7 @@ from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.device.bank_first import BankFirstState, play_bank_first
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
-    special_screen_hints, should_probe_word_drop,
+    special_screen_hints, should_probe_word_drop, drop_wheel_matches,
 )
 
 DIAGNOSTICS = Path("diagnostics")
@@ -821,31 +821,68 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 )
                                 if candidates:
                                     word = candidates[0]
+                                    # Validate against a fresh capture, but do not
+                                    # reject the swipe merely because animated pixels
+                                    # made a whole-frame surface correlation fail.
                                     before = native.capture()
-                                    if (word_drop_count(before, args.tesseract_cmd) == count
-                                            and _same_play_surface(pil_to_bgr(frame), pil_to_bgr(before),
-                                                                   wheel_drop, None)):
-                                        drop_session.attempted.add(word)
-                                        print(f"Word Drop: {count} words left | trying {word}.", flush=True)
-                                        native.swipe_points(before, build_wheel_path(word, wheel_drop),
-                                                            guard=lambda: hotkeys.guard(stop))
-                                        deadline = time.monotonic() + 6
-                                        while time.monotonic() < deadline:
-                                            hotkeys.guard(stop)
-                                            after = native.capture()
-                                            remaining = word_drop_count(after, args.tesseract_cmd)
-                                            if remaining is not None and remaining < count:
-                                                drop_session.count = remaining
-                                                made_progress = True
-                                                print(f"Word Drop confirmed {word}; {remaining} left.", flush=True)
-                                                break
-                                            if remaining is None and detect_level_button(
-                                                pil_to_bgr(after), tesseract_cmd=args.tesseract_cmd
-                                            ) is not None:
-                                                made_progress = True
-                                                print("Word Drop returned to numbered levels.", flush=True)
-                                                break
-                                            time.sleep(.25)
+                                    before_count = word_drop_count(before, args.tesseract_cmd)
+                                    if before_count != count:
+                                        print(
+                                            f"Word Drop pre-swipe counter changed "
+                                            f"(expected {count}, detected {before_count}); refreshing.",
+                                            flush=True,
+                                        )
+                                        if before_count is not None and before_count < count:
+                                            drop_session.count = before_count
+                                            made_progress = True
+                                    else:
+                                        fresh_wheel = read_drop_wheel(before, args.tesseract_cmd)
+                                        if not valid_drop_wheel(fresh_wheel, before):
+                                            fresh_wheel = detect_wheel_letters(
+                                                pil_to_bgr(before), tesseract_cmd=args.tesseract_cmd
+                                            )
+                                        if not drop_wheel_matches(fresh_wheel, before, letters):
+                                            fresh_letters = (
+                                                "".join(sorted(g.letter for g in fresh_wheel))
+                                                if valid_drop_wheel(fresh_wheel, before) else "unreadable"
+                                            )
+                                            print(
+                                                f"Word Drop pre-swipe wheel mismatch "
+                                                f"(expected {letters}, detected {fresh_letters}); refreshing.",
+                                                flush=True,
+                                            )
+                                            drop_reference, cached_drop_wheel = None, []
+                                        else:
+                                            wheel_drop = fresh_wheel
+                                            drop_reference = pil_to_bgr(before)
+                                            cached_drop_wheel = fresh_wheel
+                                            drop_session.attempted.add(word)
+                                            print(
+                                                f"Word Drop: {count} words left | trying {word} "
+                                                f"from {letters}.",
+                                                flush=True,
+                                            )
+                                            native.swipe_points(
+                                                before, build_wheel_path(word, wheel_drop),
+                                                guard=lambda: hotkeys.guard(stop)
+                                            )
+                                            deadline = time.monotonic() + 6
+                                            while time.monotonic() < deadline:
+                                                hotkeys.guard(stop)
+                                                after = native.capture()
+                                                remaining = word_drop_count(after, args.tesseract_cmd)
+                                                if remaining is not None and remaining < count:
+                                                    drop_session.count = remaining
+                                                    made_progress = True
+                                                    print(f"Word Drop confirmed {word}; {remaining} left.", flush=True)
+                                                    break
+                                                if remaining is None and detect_level_button(
+                                                    pil_to_bgr(after), tesseract_cmd=args.tesseract_cmd
+                                                ) is not None:
+                                                    made_progress = True
+                                                    print("Word Drop returned to numbered levels.", flush=True)
+                                                    break
+                                                time.sleep(.25)
                                 else:
                                     print("Word Drop: all wheel candidates tried; waiting for a changed board.", flush=True)
                             else:

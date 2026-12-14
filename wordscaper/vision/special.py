@@ -141,6 +141,14 @@ def valid_drop_wheel(wheel, frame):
     return _valid_drop_centers([g.center for g in wheel],frame)
 
 
+def drop_wheel_matches(wheel, frame, expected_letters):
+    """Validate a fresh wheel capture against the letters used to choose a word."""
+    return (
+        valid_drop_wheel(wheel, frame)
+        and "".join(sorted(g.letter for g in wheel)) == expected_letters
+    )
+
+
 def _valid_drop_centers(points,frame):
     if not 4 <= len(points) <= 8:
         return False

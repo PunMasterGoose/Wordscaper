@@ -35,6 +35,21 @@ def test_word_drop_wheel_and_candidates():
     ]
 
 
+def test_drop_wheel_matches_fresh_expected_letters():
+    frame = Image.new("RGB", (709,1536))
+    wheel = [
+        SimpleNamespace(
+            letter=letter,
+            center=(354+165*math.cos(i*2*math.pi/7),
+                    1105+165*math.sin(i*2*math.pi/7)),
+        )
+        for i,letter in enumerate("MSPEATR")
+    ]
+    assert special.drop_wheel_matches(wheel, frame, "AEMPRST")
+    assert not special.drop_wheel_matches(wheel, frame, "AEMPRSU")
+    assert not special.drop_wheel_matches(wheel[:-1], frame, "AEMPRST")
+
+
 def test_drop_attempts_persist_until_new_round():
     s = special.DropSession()
     s.active = True
