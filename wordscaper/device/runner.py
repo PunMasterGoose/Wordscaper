@@ -736,6 +736,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0:
                     wooden, green_entry = special_screen_hints(frame)
+                    home_button = None
                     # Check the heading on every scan. The wood-color cue is
                     # useful for diagnostics, but must not gate OCR: animations
                     # can briefly change the header pixels after a valid swipe.
@@ -874,7 +875,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         drop_reference,cached_drop_wheel = None,[]
                         drop_entry_blocked = True
 
-                    if wooden or green_entry:
+                    if (wooden or green_entry) and home_button is None:
                         # A strong special-screen cue with unreadable text is
                         # still not a crossword. Save it and retry a fresh frame.
                         DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
