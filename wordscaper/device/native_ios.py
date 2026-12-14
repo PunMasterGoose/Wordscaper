@@ -213,10 +213,11 @@ def run_native(args):
                 return
             except Exception as exc:
                 # In perpetual mode, recover a dropped USB/tunnel stream even
-                # if the user had paused with F12. Reconnect preserves the pause:
-                # the worker waits for F12 again instead of resuming by itself.
+                # if the user had paused with F12. Once reconnecting, retry
+                # transient tunnel/setup failures too, without auto-resuming.
                 if args.max_words != 0 or (
-                    not getattr(args, "_perpetual_active", False)
+                    not reconnecting
+                    and not getattr(args, "_perpetual_active", False)
                     and not isinstance(exc, NativeConnectionLost)
                 ):
                     raise SystemExit(

@@ -683,13 +683,16 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     expected_next = None
     transition_since = None
     last_transition_popup = 0.0
-    drop_session = DropSession()
+    # Preserve only the special-mode flags across a native USB reconnect.
+    # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
+    drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     bank_first_state = BankFirstState()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
     cached_drop_wheel = []
     # Do not re-enter the same daily special after it has been completed.
-    drop_entry_blocked = False
+    drop_entry_blocked = getattr(args, "_drop_entry_blocked", False)
+    first_scan = True
     drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
     recovery_streak = 0
     attempted_words = {}
@@ -746,8 +749,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         if drop_session.active:
                             print("Word Drop returned to the home screen; leaving special mode.",flush=True)
                             drop_session.reset()
+                            args._drop_session_active = False
                             drop_reference,cached_drop_wheel = None,[]
                             drop_entry_blocked = True
+                            args._drop_entry_blocked = True
                             home_button = detect_level_button(
                                 pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd
                             )
@@ -770,6 +775,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                               tesseract_cmd=args.tesseract_cmd):
                                 drop_session.reset()
                                 drop_session.active = True
+                                args._drop_session_active = True
                                 drop_reference,cached_drop_wheel = None,[]
                                 bank_first_state.reset()
                                 transition_since = None
@@ -785,12 +791,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     # lets a process started mid-puzzle recover the special mode.
                     probe_drop = should_probe_word_drop(
                         drop_session, wooden or green_entry, recovery_streak,
-                        initial_scan=not automatic_rescan,
+                        initial_scan=first_scan,
                     )
+                    first_scan = False
                     count = (word_drop_count(frame, args.tesseract_cmd)
                              if probe_drop else None)
                     if count is not None:
                         drop_session.active = True
+                        args._drop_session_active = True
                         if count > 0:
                             current_drop = pil_to_bgr(frame)
                             if (drop_reference is not None and cached_drop_wheel
@@ -877,8 +885,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             level_complete = True
                             break
                         drop_session.reset()
+                        args._drop_session_active = False
                         drop_reference,cached_drop_wheel = None,[]
                         drop_entry_blocked = True
+                        args._drop_entry_blocked = True
 
                     if (wooden or green_entry) and home_button is None:
                         # A strong special-screen cue with unreadable text is
