@@ -53,3 +53,39 @@ def test_persistent_close_does_not_loop():
         else:
             raise AssertionError("Expected a stop on a stuck popup")
     native.tap.assert_called_once()
+
+
+def test_wordsmith_duel_selects_play_later_not_start(monkeypatch):
+    frame = Image.new("RGB", (720, 1561))
+    lines = [
+        ("WORDSMITH DUEL", 360, 337, 0),
+        ("PLAY LATER", 215, 1107, 96),
+        ("START", 508, 1103, 96),
+    ]
+    monkeypatch.setattr(popups, "_lines", Mock(side_effect=[lines, []]))
+    monkeypatch.setattr(popups, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    target = popups.detect_popup(frame)
+    assert target == popups.Target("PLAY LATER", (215, 1107))
+
+
+def test_play_later_requires_wordsmith_duel_context(monkeypatch):
+    frame = Image.new("RGB", (720, 1561))
+    lines = [
+        ("SPECIAL OFFER", 360, 337, 90),
+        ("PLAY LATER", 215, 1107, 96),
+        ("START", 508, 1103, 96),
+    ]
+    monkeypatch.setattr(popups, "_lines", Mock(side_effect=[lines, []]))
+    monkeypatch.setattr(popups, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    assert popups.detect_popup(frame) is None
+
+
+def test_wordsmith_duel_does_not_tap_start_when_play_later_missing(monkeypatch):
+    frame = Image.new("RGB", (720, 1561))
+    lines = [
+        ("WORDSMITH DUEL", 360, 337, 0),
+        ("START", 508, 1103, 96),
+    ]
+    monkeypatch.setattr(popups, "_lines", Mock(side_effect=[lines, []]))
+    monkeypatch.setattr(popups, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
+    assert popups.detect_popup(frame) is None
