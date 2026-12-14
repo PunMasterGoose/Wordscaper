@@ -93,7 +93,8 @@ def special_screen_hints(frame):
         patch = np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB"))
         hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
         return np.mean(cv2.inRange(hsv, lower, upper) != 0)
-    wooden = fraction((.15,.137,.85,.158), (5,75,95), (35,255,255)) > .40
+    wooden = any(fraction(bounds,(5,75,95),(35,255,255)) > .40
+                 for bounds in ((.15,.137,.85,.158),(.15,.14,.85,.165)))
     green = any(_entry_green_score(frame, lower) > .35
                 for _,lower,_ in _ENTRY_LAYOUTS) or bool(entry_button_boxes(frame))
     return bool(wooden), bool(green)
@@ -104,12 +105,14 @@ def word_drop_count(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
         return None
-    text = _read(frame, (.31,.136,.69,.156), cmd)
-    match = re.fullmatch(r"([0-9SOIL]{1,2})WORDS?LEFT", text)
-    if not match:
-        return None
-    number = match.group(1).translate(str.maketrans("SOIL", "5011"))
-    return int(number) if number.isdigit() and int(number) <= 30 else None
+    for bounds in ((.31,.136,.69,.156),(.30,.14,.70,.165),(.31,.144,.69,.163)):
+        text = _read(frame,bounds,cmd)
+        match = re.fullmatch(r"([0-9SOIL]{1,2})WORDS?LEFT",text)
+        if match:
+            number = match.group(1).translate(str.maketrans("SOIL","5011"))
+            if number.isdigit() and int(number) <= 30:
+                return int(number)
+    return None
 
 
 def word_drop_entry(frame, tesseract_cmd=None):
@@ -135,9 +138,15 @@ def valid_drop_wheel(wheel, frame):
     """Require a complete, evenly distributed ring before sending input."""
     if not 4 <= len(wheel) <= 8:
         return False
-    centers = np.array([g.center for g in wheel], dtype=float)
+    return _valid_drop_centers([g.center for g in wheel],frame)
+
+
+def _valid_drop_centers(points,frame):
+    if not 4 <= len(points) <= 8:
+        return False
+    centers = np.array(points,dtype=float)
     midpoint = np.mean(centers, axis=0)
-    if abs(midpoint[0]/frame.width-.5) > .045 or abs(midpoint[1]/frame.height-.72) > .055:
+    if abs(midpoint[0]/frame.width-.5) > .045 or not .665 <= midpoint[1]/frame.height <= .835:
         return False
     offsets = centers - midpoint
     radii = np.linalg.norm(offsets, axis=1)
@@ -159,33 +168,45 @@ def read_drop_wheel(frame, tesseract_cmd=None):
     pytesseract.pytesseract.tesseract_cmd = cmd
     gray = cv2.cvtColor(np.asarray(frame.convert("RGB")), cv2.COLOR_RGB2GRAY)
     h, w = gray.shape
-    region = np.zeros_like(gray)
-    cv2.ellipse(region, (round(w*.5), round(h*.72)),
-                (round(w*.29), round(h*.145)), 0, 0, 360, 255, -1)
-    binary = cv2.bitwise_and(cv2.inRange(gray, 205, 255), region)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
-    wheel = []
-    for x, y, bw, bh, area in stats[1:count]:
-        if not (max(8,.012*w) <= bw <= .14*w and .040*h <= bh <= .10*h
-                and area >= .0003*w*h and .08 <= bw/bh <= 1.35):
-            continue
-        cx, cy = x+bw/2, y+bh/2
-        ring = ((cx-w*.5)/(w*.29))**2 + ((cy-h*.72)/(h*.145))**2
-        if not .30 <= ring <= .72:
-            continue
-        glyph = 255-binary[y:y+bh, x:x+bw]
-        glyph = cv2.copyMakeBorder(cv2.resize(glyph, None, fx=2, fy=2),
-                                   30,30,30,30,cv2.BORDER_CONSTANT,value=255)
-        if bw/bh <= .25:
-            letter = "I"
-        else:
-            letter = pytesseract.image_to_string(
-                glyph, config="--psm 8 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            ).strip().upper()
-        if not re.fullmatch("[A-Z]", letter):
-            return []
-        wheel.append(WheelLetter(letter, int(x), int(y), int(bw), int(bh), None))
-    return wheel if valid_drop_wheel(wheel, frame) else []
+    bright = cv2.inRange(gray,205,255)
+    candidates = []
+    # Detect full rings at the plausible vertical positions before OCR.
+    # This avoids spending OCR calls on clipped, incomplete wheels.
+    for center_ratio in (.72,.755,.79):
+        region = np.zeros_like(gray)
+        cv2.ellipse(region,(round(w*.5),round(h*center_ratio)),
+                    (round(w*.29),round(h*.145)),0,0,360,255,-1)
+        binary = cv2.bitwise_and(bright,region)
+        count,_,stats,_ = cv2.connectedComponentsWithStats(binary,8)
+        boxes = []
+        for x,y,bw,bh,area in stats[1:count]:
+            if not (max(8,.012*w) <= bw <= .18*w and .038*h <= bh <= .10*h
+                    and area >= .0003*w*h and .08 <= bw/bh <= 1.65):
+                continue
+            cx,cy = x+bw/2,y+bh/2
+            ring = ((cx-w*.5)/(w*.29))**2+((cy-h*center_ratio)/(h*.145))**2
+            if .30 <= ring <= .72:
+                boxes.append((int(x),int(y),int(bw),int(bh)))
+        if _valid_drop_centers([(x+bw/2,y+bh/2) for x,y,bw,bh in boxes],frame):
+            candidates.append((boxes,binary))
+    for boxes,binary in sorted(candidates,key=lambda item:len(item[0]),reverse=True):
+        wheel = []
+        for x,y,bw,bh in boxes:
+            glyph = 255-binary[y:y+bh,x:x+bw]
+            glyph = cv2.copyMakeBorder(cv2.resize(glyph,None,fx=2,fy=2),
+                                       30,30,30,30,cv2.BORDER_CONSTANT,value=255)
+            if bw/bh <= .25:
+                letter = "I"
+            else:
+                letter = pytesseract.image_to_string(
+                    glyph,config="--psm 8 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                ).strip().upper()
+            if not re.fullmatch("[A-Z]",letter):
+                break
+            wheel.append(WheelLetter(letter,x,y,bw,bh,None))
+        if len(wheel) == len(boxes) and valid_drop_wheel(wheel,frame):
+            return wheel
+    return []
 
 
 def drop_candidates(lexicon, letters, frequencies, attempted):

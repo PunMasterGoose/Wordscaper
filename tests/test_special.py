@@ -148,3 +148,26 @@ def test_word_drop_never_taps_unverified_entrance(monkeypatch):
     monkeypatch.setattr(runner.time,"sleep",lambda *a:None)
     assert not runner.open_word_drop(native,frame,(360,1142),guard=lambda:None)
     native.tap.assert_not_called()
+
+
+def test_word_drop_counter_lower_position(monkeypatch):
+    frame = Image.new("RGB",(720,1561))
+    monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    monkeypatch.setattr(special,"_read",lambda frame,bounds,*a,**k:
+                        "5WORDSLEFT" if bounds == (.30,.14,.70,.165) else "")
+    assert special.word_drop_count(frame) == 5
+
+
+def test_word_drop_lower_wheel_has_all_seven_glyphs(monkeypatch):
+    import cv2
+    import numpy as np
+    image = np.full((1561,720,3),25,np.uint8)
+    centers = [(359,1010),(228,1077),(492,1077),(197,1219),
+               (523,1219),(287,1333),(434,1333)]
+    for x,y in centers:
+        cv2.rectangle(image,(x-22,y-32),(x+22,y+32),(255,255,255),-1)
+    monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    monkeypatch.setattr(special.pytesseract,"image_to_string",lambda *a,**k:"A")
+    glyphs = special.read_drop_wheel(Image.fromarray(image))
+    assert len(glyphs) == 7
+    assert special.valid_drop_wheel(glyphs,Image.fromarray(image))
