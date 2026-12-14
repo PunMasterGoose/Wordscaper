@@ -97,7 +97,9 @@ def test_clear_wordsmith_duel_taps_play_later_and_rescans():
     target = popups.Target("PLAY LATER", (215, 1107))
     native = Mock()
     native.capture_fresh.side_effect = [confirmed, after]
-    with patch.object(popups, "detect_popup", side_effect=[target, target, None]), \\
-         patch.object(popups.time, "sleep"):
+    with (
+        patch.object(popups, "detect_popup", side_effect=[target, target, None]),
+        patch.object(popups.time, "sleep"),
+    ):
         assert popups.clear_popups(native, first, guard=lambda: None) is after
     native.tap.assert_called_once_with(confirmed, target.center)
