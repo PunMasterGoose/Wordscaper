@@ -175,3 +175,10 @@ def test_collect_reward_taps_detected_center_and_advances(monkeypatch):
                         level_button.LevelButton(33,(180,1100,360,90)))
     assert runner.skip_completion(native,32,guard=lambda:None) is home
     native.tap.assert_called_once_with(frame,(360,1167))
+
+
+def test_transition_uses_verified_answers_not_tile_ocr():
+    entry = {"level":39,"answers":["CUE","CUTER","CUTE","TRUE","CUT","RUT"]}
+    assert runner.catalog_next_level(entry,{"CUE","CUTER","CUTE","TRUE","CUT","RUT"}) == 40
+    assert runner.catalog_next_level(entry,{"CUE","CUTER","CUTE","TRUE","CUT"}) is None
+    assert runner.catalog_next_level({"level":39,"answers":[]},set()) is None

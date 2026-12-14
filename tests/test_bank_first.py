@@ -93,3 +93,21 @@ def test_transient_wheel_ocr_does_not_reset_matched_level(monkeypatch):
         same_surface=lambda *a:False,build_path=None,completion_level=None)
     assert result[0] is False
     assert state.pending() == ["RYE"] and state.confirmed == {"EVERY"}
+
+
+def test_freshly_opened_level_supplies_missing_heading(monkeypatch):
+    from wordscaper.device import bank_first
+    state = BankFirstState()
+    image = np.zeros((1561,720,3),np.uint8)
+    glyphs = wheel("EERVY")
+    monkeypatch.setattr(bank_first,"detect_level",lambda *a,**k:None)
+    monkeypatch.setattr(bank_first,"detect_wheel_letters",lambda *a,**k:glyphs)
+    state.observe(27)
+    state.confirmed.update({"EVERY","VEER","VERY","EVE","EYE","RYE"})
+    result = bank_first.play_bank_first(
+        None,image,load_answer_bank("data/wordscapes_answers.json"),state,
+        guard=lambda:None,tesseract_cmd=None,to_bgr=lambda x:x,
+        same_surface=lambda *a:False,build_path=None,completion_level=None,
+        opened_level=27)
+    assert result[0] is False
+    assert state.entry["level"] == 27 and state.exhausted

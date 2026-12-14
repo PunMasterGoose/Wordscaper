@@ -493,7 +493,7 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
             native.tap(current, (current.width // 2, round(current.height * .80)))
             print(f"Level {level} complete. Skipped the results animation.", flush=True)
     deadline = time.monotonic() + 8
-    check_popup = time.monotonic() + .8
+    check_popup = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
@@ -505,18 +505,18 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
                 collected = True
                 print(f"Level {level} complete. Collected level reward.",flush=True)
                 continue
-        if time.monotonic() >= check_popup:
-            # The reward may lead to a special puzzle rather than LEVEL N.
-            if special_screen_hints(current)[1] and word_drop_entry(current,tesseract_cmd) is not None:
-                return None
-            current = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd)
-            check_popup = time.monotonic() + 1.5
+        # Normal navigation takes priority over expensive full-screen popup OCR.
         button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
         if button is not None:
             if button.level == level + 1:
                 return current
             break
-        time.sleep(.18)
+        if time.monotonic() >= check_popup:
+            if special_screen_hints(current)[1] and word_drop_entry(current,tesseract_cmd) is not None:
+                return None
+            current = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd)
+            check_popup = time.monotonic() + 2.0
+        time.sleep(.08)
     print(f"Level {level} complete. Waiting for LEVEL {level + 1}. Press F12 when ready.",
           flush=True)
     return None
@@ -564,7 +564,7 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
             continue
         if detect_level_button(image, tesseract_cmd=tesseract_cmd) is None:
             # Give the crossword entrance animation time to settle.
-            time.sleep(0.65)
+            time.sleep(0.22)
             guard()
             return native.capture(), current.level
     raise ValueError(f"LEVEL {current.level} did not open after one tap; not tapping again.")
@@ -603,6 +603,14 @@ def _record_fill(layout, solutions, word, matched):
     for cell, letter in zip(slot.cells, word):
         layout.tiles[cell] = replace(layout.tiles[cell], filled=True, letter=letter)
     return viable
+
+
+def catalog_next_level(entry, accounted):
+    """A complete known answer set is enough to enter navigation mode."""
+    if not entry or not isinstance(entry.get("level"), int):
+        return None
+    answers = {str(w).upper() for w in entry.get("answers", [])}
+    return entry["level"] + 1 if answers and answers <= set(accounted) else None
 
 
 def recovery_delay(streak):
@@ -652,6 +660,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     rescan_next = perpetual and getattr(args, "_perpetual_active", False)
     retry_lost_match = True
     expected_next = None
+    transition_since = None
+    last_transition_popup = 0.0
     drop_session = DropSession()
     bank_first_state = BankFirstState()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
@@ -673,6 +683,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         try:
             if not automatic_rescan:
                 expected_next = None
+                transition_since = None
+                last_transition_popup = 0.0
                 recovery_streak = 0
                 attempted_words.clear()
                 attempt_board = None
@@ -681,7 +693,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
             print(
-                "Rescanning after confirmed word..." if automatic_rescan
+                ("Checking next-level screen..." if expected_next is not None
+                 else "Rescanning after confirmed word...") if automatic_rescan
                 else "F12 received; capturing and analyzing the current board...",
                 flush=True,
             )
@@ -689,6 +702,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             capture_seconds = 0.0
             report = layout = wheel = None
             level_complete = False
+            if expected_next is not None and transition_since is None:
+                transition_since = time.monotonic()
+                print(f"Transition: waiting for Level {expected_next}, skipping crossword OCR.",flush=True)
             for attempt in range(3):
                 frame_started = time.perf_counter()
                 frame = native.capture()
@@ -774,7 +790,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 finished = completion_level(frame, args.tesseract_cmd)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                if perpetual and attempt == 0 and finished is None else None)
-                if bank_first_enabled and attempt == 0 and finished is None and home_button is None:
+                if (bank_first_enabled and attempt == 0 and finished is None
+                        and home_button is None and expected_next is None):
                     handled, progressed, frame = play_bank_first(
                         native, frame, entries, bank_first_state,
                         guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
@@ -787,29 +804,36 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             expected_next = bank_first_state.level + 1
                         level_complete = True
                         break
+                if expected_next is not None and finished is None and home_button is None:
+                    # Never reconstruct a disappearing crossword on every
+                    # transition frame. Poll fast, with occasional popup OCR.
+                    elapsed = time.monotonic() - (transition_since or time.monotonic())
+                    if elapsed < 12:
+                        if elapsed >= 1.5 and time.monotonic()-last_transition_popup >= 2:
+                            last_transition_popup = time.monotonic()
+                            frame = clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                                 tesseract_cmd=args.tesseract_cmd)
+                        level_complete = True
+                        break
+                    # If all answers were accounted for incorrectly, allow
+                    # the ordinary solver to recover rather than wait forever.
+                    print("Transition timeout; checking whether puzzle is still active.",flush=True)
+                    expected_next = transition_since = None
                 if finished is None and home_button is None and (attempt == 0 or attempt == 1):
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
                     if cleared is not frame:
                         frame = cleared
                         finished = completion_level(frame, args.tesseract_cmd)
-                if automatic_rescan and expected_next is not None and finished is None and home_button is None:
-                    # The final tile can turn green before the results animation.
-                    # Poll for navigation before spending seconds on another grid.
-                    for _ in range(10):
-                        hotkeys.guard(stop)
-                        if detect_level_button(pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd):
-                            break
-                        time.sleep(.2)
-                        frame = native.capture()
-                        finished = completion_level(frame, args.tesseract_cmd)
-                        if finished is not None:
-                            break
+                        home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
+                                       if finished is None else None)
                 if finished is not None:
                     active_signature = active_answer_bank = None
                     active_completed_words.clear()
                     verified_words.clear()
                     expected_next = finished + 1
+                    transition_since = time.monotonic()
+                    made_progress = True
                     frame = skip_completion(
                         native, finished, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,
@@ -842,7 +866,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         level_complete = True
                         break
                     if opened_level is not None:
-                        expected_next = None
+                        if transition_since is not None:
+                            print(f"Transition to Level {opened_level}: {time.monotonic()-transition_since:.2f}s.",flush=True)
+                        expected_next = transition_since = None
                         active_signature = None
                         active_answer_bank = None
                         active_completed_words.clear()
@@ -858,6 +884,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
                                 to_bgr=pil_to_bgr, same_surface=_same_play_surface,
                                 build_path=build_wheel_path, completion_level=completion_level,
+                                opened_level=opened_level,
                             )
                             made_progress = made_progress or progressed
                             if handled:
@@ -925,6 +952,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 "Waiting for the next puzzle.",
                                 flush=True,
                             )
+                            expected_next = catalog_next_level(active_answer_bank,accounted)
                             level_complete = True
                             break
                     if attempt < 2:
@@ -1270,10 +1298,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         queue = list(pending_words)
                         if queue:
                             continue
-                        if all(t.filled for t in layout.tiles.values()) and matched_bank:
-                            level_number = matched_bank.get("level")
-                            if isinstance(level_number, int):
-                                expected_next = level_number + 1
+                        if matched_bank:
+                            expected_next = catalog_next_level(
+                                matched_bank, filled_words | active_completed_words | verified_words
+                            )
                     rescan_next = True
                     break
                 if args.max_words > 0 and submitted >= args.max_words:
@@ -1336,8 +1364,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 rescan_next = True
                 recovery_streak = 0 if made_progress else recovery_streak + 1
                 if not made_progress:
-                    delay = recovery_delay(recovery_streak)
-                    print(f"Recovery: fresh scan in {delay:g}s (F12 pauses; Esc exits).", flush=True)
+                    navigating = expected_next is not None
+                    delay = .12 if navigating else recovery_delay(recovery_streak)
+                    if not navigating:
+                        print(f"Recovery: fresh scan in {delay:g}s (F12 pauses; Esc exits).", flush=True)
                     try:
                         wait_for_recovery(delay, lambda: hotkeys.guard(stop))
                     except PauseRequested:

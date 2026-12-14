@@ -135,7 +135,7 @@ class BankFirstState:
 
 
 def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
-                    to_bgr, same_surface, build_path, completion_level):
+                    to_bgr, same_surface, build_path, completion_level, opened_level=None):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
     No blind word confirmation: the same level must gain one or more stable
@@ -152,6 +152,10 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         level,entry,wheel = state.level,state.entry,state.wheel
     else:
         level = detect_level(reference,tesseract_cmd=tesseract_cmd)
+        # A freshly opened, rechecked LEVEL button supplies the number when
+        # the in-game heading is obscured. Still require the exact wheel.
+        if level is None and opened_level is not None:
+            level = opened_level
         if level is None or not any(e.get("level") == level for e in entries):
             return False,False,frame
         wheel = detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd)
