@@ -111,3 +111,106 @@ def test_freshly_opened_level_supplies_missing_heading(monkeypatch):
         opened_level=27)
     assert result[0] is False
     assert state.entry["level"] == 27 and state.exhausted
+
+
+
+def test_missing_heading_on_freshly_opened_level_hands_off_without_swipe(monkeypatch):
+    from unittest.mock import Mock
+    from wordscaper.device import bank_first
+
+    state = BankFirstState()
+    image = np.zeros((1561,720,3),np.uint8)
+    glyphs = wheel("EERVY")
+    entries = [{"level":43, "wheel":"EERVY", "answers":["EVERY","RYE"]}]
+    native = Mock()
+    monkeypatch.setattr(bank_first, "detect_level", lambda *a, **k: None)
+    monkeypatch.setattr(bank_first, "detect_wheel_letters", lambda *a, **k: glyphs)
+    result = bank_first.play_bank_first(
+        native, image, entries, state, guard=lambda:None, tesseract_cmd=None,
+        to_bgr=lambda x:x, same_surface=lambda *a:True, build_path=None,
+        completion_level=None, opened_level=43,
+    )
+    assert result[0:2] == (False, False)
+    assert state.level == 43
+    assert "heading" in state.fallback_reason
+    native.swipe_points.assert_not_called()
+
+
+def test_bank_first_retained_match_has_bounded_stall_and_sticky_fallback(monkeypatch):
+    from unittest.mock import Mock
+    from wordscaper.device import bank_first
+
+    state = BankFirstState()
+    state.observe(43)
+    state.entry = {"answers":["EVERY","RYE"]}
+    state.confirmed.add("RYE")
+    screen = object()
+    stalled = Mock(return_value=(True, False, screen))
+    monkeypatch.setattr(bank_first, "_play_bank_first", stalled)
+    assert bank_first.play_bank_first(None, screen, [], state)[0]
+    assert state.fallback_reason is None
+    assert not bank_first.play_bank_first(None, screen, [], state)[0]
+    assert state.fallback_reason is not None
+    assert state.confirmed == {"RYE"}
+    assert not bank_first.play_bank_first(None, screen, [], state)[0]
+    assert stalled.call_count == 2
+    state.observe(43)
+    assert state.fallback_reason is not None
+    state.observe(44)
+    assert state.fallback_reason is None and state.stalled_scans == 0
+
+
+def test_bank_first_progress_resets_stall_and_exhaustion_falls_back():
+    state = BankFirstState()
+    state.observe(43)
+    state.entry = {"answers":["EVERY","RYE"]}
+    state.note_scan(False)
+    state.note_scan(True)
+    state.note_scan(False)
+    assert state.stalled_scans == 1 and state.fallback_reason is None
+    state.exhausted = True
+    state.note_scan(False)
+    assert "exhausted" in state.fallback_reason
+
+
+def test_runner_hands_off_to_geometry_in_same_scan(tmp_path):
+    from PIL import Image
+    from threading import Event
+    from unittest.mock import Mock, patch
+    from wordscaper.device import runner
+
+    frame = Image.new("RGB", (720,1561))
+    dictionary = tmp_path / "dictionary.txt"
+    dictionary.write_text("CAT\n", encoding="utf-8")
+    args = SimpleNamespace(dictionary=dictionary, answer_bank=None, max_words=0,
+                           max_solutions=25, tesseract_cmd=None)
+    native = Mock()
+    native.capture.return_value = frame
+    stop = Event()
+    hotkeys = Mock()
+    hotkeys.wait_to_start.return_value = True
+
+    def bank_first(native, frame, entries, state, **kwargs):
+        state.observe(43)
+        state.entry = {"answers":["CAT"]}
+        state.defer_to_geometry("simulated unreadable heading")
+        return False, False, frame
+
+    def regular(*a, **k):
+        stop.set()
+        raise runner.StopRequested()
+
+    geometry = Mock(side_effect=regular)
+    with patch.multiple(
+        runner, Hotkeys=Mock(return_value=hotkeys), DIAGNOSTICS=tmp_path/"diagnostics",
+        load_answer_bank=Mock(return_value=[]), detect_circled_close=Mock(return_value=None),
+        special_screen_hints=Mock(return_value=(False,False)),
+        word_drop_count=Mock(return_value=None), completion_level=Mock(return_value=None),
+        detect_level_button=Mock(return_value=None), pil_to_bgr=Mock(return_value=frame),
+        clear_popups=Mock(return_value=frame), play_bank_first=bank_first,
+        open_level_if_visible=Mock(return_value=(frame,None)), analyze_image=geometry,
+        wait_for_recovery=Mock(side_effect=lambda *a,**k:stop.set()),
+    ):
+        runner.run_interactive(native, args, stop)
+    geometry.assert_called_once()
+    native.swipe_points.assert_not_called()

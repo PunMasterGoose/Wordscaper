@@ -967,7 +967,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 finished = completion_level(frame, args.tesseract_cmd)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                if perpetual and attempt == 0 and finished is None else None)
-                if (bank_first_enabled and attempt == 0 and finished is None
+                if (bank_first_enabled and bank_first_state.fallback_reason is None
+                        and attempt == 0 and finished is None
                         and home_button is None and expected_next is None):
                     handled, progressed, frame = play_bank_first(
                         native, frame, entries, bank_first_state,
@@ -997,6 +998,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     # the ordinary solver to recover rather than wait forever.
                     print("Transition timeout; checking whether puzzle is still active.",flush=True)
                     expected_next = transition_since = None
+                    bank_first_state.defer_to_geometry("next-level transition timed out")
                 if finished is None and home_button is None and (attempt == 0 or attempt == 1):
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
@@ -1074,14 +1076,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # The numbered button was already rechecked and opened.
                         # Try the crossword first; unknown screens retain popup
                         # recovery on the next attempt.
-                if bank_first_enabled and bank_first_state.entry is not None:
-                    # An exact catalog match owns this level until a verified
-                    # transition, even if an animation hides the board.
-                    # Don't send it back into repeated full-grid OCR.
-                    if bank_first_state.exhausted:
-                        print("Bank-first: awaiting results or manual recovery; known-word retry budget exhausted.", flush=True)
-                    else:
-                        print("Bank-first: waiting for the matched level to stabilize; keeping pending answers.", flush=True)
+                if (bank_first_enabled and bank_first_state.entry is not None
+                        and bank_first_state.fallback_reason is None):
+                    # One transient recovery scan is allowed. The next
+                    # no-progress scan or exhausted retry budget hands off.
+                    print("Bank-first: waiting briefly for matched level to stabilize.", flush=True)
                     DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                     frame.save(DIAGNOSTICS / "bank_first_wait.png")
                     level_complete = True
@@ -1559,4 +1558,5 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # End the outer loop without returning from finally,
                         # which could suppress exceptions and warns on Python 3.14.
                         stop.set()
+
 

@@ -108,6 +108,27 @@ class BankFirstState:
     wheel: list = field(default_factory=list)
     attempts: dict[str, int] = field(default_factory=dict)
     completed: bool = False
+    stalled_scans: int = 0
+    fallback_reason: str | None = None
+
+    def defer_to_geometry(self, reason):
+        """Latch geometry mode for this level; a verified new level resets it."""
+        if self.entry is not None and self.fallback_reason is None:
+            self.fallback_reason = reason
+            print(f"Bank-first: {reason}; switching to verified crossword solver.", flush=True)
+
+    def note_scan(self, progressed):
+        """Bound retained catalog matches even when no swipe was attempted."""
+        if self.entry is None or self.completed or self.fallback_reason is not None:
+            return
+        if self.exhausted:
+            self.defer_to_geometry("known-word retry budget exhausted")
+        elif progressed:
+            self.stalled_scans = 0
+        else:
+            self.stalled_scans += 1
+            if self.stalled_scans >= 2:
+                self.defer_to_geometry("no confirmed progress after two scans")
 
     def pending(self):
         if self.entry is None or self.completed:
@@ -132,9 +153,22 @@ class BankFirstState:
         self.wheel.clear()
         self.attempts.clear()
         self.completed = False
+        self.stalled_scans = 0
+        self.fallback_reason = None
 
 
-def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
+def play_bank_first(native, frame, entries, state, **kwargs):
+    """Try catalog play, but hand off to geometry after a bounded stall."""
+    if state.fallback_reason is not None:
+        return False, False, frame
+    handled, progressed, latest = _play_bank_first(native, frame, entries, state, **kwargs)
+    state.note_scan(progressed)
+    if state.fallback_reason is not None:
+        return False, progressed, latest
+    return handled, progressed, latest
+
+
+def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     to_bgr, same_surface, build_path, completion_level, opened_level=None):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
@@ -170,6 +204,12 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.exhausted = True
         return False,False,frame
     state.exhausted = False
+    # If the heading was already unreadable in the matched reference, the
+    # pre-swipe comparison can never pass (even on an identical frame).
+    # Do not relax safety or hold this catalog match hostage.
+    if not same_header(reference, reference):
+        state.defer_to_geometry("in-game level heading is unreadable")
+        return False, False, frame
     print(f"Bank-first: Level {level} ({entry.get('pack')}) | "
           f"{len(pending)} known answers | lookup {time.perf_counter()-start:.2f}s.",flush=True)
     progress = False
@@ -233,3 +273,4 @@ def play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     state.exhausted = not bool(state.pending())
     print("Bank-first pass finished. Checking results or retrying unresolved known answers.",flush=True)
     return True,progress,latest
+
