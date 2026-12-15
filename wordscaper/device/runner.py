@@ -24,6 +24,7 @@ from wordscaper.vision.popups import clear_popups, detect_circled_close
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache
 from wordscaper.device.bank_first import BankFirstState, play_bank_first, same_identity
+from wordscaper.device.wheel_recovery import WheelRecoveryState, play_wheel_recovery
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
@@ -700,6 +701,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     bank_first_state = BankFirstState()
+    wheel_recovery_state = WheelRecoveryState()
     wheel_cache = WheelReadCache()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
@@ -729,6 +731,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 attempted_words.clear()
                 attempt_board = None
                 bank_first_state.reset()
+                wheel_recovery_state.reset()
                 if perpetual:
                     print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
@@ -760,6 +763,53 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     if cleared is not frame:
                         made_progress = True
+                        level_complete = True
+                        break
+                # A failed grid may still be a perfectly usable wheel.
+                # Resume its bounded candidate queue on the same physical
+                # board without restarting OCR, including on automatic scans.
+                if (bank_first_enabled and expected_next is None and not drop_session.active
+                        and wheel_recovery_state.reference is not None
+                        and wheel_recovery_state.matches(pil_to_bgr(frame),_same_play_surface)):
+                    if not wheel_recovery_state.pending():
+                        # The last accepted word may still be animating.
+                        # Allow a short navigation grace period before pausing.
+                        if wheel_recovery_state.exhausted_at is None:
+                            wheel_recovery_state.exhausted_at = time.monotonic()
+                        result_level = completion_level(frame,args.tesseract_cmd)
+                        if result_level is not None:
+                            wheel_recovery_state.completed = True
+                            wheel_recovery_state.level = result_level
+                            expected_next = result_level + 1
+                            level_complete = True
+                            break
+                        if time.monotonic()-wheel_recovery_state.exhausted_at < 2.0:
+                            wait_for_recovery(.20,lambda:hotkeys.guard(stop))
+                            level_complete = True
+                            break
+                        print("Wheel recovery exhausted legal candidates on the same board. "
+                              "Saved diagnostics; press F12 for a fresh attempt.",flush=True)
+                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                        frame.save(DIAGNOSTICS / "wheel_recovery_exhausted.png")
+                        (DIAGNOSTICS / "wheel_recovery_exhausted.json").write_text(json.dumps({
+                            "wheel":wheel_recovery_state.letters,
+                            "attempted":wheel_recovery_state.attempts,
+                            "confirmed":sorted(wheel_recovery_state.confirmed),
+                            "visible_completed":sorted(wheel_recovery_state.observed),
+                        },indent=2),encoding="utf-8")
+                        running = rescan_next = args._perpetual_active = False
+                        level_complete = True
+                        break
+                    handled, progressed, frame = play_wheel_recovery(
+                        native,frame,wheel_recovery_state,
+                        guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
+                        to_bgr=pil_to_bgr,same_surface=_same_play_surface,
+                        build_path=build_wheel_path,completion_level=completion_level,
+                    )
+                    made_progress = made_progress or progressed
+                    if handled:
+                        if wheel_recovery_state.completed:
+                            expected_next = wheel_recovery_state.level + 1
                         level_complete = True
                         break
                 # If both the physical wheel and known board still match,
@@ -814,6 +864,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 args._drop_session_active = True
                                 drop_reference,cached_drop_wheel = None,[]
                                 bank_first_state.reset()
+                                wheel_recovery_state.reset()
                                 transition_since = None
                                 made_progress = True
                                 print("Opening Special Puzzle: Word Drop.",flush=True)
@@ -1032,6 +1083,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                        if home_probe_done else None)
                 if finished is not None:
+                    wheel_recovery_state.reset()
                     active_signature = active_answer_bank = None
                     active_completed_words.clear()
                     verified_words.clear()
@@ -1085,6 +1137,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         made_progress = True
                         print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
                         bank_first_state.reset()
+                        wheel_recovery_state.reset()
                         if bank_first_enabled:
                             handled, progressed, frame = play_bank_first(
                                 native, frame, entries, bank_first_state,
@@ -1148,6 +1201,27 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 expected_next = bank_first_state.level + 1
                             level_complete = True
                             break
+                    # If the catalog and intersection solver cannot explain
+                    # a board or repeatedly fail to make progress, use the exact wheel and observed
+                    # physical tile locations instead. Do not require a
+                    # perfect catalog tile count or an impossible six-letter
+                    # slot on a five-letter wheel.
+                    if (bank_first_enabled and (not report["solutions"] or recovery_streak >= 2)
+                            and wheel_recovery_state.prepare(
+                                pil_to_bgr(frame),wheel,layout,entries,lexicon,
+                                drop_frequencies,level=report.get("level"))):
+                        handled, progressed, latest = play_wheel_recovery(
+                            native,frame,wheel_recovery_state,
+                            guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
+                            to_bgr=pil_to_bgr,same_surface=_same_play_surface,
+                            build_path=build_wheel_path,completion_level=completion_level,
+                        )
+                        made_progress = made_progress or progressed
+                        if handled:
+                            if wheel_recovery_state.completed:
+                                expected_next = wheel_recovery_state.level + 1
+                            level_complete = True
+                            break
                     if not report["solutions"] and attempt < 2:
                         failed_scan = (
                             report.get("letters"),
@@ -1208,6 +1282,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             if report is None or layout is None or wheel is None:
                 raise RuntimeError("Board analysis did not produce a result after retries.")
 
+            if report["solutions"]:
+                wheel_recovery_state.reset()
             matched_bank = report.get("answer_bank_match")
             if matched_bank is not None:
                 retry_lost_match = True
@@ -1615,6 +1691,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # End the outer loop without returning from finally,
                         # which could suppress exceptions and warns on Python 3.14.
                         stop.set()
+
 
 
 

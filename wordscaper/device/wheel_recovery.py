@@ -1,0 +1,195 @@
+"""Bounded, visually verified fallback for malformed grids or catalog variants."""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+import time
+
+import numpy as np
+
+from wordscaper.device.bank_first import (
+    board_anchors, complete_wheel, same_identity,
+    stable_new_squares, visible_green_squares,
+)
+from wordscaper.solver.answer_bank import completed_slot_words
+
+
+def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies):
+    """Use catalog/patterns as ordering hints, never as proof of completion."""
+    letters = "".join(sorted(letters.upper()))
+    available = Counter(letters)
+    known = {word.upper() for entry in entries
+             if "".join(sorted(str(entry.get("wheel","")).upper())) == letters
+             for word in entry.get("answers",[])
+             if 2 <= len(word) <= len(letters) and not (Counter(word.upper())-available)}
+    # Include two-letter words only when the actual scan/catalog suggests them.
+    min_length = 2 if (any(s.length == 2 for s in layout.slots)
+                       or any(len(w) == 2 for w in known)) else 3
+    candidates = known | {word for length in range(min_length,len(letters)+1)
+                          for word in lexicon.candidates(letters,length)}
+    observed = completed_slot_words(layout)
+    patterns = [tuple(layout.tiles[c].letter if layout.tiles[c].filled else None
+                      for c in slot.cells)
+                for slot in layout.slots if min_length <= slot.length <= len(letters)
+                and not all(layout.tiles[c].filled for c in slot.cells)]
+
+    def fits(word):
+        return any(len(p) == len(word) and all(a is None or a == b for a,b in zip(p,word))
+                   for p in patterns)
+
+    ranked = sorted(candidates,key=lambda w: (
+        w in observed, w not in known, not fits(w),
+        -frequencies.get(w,0), -len(w), w,
+    ))
+    return ranked,observed
+
+
+@dataclass
+class WheelRecoveryState:
+    level: int | None = None
+    letters: str = ""
+    reference: np.ndarray | None = field(default=None,repr=False)
+    wheel: list = field(default_factory=list)
+    anchors: list = field(default_factory=list,repr=False)
+    ranked: list[str] = field(default_factory=list)
+    observed: set[str] = field(default_factory=set)
+    attempts: dict[str,int] = field(default_factory=dict)
+    confirmed: set[str] = field(default_factory=set)
+    completed: bool = False
+    exhausted_at: float | None = None
+
+    def reset(self):
+        self.level = None
+        self.letters = ""
+        self.reference = None
+        self.wheel.clear()
+        self.anchors.clear()
+        self.ranked.clear()
+        self.observed.clear()
+        self.attempts.clear()
+        self.confirmed.clear()
+        self.completed = False
+        self.exhausted_at = None
+
+    def pending(self):
+        if self.completed:
+            return []
+        # One first pass through the plausible pool, then one bounded retry
+        # for unconfirmed words. Visible completed strings come last.
+        return sorted((w for w in self.ranked
+                       if w not in self.confirmed and self.attempts.get(w,0) < 2),
+                      key=lambda w:(w in self.observed,self.attempts.get(w,0)))
+
+    def matches(self,image,same_surface):
+        return (not self.completed and self.reference is not None
+                and bool(self.anchors) and same_identity(
+                    self,self.reference,image,same_surface))
+
+    def prepare(self,image,wheel,layout,entries,lexicon,frequencies,level=None):
+        if not complete_wheel(wheel,image) or len(layout.slots) < 2:
+            return False
+        anchors = board_anchors(layout)
+        if len(anchors) < 4:
+            return False
+        letters = "".join(sorted(g.letter for g in wheel))
+        # Preserve attempted words on a re-observed board when both the
+        # wheel and a majority of its physical tile locations still agree.
+        overlap = sum(any(abs(x-a) <= max(r,ar) and abs(y-b) <= max(r,ar)
+                          for a,b,ar in self.anchors) for x,y,r in anchors)
+        same = (self.reference is not None and self.letters == letters
+                and (self.level is None or level is None or self.level == level)
+                and overlap >= .60*max(len(anchors),len(self.anchors)))
+        if not same:
+            self.reset()
+        self.level = level if level is not None else self.level
+        self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
+        self.ranked,self.observed = rank_wheel_candidates(
+            letters,layout,entries,lexicon,frequencies)
+        if self.pending():
+            self.exhausted_at = None
+        if not same and self.ranked:
+            print(f"Wheel recovery: {letters} | {len(self.ranked)} legal candidates | "
+                  f"{len(anchors)} observed tile anchors. Catalog is a hint, not the answer authority.",
+                  flush=True)
+        return bool(self.ranked)
+
+
+def _anchored_squares(state,image):
+    """Only trust green progress at known physical grid positions."""
+    return [p for p in visible_green_squares(state,image)
+            if any(abs(p[0]-x) <= max(p[2],4*r)*.38
+                   and abs(p[1]-y) <= max(p[2],4*r)*.38
+                   for x,y,r in state.anchors)]
+
+
+def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
+                        same_surface,build_path,completion_level,limit=8):
+    """Try a bounded queue of dictionary words and confirm actual filled cells.
+
+    No guessed word, bonus-word animation, timeout or exhausted queue marks a
+    puzzle completed. Only a recognized completion screen can do that.
+    """
+    reference = to_bgr(frame)
+    if not state.matches(reference,same_surface):
+        return False,False,frame
+    pending = state.pending()[:limit]
+    if not pending:
+        return False,False,frame
+    progress = False
+    latest = frame
+    for word in pending:
+        guard()
+        before = native.capture()
+        image = to_bgr(before)
+        if not same_identity(state,reference,image,same_surface):
+            return True,progress,before
+        baseline = _anchored_squares(state,image)
+        state.attempts[word] = state.attempts.get(word,0)+1
+        print(f"Wheel recovery trying {word} ({state.attempts[word]}/2).",flush=True)
+        native.swipe_points(before,build_path(word,state.wheel),guard=guard)
+        deadline = time.monotonic()+1.5
+        latest = before
+        previous = None
+        accepted = False
+        next_completion_probe = 0.0
+        surface_visible = True
+        while time.monotonic() < deadline:
+            guard()
+            fresh = native.capture_fresh(latest,timeout=.25)
+            if fresh is None:
+                continue
+            latest = fresh
+            current = to_bgr(fresh)
+            squares = _anchored_squares(state,current)
+            surface_visible = same_identity(state,reference,current,same_surface,
+                                            squares=squares,verifying=True)
+            if not surface_visible:
+                if time.monotonic() >= next_completion_probe:
+                    finished = completion_level(fresh,tesseract_cmd)
+                    if finished is not None and (state.level is None or state.level == finished):
+                        state.level,state.completed = finished,True
+                        state.confirmed.add(word)
+                        print(f"Wheel recovery: Level {finished} complete.",flush=True)
+                        return True,True,fresh
+                    next_completion_probe = time.monotonic()+.25
+                previous = None
+                continue
+            if previous is not None and stable_new_squares(baseline,previous,squares,len(word)):
+                accepted = True
+                break
+            previous = squares
+        if accepted:
+            state.confirmed.add(word)
+            progress = True
+            reference = to_bgr(latest)
+            state.reference = reference
+            print(f"Wheel recovery confirmed {word}; new green grid cells.",flush=True)
+        else:
+            print(f"Wheel recovery: {word} not confirmed; moving on.",flush=True)
+            # Never swipe through a popup, animation or a new puzzle.
+            if not surface_visible or not same_identity(
+                state,reference,to_bgr(latest),same_surface
+            ):
+                return True,progress,latest
+        time.sleep(.04)
+    return True,progress,latest
