@@ -22,6 +22,7 @@ from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.results import collect_completion
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready)
@@ -426,58 +427,11 @@ def _skip_prompt_level(frame, tesseract_cmd=None):
     return None
 
 
-def collect_completion(frame, tesseract_cmd=None):
-    """Return (level, button center) only for numbered reward results."""
-    w,h = frame.size
-    if w >= h:
-        return None
-    # Locate the outlined central reward button, independently of its text.
-    x0,x1 = round(.26*w),round(.74*w)
-    y0,y1 = round(.70*h),round(.79*h)
-    crop = np.asarray(frame.crop((x0,y0,x1,y1)).convert("RGB"))
-    mask = (crop.min(axis=2)>210).astype(np.uint8)*255
-    contours,_ = cv2.findContours(mask,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
-    boxes = []
-    for contour in contours:
-        x,y,bw,bh = cv2.boundingRect(contour)
-        if (.27*w <= bw <= .40*w and .035*h <= bh <= .065*h
-                and 2.5 <= bw/bh <= 4.5
-                and abs(x0+x+bw/2-w/2) <= .035*w
-                and cv2.contourArea(contour)/(bw*bh) >= .80):
-            boxes.append((x,y,bw,bh))
-    if not boxes:
-        return None
-    x,y,bw,bh = max(boxes,key=lambda b:b[2]*b[3])
-    cmd = resolve_tesseract_cmd(tesseract_cmd,required=False)
-    if not cmd:
-        return None
-    pytesseract.pytesseract.tesseract_cmd = cmd
-
-    def read(mask,psm):
-        binary = cv2.copyMakeBorder(255-mask,12,12,12,12,
-                                    cv2.BORDER_CONSTANT,value=255)
-        return "".join(pytesseract.image_to_string(binary,config=f"--psm {psm}").upper().split())
-
-    px,py = round(bw*.12),round(bh*.20)
-    if read(mask[y+py:y+bh-py,x+px:x+bw-px],7) != "COLLECT":
-        return None
-    heading = np.asarray(frame.crop((round(.16*w),round(.16*h),
-                                     round(.84*w),round(.26*h))).convert("RGB"))
-    heading_mask = (heading.min(axis=2)>210).astype(np.uint8)*255
-    if not .025 < np.mean(heading_mask!=0) < .40:
-        return None
-    match = re.fullmatch(r"LEVEL([1-9]\d{0,5})COMPLETE",read(heading_mask,6))
-    if not match:
-        return None
-    return int(match.group(1)),(x0+x+bw//2,y0+y+bh//2)
-
-
 def completion_level(frame, tesseract_cmd=None):
-    level = _skip_prompt_level(frame,tesseract_cmd)
-    if level is not None:
-        return level
     reward = collect_completion(frame,tesseract_cmd)
-    return reward[0] if reward is not None else None
+    if reward is not None:
+        return reward[0]
+    return _skip_prompt_level(frame,tesseract_cmd)
 
 
 def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=None):
@@ -490,16 +444,20 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
         if cleared is current:
             return None  # blocked or unconfirmed popup; do not tap behind it
         current = cleared
-    if completion_level(current, tesseract_cmd) == level:
-        reward = collect_completion(current,tesseract_cmd)
+    reward = collect_completion(current,tesseract_cmd)
+    if reward is not None:
+        if reward[0] != level:
+            return None  # a changed results screen must be recognized anew
         guard()
-        if reward is not None and reward[0] == level:
-            native.tap(current,reward[1])
-            collected = True
-            print(f"Level {level} complete. Collected level reward.",flush=True)
-        elif reward is None:
-            native.tap(current, (current.width // 2, round(current.height * .80)))
-            print(f"Level {level} complete. Skipped the results animation.", flush=True)
+        native.tap(current,reward[1])
+        collected = True
+        print(f"Level {level} complete. Collected level reward.",flush=True)
+    elif _skip_prompt_level(current,tesseract_cmd) == level:
+        # Never use the skip coordinate merely because a reward heading
+        # was detected. The exact TAP TO SKIP prompt must be present.
+        guard()
+        native.tap(current, (current.width // 2, round(current.height * .80)))
+        print(f"Level {level} complete. Skipped the results animation.", flush=True)
     deadline = time.monotonic() + 8
     check_popup = time.monotonic() + 2.0
     while time.monotonic() < deadline:
