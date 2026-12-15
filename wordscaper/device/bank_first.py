@@ -254,7 +254,7 @@ def play_bank_first(native, frame, entries, state, **kwargs):
 
 def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     to_bgr, same_surface, build_path, completion_level, opened_level=None,
-                    observed_layout=None, observed_wheel=None):
+                    observed_layout=None, observed_wheel=None, wheel_cache=None):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
     No blind word confirmation: the same level must gain one or more stable
@@ -282,7 +282,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         if level is not None and not any(e.get("level") == level for e in entries):
             return False,False,frame
         wheel = (observed_wheel if observed_wheel is not None else
-                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd))
+                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache))
         if not complete_wheel(wheel,reference):
             return False,False,frame
         letters = "".join(sorted(g.letter for g in wheel))
@@ -336,13 +336,15 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         while True:
             guard()
             image = to_bgr(before)
-            if same_identity(state,reference,image,same_surface):
+            before_green = visible_green_squares(state,image) if state.anchors else None
+            if same_identity(state,reference,image,same_surface,squares=before_green):
                 break
             if time.monotonic() >= settle:
                 return True,progress,before
             time.sleep(.10)
             before = native.capture()
-        before_green = visible_green_squares(state,image)
+        if before_green is None:
+            before_green = visible_green_squares(state,image)
         state.attempted.add(word)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
@@ -351,6 +353,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         latest = before
         previous = None
         accepted = False
+        next_completion_probe = 0.0
         while time.monotonic() < deadline:
             guard()
             fresh = native.capture_fresh(latest,timeout=.30)
@@ -361,11 +364,13 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             current = to_bgr(fresh)
             squares = visible_green_squares(state,current)
             if not same_identity(state,reference,current,same_surface,squares=squares,verifying=True):
-                if completion_level(fresh,tesseract_cmd) == level:
-                    state.confirmed.add(word)
-                    state.exhausted = state.completed = True
-                    print(f"Bank-first: Level {level} complete.",flush=True)
-                    return True,True,fresh
+                if time.monotonic() >= next_completion_probe:
+                    if completion_level(fresh,tesseract_cmd) == level:
+                        state.confirmed.add(word)
+                        state.exhausted = state.completed = True
+                        print(f"Bank-first: Level {level} complete.",flush=True)
+                        return True,True,fresh
+                    next_completion_probe = time.monotonic()+.25
                 # Could be a transient animation or popup. Don't swipe again.
                 previous = None
                 continue
@@ -386,9 +391,11 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             # Never reuse coordinates after an unrecognized transition.
             if not same_identity(state,reference,to_bgr(latest),same_surface):
                 return True,progress,latest
-        time.sleep(.12)
+        time.sleep(.04 if accepted else .12)
     state.exhausted = not bool(state.pending())
-    print("Bank-first pass finished. Checking results or retrying unresolved known answers.",flush=True)
+    print(f"Bank-first pass finished in {time.perf_counter()-start:.2f}s. "
+          "Checking results or retrying unresolved known answers.",flush=True)
     return True,progress,latest
+
 
 

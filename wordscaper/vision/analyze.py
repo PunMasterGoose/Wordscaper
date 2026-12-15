@@ -551,6 +551,7 @@ def analyze_image(
     answer_bank_path: str | Path | None = "data/wordscapes_answers.json",
     answer_bank_override: dict | None = None,
     excluded_answers: set[str] | None = None,
+    wheel_cache=None,
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -581,7 +582,7 @@ def analyze_image(
     timings["fixed_letters"] = time.perf_counter() - started
 
     started = time.perf_counter()
-    wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd)
+    wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd, cache=wheel_cache)
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
         raise ValueError("No wheel letters were recognized. Check the screenshot and OCR setup.")
@@ -780,4 +781,5 @@ def analyze_screenshot(
         answer_bank_path=answer_bank_path,
     )
     return report
+
 

@@ -22,8 +22,8 @@ from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups, detect_circled_close
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
-from wordscaper.vision.wheel import detect_wheel_letters
-from wordscaper.device.bank_first import BankFirstState, play_bank_first
+from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache
+from wordscaper.device.bank_first import BankFirstState, play_bank_first, same_identity
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
@@ -534,9 +534,10 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
     return None
 
 
-def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None):
+def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None,
+                          already_scanned=False):
     """Tap a recognized level button once and wait for its label to vanish."""
-    if button is None:
+    if button is None and not already_scanned:
         button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
     if button is None:
         return frame, None
@@ -648,7 +649,7 @@ def catalog_next_level(entry, accounted):
 
 def recovery_delay(streak):
     """Fast recovery from animation, bounded polling on unknown screens."""
-    return min(15.0, .5 * 2 ** min(max(streak - 1, 0), 5))
+    return min(3.0, .35 * 2 ** min(max(streak - 1, 0), 4))
 
 
 def wait_for_recovery(seconds, guard):
@@ -699,6 +700,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     bank_first_state = BankFirstState()
+    wheel_cache = WheelReadCache()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
     cached_drop_wheel = []
@@ -739,6 +741,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             capture_started = time.perf_counter()
             capture_seconds = 0.0
             report = layout = wheel = None
+            previous_failed_scan = None
             level_complete = False
             if expected_next is not None and transition_since is None:
                 transition_since = time.monotonic()
@@ -750,7 +753,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # Check the exact circled close control before OCR of a
                 # dimmed level button, Word Drop, or bank-first wheel. This
                 # runs only on a fresh navigation/recovery scan, not a swipe.
-                if perpetual and attempt == 0 and detect_circled_close(frame) is not None:
+                if perpetual and detect_circled_close(frame) is not None:
                     cleared = clear_popups(
                         native, frame, guard=lambda:hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,
@@ -759,9 +762,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         made_progress = True
                         level_complete = True
                         break
+                # If both the physical wheel and known board still match,
+                # this is regular play, not a special puzzle or navigation.
+                # Do not launch unrelated OCR subprocesses on that frame.
+                verified_regular = bool(
+                    perpetual and expected_next is None and not drop_session.active
+                    and bank_first_state.entry is not None and bank_first_state.reference is not None
+                    and same_identity(bank_first_state,bank_first_state.reference,
+                                      pil_to_bgr(frame),_same_play_surface)
+                )
                 # Special puzzles have no crossword. Route them before
                 # normal completion, popup and grid detection.
-                if perpetual and attempt == 0:
+                if perpetual and attempt == 0 and not verified_regular:
                     wooden, green_entry = special_screen_hints(frame)
                     home_button = None
                     # Check the heading on every scan. The wood-color cue is
@@ -964,17 +976,20 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     # never suppress the regular level and crossword detectors.
                     if (wooden or green_entry) and home_button is None:
                         print("Special-screen colors without confirmed labels; checking regular level.", flush=True)
-                finished = completion_level(frame, args.tesseract_cmd)
+                finished = None if verified_regular else completion_level(frame, args.tesseract_cmd)
+                home_probe_done = bool(perpetual and attempt == 0 and finished is None and not verified_regular)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
-                               if perpetual and attempt == 0 and finished is None else None)
+                               if home_probe_done else None)
                 if (bank_first_enabled and bank_first_state.fallback_reason is None
                         and attempt == 0 and finished is None
                         and home_button is None and expected_next is None):
+                    probe_frame = frame
                     handled, progressed, frame = play_bank_first(
                         native, frame, entries, bank_first_state,
                         guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
                         to_bgr=pil_to_bgr, same_surface=_same_play_surface,
                         build_path=build_wheel_path, completion_level=completion_level,
+                        wheel_cache=wheel_cache,
                     )
                     made_progress = made_progress or progressed
                     if handled:
@@ -983,6 +998,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             expected_next = bank_first_state.level + 1
                         level_complete = True
                         break
+                    if frame is not probe_frame:
+                        # The bank pass may have captured a changed surface.
+                        # No navigation decision from the old frame is reusable.
+                        verified_regular = False
+                        finished = completion_level(frame,args.tesseract_cmd)
+                        home_probe_done = finished is None
+                        home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
+                                       if home_probe_done else None)
                 if expected_next is not None and finished is None and home_button is None:
                     # Never reconstruct a disappearing crossword on every
                     # transition frame. Poll fast, with occasional popup OCR.
@@ -999,14 +1022,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     print("Transition timeout; checking whether puzzle is still active.",flush=True)
                     expected_next = transition_since = None
                     bank_first_state.defer_to_geometry("next-level transition timed out")
-                if finished is None and home_button is None and (attempt == 0 or attempt == 1):
+                if finished is None and home_button is None and attempt == 0 and not verified_regular:
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd)
                     if cleared is not frame:
                         frame = cleared
                         finished = completion_level(frame, args.tesseract_cmd)
+                        home_probe_done = finished is None
                         home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
-                                       if finished is None else None)
+                                       if home_probe_done else None)
                 if finished is not None:
                     active_signature = active_answer_bank = None
                     active_completed_words.clear()
@@ -1018,15 +1042,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         native, finished, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,
                     )
+                    home_probe_done, home_button = False, None
                     if frame is None or args.max_words != 0:
                         if frame is not None:
                             print(f"Press F12 to open LEVEL {finished + 1}.", flush=True)
                         level_complete = True
                         break
-                elif attempt == 0 and automatic_rescan:
-                    button = home_button or detect_level_button(
+                elif attempt == 0 and automatic_rescan and not verified_regular:
+                    button = home_button if home_probe_done else detect_level_button(
                         pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd
                     )
+                    home_probe_done, home_button = True, button
                     if (button is not None and expected_next is not None
                             and button.level != expected_next):
                         print(f"Unexpected LEVEL {button.level}; waiting for LEVEL {expected_next}.", flush=True)
@@ -1036,10 +1062,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         print(f"Next level button: LEVEL {button.level}. Press F12 to open.", flush=True)
                         level_complete = True
                         break
-                if attempt == 0 or finished is not None:
+                if (attempt == 0 or finished is not None) and not verified_regular:
                     frame, opened_level = open_level_if_visible(
                         native, frame, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd, button=home_button,
+                        already_scanned=home_probe_done,
                     )
                     if finished is not None and opened_level is None:
                         print("Next level button changed. Press F12 to rescan.", flush=True)
@@ -1064,7 +1091,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
                                 to_bgr=pil_to_bgr, same_surface=_same_play_surface,
                                 build_path=build_wheel_path, completion_level=completion_level,
-                                opened_level=opened_level,
+                                opened_level=opened_level, wheel_cache=wheel_cache,
                             )
                             made_progress = made_progress or progressed
                             if handled:
@@ -1099,7 +1126,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         lexicon=lexicon,
                         answer_bank_path=args.answer_bank,
                         answer_bank_override=active_answer_bank,
-                        excluded_answers=verified_words,
+                        excluded_answers=verified_words, wheel_cache=wheel_cache,
                     )
                     # The regular scan may have read a better wheel than the
                     # initial bank-first probe. Reuse those observations once
@@ -1112,7 +1139,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
                             to_bgr=pil_to_bgr, same_surface=_same_play_surface,
                             build_path=build_wheel_path, completion_level=completion_level,
-                            observed_layout=layout, observed_wheel=wheel,
+                            observed_layout=layout, observed_wheel=wheel, wheel_cache=wheel_cache,
                         )
                         made_progress = made_progress or progressed
                         if handled or progressed:
@@ -1122,6 +1149,16 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             level_complete = True
                             break
                     if not report["solutions"] and attempt < 2:
+                        failed_scan = (
+                            report.get("letters"),
+                            tuple((t.get("row"),t.get("col"),t.get("filled"),t.get("letter"))
+                                  for t in report.get("grid",{}).get("tiles",[])),
+                            tuple(report.get("contradictions",[])),
+                        )
+                        if failed_scan == previous_failed_scan:
+                            print("Same unresolved scan twice; avoiding a third identical OCR pass.",flush=True)
+                            break
+                        previous_failed_scan = failed_scan
                         print(
                             f"Crossword scan has no consistent fill; retrying fresh capture "
                             f"({attempt + 2}/3)...", flush=True,
@@ -1578,6 +1615,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # End the outer loop without returning from finally,
                         # which could suppress exceptions and warns on Python 3.14.
                         stop.set()
+
 
 
 

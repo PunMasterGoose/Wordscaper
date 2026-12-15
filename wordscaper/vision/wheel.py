@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+from time import monotonic
 from pathlib import Path
 
 import cv2
@@ -22,6 +24,32 @@ class WheelLetter:
     @property
     def center(self) -> tuple[int, int]:
         return (self.x + self.width // 2, self.y + self.height // 2)
+
+
+class WheelReadCache:
+    """Per-session reuse only when every pixel of the wheel ROI is unchanged."""
+    def __init__(self):
+        self.reads = {}
+
+    @staticmethod
+    def key(image, cmd):
+        h,w = image.shape[:2]
+        roi = image[round(.55*h):round(.96*h),round(.17*w):round(.83*w)]
+        return (image.shape,cmd,sha256(roi.tobytes()).digest())
+
+    def get(self,key):
+        item = self.reads.get(key)
+        if item is not None and monotonic()-item[0] <= 12:
+            return list(item[1])
+        return None
+
+    def put(self,key,letters):
+        # Exact-pixel caching is useful for repeat recovery, but never cache
+        # low-confidence or empty scans.
+        if 3 <= len(letters) <= 8 and all((g.confidence or 0) >= 55 for g in letters):
+            if len(self.reads) >= 4 and key not in self.reads:
+                self.reads.pop(next(iter(self.reads)))
+            self.reads[key] = (monotonic(),tuple(letters))
 
 
 def _wheel_region_mask(image: np.ndarray, center_y_ratio: float = 0.72) -> np.ndarray:
@@ -90,6 +118,12 @@ def _letter_components(
     wheel_mask = _wheel_region_mask(image, center_y_ratio)
 
     polarity = _wheel_text_polarity(gray, center_y_ratio)
+    cx,cy = int(width*.50),int(height*center_y_ratio)
+    rx,ry = int(width*.29),int(height*.145)
+    x0,x1 = max(0,cx-rx-2),min(width,cx+rx+3)
+    y0,y1 = max(0,cy-ry-2),min(height,cy+ry+3)
+    gray = gray[y0:y1,x0:x1]
+    wheel_mask = wheel_mask[y0:y1,x0:x1]
     values = (
         (35, 45, 55, 65, 75, 85, 95, 105, 115)
         if polarity == "dark"
@@ -106,6 +140,7 @@ def _letter_components(
         count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
         for index in range(1, count):
             x, y, box_width, box_height, area = stats[index]
+            x,y = x+x0,y+y0
             if not (max(8, 0.012 * width) <= box_width <= 0.18 * width):
                 continue
             if not (0.040 * height <= box_height <= 0.10 * height):
@@ -141,7 +176,7 @@ def _letter_components(
     # A color-space pass recovers glyphs whose strokes were fragmented by
     # global grayscale thresholding. Keep the same selected polarity so
     # opposite-polarity forest texture cannot become phantom glyphs.
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(image[y0:y1,x0:x1], cv2.COLOR_BGR2HSV)
     _, saturation, value = cv2.split(hsv)
     color_mask = (
         (value < 100) & (saturation < 90)
@@ -158,6 +193,7 @@ def _letter_components(
     count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
     for index in range(1, count):
         x, y, box_width, box_height, area = stats[index]
+        x,y = x+x0,y+y0
         if not (max(8, 0.012 * width) <= box_width <= 0.18 * width):
             continue
         if not (0.032 * height <= box_height <= 0.10 * height):
@@ -213,26 +249,34 @@ def _read_single_glyph(
     )
     # Evaluate both Otsu polarities with both single-glyph segmentation modes.
     # Majority support avoids a single high-confidence but incorrect reading.
-    variants = [otsu, cv2.bitwise_not(otsu)]
+    inverse = cv2.bitwise_not(otsu)
     votes: dict[str, list[float]] = {}
-    for variant in variants:
-        for psm in (10, 13):
-            data = pytesseract.image_to_data(
-                variant,
-                config=(
-                    f"--psm {psm} "
-                    "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                ),
-                output_type=pytesseract.Output.DICT,
-            )
-            for text, confidence in zip(data["text"], data["conf"]):
-                value = text.strip().upper()
-                try:
-                    score = float(confidence)
-                except (TypeError, ValueError):
-                    continue
-                if len(value) == 1 and value.isalpha() and score >= min_confidence:
-                    votes.setdefault(value, []).append(score)
+    passes = ((otsu,10),(inverse,13),(otsu,13),(inverse,10))
+    strong_votes = []
+    for index,(variant,psm) in enumerate(passes):
+        data = pytesseract.image_to_data(
+            variant,
+            config=(
+                f"--psm {psm} "
+                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            ),
+            output_type=pytesseract.Output.DICT,
+        )
+        pass_votes = []
+        for text, confidence in zip(data["text"], data["conf"]):
+            value = text.strip().upper()
+            try:
+                score = float(confidence)
+            except (TypeError, ValueError):
+                continue
+            if len(value) == 1 and value.isalpha() and score >= min_confidence:
+                votes.setdefault(value, []).append(score)
+                pass_votes.append((value,score))
+        strong_votes.append(pass_votes[0] if len(pass_votes) == 1 and pass_votes[0][1] >= 80 else None)
+        if index == 1 and strong_votes[0] is not None and strong_votes[1] is not None:
+            a,b = strong_votes[:2]
+            if a[0] == b[0]:
+                return a[0],max(a[1],b[1])
 
     if not votes:
         return None
@@ -254,13 +298,13 @@ def _read_glyph_batch(
     boxes: list[tuple[int, int, int, int]],
     *,
     min_confidence: float = 25.0,
-) -> list[tuple[str, float]] | None:
+) -> list[tuple[str, float] | None] | None:
     """Read isolated wheel glyphs in one Tesseract process.
 
     One glyph is placed on each row of a contact sheet. The narrow uppercase I
     is recognized geometrically, while Tesseract reads the remaining glyphs
-    together. If segmentation is ambiguous, the caller falls back to the
-    slower per-glyph voting path.
+    together. Row positions retain successful reads even when a row fails;
+    only that missing or ambiguous glyph needs individual voting.
     """
     height, width = image.shape[:2]
     results: list[tuple[str, float] | None] = [None] * len(boxes)
@@ -281,7 +325,7 @@ def _read_glyph_batch(
             max(0, x - pad):min(width, x + box_width + pad),
         ]
         if crop.size == 0:
-            return None
+            continue
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         _, threshold = cv2.threshold(
             gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
@@ -290,7 +334,7 @@ def _read_glyph_batch(
             threshold = cv2.bitwise_not(threshold)
         foreground = cv2.findNonZero(255 - threshold)
         if foreground is None:
-            return None
+            continue
         bx, by, bw, bh = cv2.boundingRect(foreground)
         glyph = threshold[by:by + bh, bx:bx + bw]
         scale = min(100 / max(1, bh), 100 / max(1, bw))
@@ -302,7 +346,7 @@ def _read_glyph_batch(
         pending.append((index, resized))
 
     if not pending:
-        return [item for item in results if item is not None]
+        return results
 
     cell_width, cell_height, gap = 160, 140, 18
     sheet = np.full(
@@ -323,32 +367,33 @@ def _read_glyph_batch(
         ),
         output_type=pytesseract.Output.DICT,
     )
-    readings: list[tuple[int, str, float]] = []
-    for token, confidence, top in zip(
-        data["text"], data["conf"], data["top"]
-    ):
+    # Each row has a known vertical extent. A missing/merged OCR token
+    # cannot shift all later letters onto the wrong physical coordinates.
+    readings = {}
+    pitch = cell_height+gap
+    for token,confidence,top in zip(data["text"],data["conf"],data["top"]):
         value = "".join(char for char in token.strip().upper() if char.isalpha())
         try:
-            score = float(confidence)
-        except (TypeError, ValueError):
+            score,y = float(confidence),int(top)
+        except (TypeError,ValueError):
             continue
-        if len(value) == 1 and score >= min_confidence:
-            readings.append((int(top), value, score))
+        row = y//pitch
+        if (0 <= row < len(pending) and 0 <= y-row*pitch < cell_height
+                and len(value) == 1 and score >= min_confidence):
+            readings.setdefault(row,[]).append((value,score))
+    for row,(index,_) in enumerate(pending):
+        found = readings.get(row,[])
+        if len(found) == 1:
+            results[index] = found[0]
+    return results
 
-    readings.sort(key=lambda item: item[0])
-    if len(readings) != len(pending):
-        return None
-    for (index, _), (_, letter, confidence) in zip(pending, readings):
-        results[index] = (letter, confidence)
-    if any(item is None for item in results):
-        return None
-    return [item for item in results if item is not None]
 
 
 def detect_wheel_letters(
     source: str | Path | np.ndarray,
     *,
     tesseract_cmd: str | None = None,
+    cache: WheelReadCache | None = None,
 ) -> list[WheelLetter]:
     """Segment and OCR each individual wheel letter, preserving duplicates.
 
@@ -367,6 +412,11 @@ def detect_wheel_letters(
 
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
+    cache_key = cache.key(image,resolved_tesseract) if cache is not None else None
+    if cache is not None:
+        prior = cache.get(cache_key)
+        if prior is not None:
+            return prior
 
     # The wheel shifts vertically with the game layout. Its central disc is
     # dark in the classic theme and pale in the forest theme, so sample the
@@ -379,6 +429,8 @@ def detect_wheel_letters(
     ]
     preferred_center = 0.755 if float(np.median(probe)) > 150 else 0.72
     alternatives: list[list[WheelLetter]] = []
+    batch_cache = {}
+    glyph_cache = {}
     centers = (preferred_center, 0.72 if preferred_center == 0.755 else 0.755, 0.79)
     for center_y_ratio in centers:
         # Banner-free layouts move the whole wheel down by roughly 7% of
@@ -386,12 +438,22 @@ def detect_wheel_letters(
         if center_y_ratio == 0.79 and any(len(items) >= 5 for items in alternatives):
             break
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
-        recognized_items = _read_glyph_batch(image, boxes)
-        if recognized_items is None:
-            # Preserve the proven multi-pass reader as a safety fallback.
-            recognized_items = [
-                _read_single_glyph(image, box) for box in boxes
-            ]
+        # Identical components from overlapping vertical masks are the
+        # very same pixels. OCR them once per frame.
+        key = tuple(boxes)
+        if key not in batch_cache:
+            recognized_items = _read_glyph_batch(image,boxes)
+            if recognized_items is None or len(recognized_items) != len(boxes):
+                recognized_items = [None]*len(boxes)
+            else:
+                recognized_items = list(recognized_items)
+            for i,box in enumerate(boxes):
+                if recognized_items[i] is None:
+                    if box not in glyph_cache:
+                        glyph_cache[box] = _read_single_glyph(image,box)
+                    recognized_items[i] = glyph_cache[box]
+            batch_cache[key] = recognized_items
+        recognized_items = batch_cache[key]
         letters: list[WheelLetter] = []
         for (x, y, box_width, box_height), recognized in zip(boxes, recognized_items):
             if recognized is None:
@@ -407,10 +469,14 @@ def detect_wheel_letters(
     # three valid glyphs. A five-letter wheel can be partially clipped by a
     # slightly misplaced ellipse, and the second estimate may recover the
     # missing outer letters. Compare both complete candidate sets.
-    return max(
+    best = max(
         alternatives,
         key=lambda items: (
             len(items),
             sum(item.confidence or 0.0 for item in items),
         ),
     )
+    if cache is not None:
+        cache.put(cache_key,best)
+    return best
+

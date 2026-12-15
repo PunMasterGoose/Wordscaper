@@ -151,3 +151,75 @@ def test_wide_wheel_glyph_is_not_dropped():
     cv2.fillPoly(image,[pts],(0,0,0))
     boxes = _letter_components(image,center_y_ratio=.72)
     assert any(w >= 110 and abs(x+w/2-215)<10 for x,y,w,h in boxes)
+
+
+
+def test_batch_missing_row_keeps_other_glyph_coordinates(monkeypatch):
+    import wordscaper.vision.wheel as wheel
+    image = np.full((700,720,3),235,np.uint8)
+    boxes = [(100+110*i,250,65,85) for i in range(4)]
+    for x,y,w,h in boxes:
+        image[y+5:y+h-5,x+5:x+w-5] = 0
+    monkeypatch.setattr(wheel.pytesseract,"image_to_data",lambda *a,**k:{
+        "text":["G","S","T"],"conf":["90","92","93"],"top":["10","326","484"],
+    })
+    assert wheel._read_glyph_batch(image,boxes) == [
+        ("G",90.0),None,("S",92.0),("T",93.0),
+    ]
+
+
+def test_overlapping_wheel_masks_retry_only_missing_letter(monkeypatch):
+    import wordscaper.vision.wheel as wheel
+    from unittest.mock import Mock
+
+    image = np.full((1561,720,3),200,np.uint8)
+    boxes = [(50+i*75,1000,60,80) for i in range(5)]
+    batch = Mock(return_value=[("G",90.0),None,("O",90.0),("S",90.0),("T",90.0)])
+    single = Mock(return_value=("H",90.0))
+    monkeypatch.setattr(wheel,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    monkeypatch.setattr(wheel,"_letter_components",lambda *a,**k:boxes)
+    monkeypatch.setattr(wheel,"_read_glyph_batch",batch)
+    monkeypatch.setattr(wheel,"_read_single_glyph",single)
+    found = wheel.detect_wheel_letters(image)
+    assert "".join(g.letter for g in found) == "GHOST"
+    assert batch.call_count == 1
+    single.assert_called_once_with(image,boxes[1])
+
+
+def test_exact_wheel_cache_retains_only_unchanged_roi(monkeypatch):
+    import wordscaper.vision.wheel as wheel
+    from unittest.mock import Mock
+    image = np.full((1561,720,3),200,np.uint8)
+    boxes = [(50+i*75,1000,60,80) for i in range(5)]
+    batch = Mock(return_value=[(c,91.0) for c in "GHOST"])
+    monkeypatch.setattr(wheel,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
+    monkeypatch.setattr(wheel,"_letter_components",lambda *a,**k:boxes)
+    monkeypatch.setattr(wheel,"_read_glyph_batch",batch)
+    cache = wheel.WheelReadCache()
+    first = wheel.detect_wheel_letters(image,cache=cache)
+    assert batch.call_count == 1
+    # Outside the entire possible wheel region, a new animation is irrelevant.
+    image[50,50] = 0
+    assert wheel.detect_wheel_letters(image,cache=cache) == first
+    assert batch.call_count == 1
+    image[700+400,360] = 0
+    wheel.detect_wheel_letters(image,cache=cache)
+    assert batch.call_count == 2
+
+
+def test_single_glyph_stops_after_two_strong_independent_votes(monkeypatch):
+    import wordscaper.vision.wheel as wheel
+    from unittest.mock import Mock
+    image = np.full((1561,720,3),220,np.uint8)
+    box = (210,1100,65,85)
+    image[1110:1170,222:260] = 0
+    read = Mock(return_value={"text":["E"],"conf":["92"]})
+    monkeypatch.setattr(wheel.pytesseract,"image_to_data",read)
+    assert wheel._read_single_glyph(image,box) == ("E",92.0)
+    assert read.call_count == 2
+    assert "--psm 10" in read.call_args_list[0].kwargs["config"]
+    assert "--psm 13" in read.call_args_list[1].kwargs["config"]
+    read.reset_mock()
+    read.side_effect = [{"text":[c],"conf":["90"]} for c in "EFEE"]
+    assert wheel._read_single_glyph(image,box)[0] == "E"
+    assert read.call_count == 4

@@ -391,3 +391,69 @@ def test_runner_reuses_failed_solver_observation_before_retry(tmp_path):
         runner.run_interactive(native,args,stop)
     assert len(calls) == 2
     regular.assert_called_once()
+
+
+
+def test_verified_regular_recovery_skips_special_and_navigation_ocr(tmp_path):
+    from PIL import Image
+    from threading import Event
+    from unittest.mock import Mock, patch
+    from wordscaper.device import runner
+
+    frame = Image.new("RGB",(720,1561))
+    dictionary = tmp_path/"dictionary.txt"
+    dictionary.write_text("CAT\n",encoding="utf-8")
+    args = SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                           tesseract_cmd=None)
+    native = Mock()
+    native.capture.return_value = frame
+    stop = Event()
+    hotkeys = Mock()
+    hotkeys.wait_to_start.return_value = True
+    calls = []
+
+    def bank_first(native,frame,entries,state,**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            state.observe(43)
+            state.entry = {"level":43,"answers":["CAT"]}
+            state.reference = frame
+        else:
+            stop.set()
+        return True,False,frame
+
+    hints=Mock(return_value=(False,False))
+    button=Mock(return_value=None)
+    completion=Mock(return_value=None)
+    with patch.multiple(
+        runner,Hotkeys=Mock(return_value=hotkeys),DIAGNOSTICS=tmp_path/"diagnostics",
+        load_answer_bank=Mock(return_value=[]),detect_circled_close=Mock(return_value=None),
+        special_screen_hints=hints,word_drop_count=Mock(return_value=None),
+        completion_level=completion,detect_level_button=button,pil_to_bgr=Mock(return_value=frame),
+        same_identity=Mock(return_value=True),play_bank_first=bank_first,
+        wait_for_recovery=Mock(return_value=None),
+    ):
+        runner.run_interactive(native,args,stop)
+    assert len(calls) == 2
+    hints.assert_called_once()
+    completion.assert_called_once()
+    button.assert_called_once()
+
+
+def test_known_absent_home_button_is_not_ocr_read_again():
+    from PIL import Image
+    from unittest.mock import Mock,patch
+    from wordscaper.device import runner
+    frame=Image.new("RGB",(720,1561))
+    native=Mock()
+    with patch.object(runner,"detect_level_button") as detect:
+        result=runner.open_level_if_visible(native,frame,guard=lambda:None,already_scanned=True)
+    assert result == (frame,None)
+    detect.assert_not_called()
+    native.tap.assert_not_called()
+
+
+def test_recovery_backoff_remains_bounded():
+    from wordscaper.device import runner
+    assert runner.recovery_delay(1) < .5
+    assert runner.recovery_delay(100) <= 3
