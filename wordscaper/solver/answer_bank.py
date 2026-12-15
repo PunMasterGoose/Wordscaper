@@ -51,6 +51,33 @@ def _read_bank(file_path, modified, size):
     return tuple(entries)
 
 
+def near_catalog_entry(entries, letters, layout, level=None):
+    """Identify a unique catalog board without demanding perfect grid OCR.
+
+    When a level number is unavailable, the wheel must identify one catalog
+    entry globally, and the visible tile/slot counts must independently agree.
+    This is a hint for verified recovery, never proof of a completed word.
+    """
+    wheel = "".join(sorted(letters.upper()))
+    matches = [entry for entry in entries
+               if entry.get("catalog") and entry.get("wheel") == wheel
+               and (level is None or entry.get("level") == level)]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    if (abs(layout.occupied_count - entry["tile_count"]) > 2
+            or abs(len(layout.slots) - len(entry["answers"])) > 1):
+        return None
+    if level is None:
+        if not completed_slot_words(layout) <= set(entry["answers"]):
+            return None
+        observed = Counter(slot.length for slot in layout.slots)
+        expected = Counter(map(len, entry["answers"]))
+        if sum((observed-expected).values()) + sum((expected-observed).values()) > 4:
+            return None
+    return entry
+
+
 def _match_payload(puzzle: dict, answers: list[str], remaining: list[str]) -> dict:
     return {
         "id": puzzle.get("id"),
@@ -168,3 +195,4 @@ def match_answer_bank(
         return None
     _, puzzle, answers, remaining = best[0]
     return _match_payload(puzzle, answers, remaining)
+

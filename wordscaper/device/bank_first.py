@@ -10,6 +10,8 @@ import numpy as np
 
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.grid import detect_grid
+from wordscaper.solver.answer_bank import near_catalog_entry
 
 
 def exact_catalog_entry(entries, level, wheel):
@@ -34,7 +36,17 @@ def complete_wheel(wheel, image):
     points = np.array([g.center for g in wheel], dtype=float)
     if len(set(map(tuple, points))) != len(points):
         return False
-    center = points.mean(axis=0)
+    # Fit the circle rather than averaging glyph centers: the average
+    # shifts toward an incomplete wheel and hides its oversized angular gap.
+    origin = points.mean(axis=0)
+    relative = points-origin
+    fit, _, rank, _ = np.linalg.lstsq(
+        np.column_stack((2*relative, np.ones(len(points)))),
+        np.sum(relative**2, axis=1), rcond=None,
+    )
+    if rank < 3:
+        return False
+    center = origin+fit[:2]
     if abs(center[0]/w-.5) > .065 or not .64 < center[1]/h < .85:
         return False
     offset = points-center
@@ -97,6 +109,71 @@ def stable_new_squares(before, first, second, max_new):
                    and .75 <= q[2]/p[2] <= 1.25 for q in a) for p in b)
 
 
+def board_anchors(layout):
+    """Retain observed tile patches, without assuming any slot arrangement."""
+    return [(int(t.center[0]), int(t.center[1]),
+             max(3, min(t.width,t.height)//4))
+            for t in layout.tiles.values()]
+
+
+def same_board(reference, current, anchors, squares=()):
+    """Confirm the physical play surface despite changed crossword colors.
+
+    Fresh frames must retain most observed tile faces at the same positions.
+    A verified saturated-green square may replace a previously pale face.
+    This does not depend on OCR of the level heading or a perfect grid.
+    """
+    if reference.shape != current.shape or len(anchors) < 4:
+        return False
+    height,width = current.shape[:2]
+    matched = 0
+    for x,y,r in anchors:
+        if not (r <= x < width-r and r <= y < height-r):
+            continue
+        a = reference[y-r:y+r:2,x-r:x+r:2].astype(np.int16)
+        b = current[y-r:y+r:2,x-r:x+r:2].astype(np.int16)
+        if np.mean(np.abs(a-b)) <= 22 or any(
+            abs(x-gx) <= size*.35 and abs(y-gy) <= size*.35
+            and .5 <= size/(4*r) <= 1.7
+            for gx,gy,size in squares
+        ):
+            matched += 1
+    return matched >= max(4, int(np.ceil(len(anchors)*.65)))
+
+
+def visible_green_squares(state, image):
+    """Combine contour detection with actual tile-face samples on anchored boards.
+
+    Adjacent green cells can merge into a non-square contour; count the
+    individual observed tile centers anyway, using their central color.
+    """
+    squares = list(green_squares(image))
+    h,w = image.shape[:2]
+    for x,y,r in state.anchors:
+        if not (r <= x < w-r and r <= y < h-r):
+            continue
+        patch = image[y-r:y+r:2,x-r:x+r:2].astype(np.int16)
+        b,g,red = patch[:,:,0],patch[:,:,1],patch[:,:,2]
+        if np.mean((g >= 140) & (g-b >= 35) & (g-red >= 35)) < .45:
+            continue
+        if not any(abs(x-gx) <= max(size,4*r)*.38 and
+                   abs(y-gy) <= max(size,4*r)*.38 for gx,gy,size in squares):
+            squares.append((x,y,4*r))
+    return squares
+
+
+def same_identity(state, reference, current, same_surface, *, squares=None,
+                  verifying=False):
+    # Preserve the existing heading check during animations on normal
+    # numbered boards. Headerless boards need both physical anchors.
+    if (not verifying or state.anchors) and not same_surface(reference,current,state.wheel,None):
+        return False
+    if state.anchors:
+        return same_board(reference,current,state.anchors,
+                          visible_green_squares(state,current) if squares is None else squares)
+    return same_header(reference,current)
+
+
 @dataclass
 class BankFirstState:
     level: int | None = None
@@ -106,6 +183,7 @@ class BankFirstState:
     entry: dict | None = None
     reference: np.ndarray | None = field(default=None, repr=False)
     wheel: list = field(default_factory=list)
+    anchors: list = field(default_factory=list, repr=False)
     attempts: dict[str, int] = field(default_factory=dict)
     completed: bool = False
     stalled_scans: int = 0
@@ -122,6 +200,11 @@ class BankFirstState:
         if self.entry is None or self.completed or self.fallback_reason is not None:
             return
         if self.exhausted:
+            # The last accepted word normally opens the results screen.
+            # Preserve a successful pass so the runner can enter navigation.
+            if progressed and set(w.upper() for w in self.entry["answers"]) <= self.confirmed:
+                self.stalled_scans = 0
+                return
             self.defer_to_geometry("known-word retry budget exhausted")
         elif progressed:
             self.stalled_scans = 0
@@ -151,6 +234,7 @@ class BankFirstState:
         self.exhausted = False
         self.entry = self.reference = None
         self.wheel.clear()
+        self.anchors.clear()
         self.attempts.clear()
         self.completed = False
         self.stalled_scans = 0
@@ -169,7 +253,8 @@ def play_bank_first(native, frame, entries, state, **kwargs):
 
 
 def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
-                    to_bgr, same_surface, build_path, completion_level, opened_level=None):
+                    to_bgr, same_surface, build_path, completion_level, opened_level=None,
+                    observed_layout=None, observed_wheel=None):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
     No blind word confirmation: the same level must gain one or more stable
@@ -178,38 +263,66 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     """
     start = time.perf_counter()
     reference = to_bgr(frame)
-    # A transient header or wheel OCR failure must not erase a matched level.
-    # Reuse coordinates only when both visual anchors still agree.
+    # Reuse only a confirmed physical board and wheel, not a cached
+    # answer set by itself. Headerless catalog matches use tile anchors.
     if (state.entry is not None and state.reference is not None
-            and same_header(state.reference,reference)
-            and same_surface(state.reference,reference,state.wheel,None)):
+            and same_identity(state,state.reference,reference,same_surface)):
         level,entry,wheel = state.level,state.entry,state.wheel
     else:
-        level = detect_level(reference,tesseract_cmd=tesseract_cmd)
-        # A freshly opened, rechecked LEVEL button supplies the number when
-        # the in-game heading is obscured. Still require the exact wheel.
-        if level is None and opened_level is not None:
-            level = opened_level
-        if level is None or not any(e.get("level") == level for e in entries):
+        heading_level = detect_level(reference,tesseract_cmd=tesseract_cmd)
+        level = heading_level if heading_level is not None else opened_level
+        layout = observed_layout
+        if level is None and layout is None:
+            # On a restart mid-level, the level OCR may be absent. A real
+            # crossword geometry must exist before trying a wheel-only lookup.
+            try:
+                layout = detect_grid(reference)
+            except ValueError:
+                return False,False,frame
+        if level is not None and not any(e.get("level") == level for e in entries):
             return False,False,frame
-        wheel = detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd)
-        entry = exact_catalog_entry(entries,level,wheel)
-        if entry is None or not complete_wheel(wheel,reference):
+        wheel = (observed_wheel if observed_wheel is not None else
+                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd))
+        if not complete_wheel(wheel,reference):
             return False,False,frame
+        letters = "".join(sorted(g.letter for g in wheel))
+        if level is None:
+            entry = near_catalog_entry(entries,letters,layout)
+            if entry is None:
+                return False,False,frame
+            level = entry["level"]
+        else:
+            entry = exact_catalog_entry(entries,level,wheel)
+            if entry is None:
+                return False,False,frame
         state.observe(level)
         state.entry,state.reference,state.wheel = entry,reference,list(wheel)
+        state.anchors = []
+        # A verified opened-level button is useful identity evidence, but
+        # cannot make an unreadable header usable for frame comparison.
+        if heading_level is None or not same_header(reference,reference):
+            if state.pending():
+                if layout is None:
+                    try:
+                        layout = detect_grid(reference)
+                    except ValueError:
+                        state.defer_to_geometry("heading unreadable and no crossword anchors found")
+                        return False,False,frame
+                hint = near_catalog_entry(entries,letters,layout,level=level)
+                anchors = board_anchors(layout)
+                if hint is None or len(anchors) < 4:
+                    state.defer_to_geometry("heading unreadable and catalog board evidence insufficient")
+                    return False,False,frame
+                state.anchors = anchors
+                print(f"Bank-first: Level {level} inferred/confirmed from exact wheel "
+                      f"{letters} and {layout.occupied_count}/{hint['tile_count']} visible tiles; "
+                      "using physical board anchors instead of heading OCR.",flush=True)
     words = set(w.upper() for w in entry["answers"])
     pending = state.pending()
     if not pending:
         state.exhausted = True
         return False,False,frame
     state.exhausted = False
-    # If the heading was already unreadable in the matched reference, the
-    # pre-swipe comparison can never pass (even on an identical frame).
-    # Do not relax safety or hold this catalog match hostage.
-    if not same_header(reference, reference):
-        state.defer_to_geometry("in-game level heading is unreadable")
-        return False, False, frame
     print(f"Bank-first: Level {level} ({entry.get('pack')}) | "
           f"{len(pending)} known answers | lookup {time.perf_counter()-start:.2f}s.",flush=True)
     progress = False
@@ -223,13 +336,13 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         while True:
             guard()
             image = to_bgr(before)
-            if same_header(reference,image) and same_surface(reference,image,wheel,None):
+            if same_identity(state,reference,image,same_surface):
                 break
             if time.monotonic() >= settle:
                 return True,progress,before
             time.sleep(.10)
             before = native.capture()
-        before_green = green_squares(image)
+        before_green = visible_green_squares(state,image)
         state.attempted.add(word)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
@@ -246,7 +359,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 continue
             latest = fresh
             current = to_bgr(fresh)
-            if not same_header(reference,current):
+            squares = visible_green_squares(state,current)
+            if not same_identity(state,reference,current,same_surface,squares=squares,verifying=True):
                 if completion_level(fresh,tesseract_cmd) == level:
                     state.confirmed.add(word)
                     state.exhausted = state.completed = True
@@ -255,7 +369,6 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 # Could be a transient animation or popup. Don't swipe again.
                 previous = None
                 continue
-            squares = green_squares(current)
             if previous is not None and stable_new_squares(before_green,previous,squares,len(word)):
                 accepted = True
                 break
@@ -263,14 +376,19 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         if accepted:
             state.confirmed.add(word)
             progress = True
+            # Settle against the latest visually confirmed board so several
+            # newly green cells do not gradually invalidate the initial anchor.
+            reference = to_bgr(latest)
+            state.reference = reference
             print(f"Bank-first confirmed {word}; {len(state.confirmed)}/{len(words)} this session.",flush=True)
         else:
             print(f"Bank-first: {word} not confirmed (attempt {state.attempts[word]}/3); will recheck.",flush=True)
             # Never reuse coordinates after an unrecognized transition.
-            if not same_header(reference,to_bgr(latest)):
+            if not same_identity(state,reference,to_bgr(latest),same_surface):
                 return True,progress,latest
         time.sleep(.12)
     state.exhausted = not bool(state.pending())
     print("Bank-first pass finished. Checking results or retrying unresolved known answers.",flush=True)
     return True,progress,latest
+
 

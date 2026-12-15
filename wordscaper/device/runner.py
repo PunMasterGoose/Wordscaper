@@ -1101,6 +1101,26 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         answer_bank_override=active_answer_bank,
                         excluded_answers=verified_words,
                     )
+                    # The regular scan may have read a better wheel than the
+                    # initial bank-first probe. Reuse those observations once
+                    # rather than rebuilding the same unsatisfiable grid.
+                    if (not report["solutions"] and bank_first_enabled
+                            and bank_first_state.entry is None
+                            and bank_first_state.fallback_reason is None):
+                        handled, progressed, latest = play_bank_first(
+                            native, frame, entries, bank_first_state,
+                            guard=lambda: hotkeys.guard(stop), tesseract_cmd=args.tesseract_cmd,
+                            to_bgr=pil_to_bgr, same_surface=_same_play_surface,
+                            build_path=build_wheel_path, completion_level=completion_level,
+                            observed_layout=layout, observed_wheel=wheel,
+                        )
+                        made_progress = made_progress or progressed
+                        if handled or progressed:
+                            if (bank_first_state.completed or catalog_next_level(
+                                    bank_first_state.entry, bank_first_state.confirmed) is not None):
+                                expected_next = bank_first_state.level + 1
+                            level_complete = True
+                            break
                     if not report["solutions"] and attempt < 2:
                         print(
                             f"Crossword scan has no consistent fill; retrying fresh capture "
@@ -1558,5 +1578,6 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # End the outer loop without returning from finally,
                         # which could suppress exceptions and warns on Python 3.14.
                         stop.set()
+
 
 

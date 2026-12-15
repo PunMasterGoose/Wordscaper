@@ -17,7 +17,7 @@ from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import SolveResult, solve_crossword, solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, match_answer_bank
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, match_answer_bank, near_catalog_entry
 
 
 def _restore_left_column(layout, expected):
@@ -476,15 +476,8 @@ def _repair_catalog_wheel(layout, wheel, hint, path, limit):
 
 
 def _near_catalog_entry(layout, letters, level, path):
-    """A level/wheel match with a nearby shape is stronger than a dictionary guess."""
-    if level is None:
-        return None
-    matches = [entry for entry in load_answer_bank(path)
-               if entry.get("catalog") and entry.get("level") == level
-               and entry["wheel"] == letters
-               and abs(layout.occupied_count - entry["tile_count"]) <= 2
-               and abs(len(layout.slots) - len(entry["answers"])) <= 1]
-    return matches[0] if len(matches) == 1 else None
+    """Use a verified level or an unambiguous wheel plus nearby shape."""
+    return near_catalog_entry(load_answer_bank(path), letters, layout, level)
 
 
 def _repair_missing_catalog_tile(layout, letters, entry, limit, *, image=None):
@@ -724,7 +717,7 @@ def analyze_image(
         ])
     elif catalog_hint is not None and answer_bank_match is None:
         result = SolveResult({}, [], [
-            f"Level {level} catalog agrees with wheel {letters}, but geometry is not yet verified; "
+            f"Level {catalog_hint['level']} catalog agrees with wheel {letters}, but geometry is not yet verified; "
             f"expected {catalog_hint['tile_count']} tiles, detected {layout.occupied_count}. "
             "Refreshing instead of using unrelated dictionary words."
         ])
@@ -787,3 +780,4 @@ def analyze_screenshot(
         answer_bank_path=answer_bank_path,
     )
     return report
+
