@@ -552,6 +552,7 @@ def analyze_image(
     answer_bank_override: dict | None = None,
     excluded_answers: set[str] | None = None,
     wheel_cache=None,
+    opened_level_hint=None,
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -591,7 +592,7 @@ def analyze_image(
     lexicon = lexicon or Lexicon.from_file(dictionary)
 
     started = time.perf_counter()
-    level = detect_level(image, tesseract_cmd=tesseract_cmd)
+    level = opened_level_hint if opened_level_hint is not None else detect_level(image, tesseract_cmd=tesseract_cmd)
     timings["level"] = time.perf_counter() - started
 
     answer_bank_match = None

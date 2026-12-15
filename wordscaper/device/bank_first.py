@@ -11,7 +11,7 @@ import numpy as np
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.grid import detect_grid
-from wordscaper.solver.answer_bank import near_catalog_entry
+from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words
 
 
 def exact_catalog_entry(entries, level, wheel):
@@ -175,6 +175,51 @@ def same_identity(state, reference, current, same_surface, *, squares=None,
 
 
 @dataclass
+class VerifiedBoardWords:
+    """Carry actual swipe confirmations across solver changes on the same board."""
+    reference: np.ndarray | None = field(default=None, repr=False)
+    wheel: list = field(default_factory=list)
+    anchors: list = field(default_factory=list)
+    words: set[str] = field(default_factory=set)
+
+    def reset(self):
+        self.reference = None
+        self.wheel.clear()
+        self.anchors.clear()
+        self.words.clear()
+
+    def matching(self, image, same_surface):
+        if self.reference is None or not self.anchors:
+            return set()
+        if same_identity(self,self.reference,image,same_surface):
+            return set(self.words)
+        return set()
+
+    def remember(self, image, wheel, layout, word, same_surface):
+        prior = self.matching(image,same_surface)
+        self.reference,self.wheel,self.anchors = image,list(wheel),board_anchors(layout)
+        self.words = prior | {word}
+
+
+def bank_navigation_ready(state, image, same_surface):
+    """A catalog may be a subset of the live variant. Don't wait for results
+    when the same verified board still has visibly unfinished tile anchors."""
+    if state.completed:
+        return True
+    if not state.entry or not set(w.upper() for w in state.entry["answers"]) <= state.confirmed:
+        return False
+    if state.anchors and state.reference is not None:
+        squares = visible_green_squares(state,image)
+        if same_identity(state,state.reference,image,same_surface,squares=squares):
+            missing = sum(not any(abs(x-a) <= size*.38 and abs(y-b) <= size*.38
+                                  for a,b,size in squares) for x,y,r in state.anchors)
+            if missing >= 2:
+                state.defer_to_geometry("catalog answers finished but live crossword still has unfilled tiles")
+                return False
+    return True
+
+
+@dataclass
 class BankFirstState:
     level: int | None = None
     attempted: set[str] = field(default_factory=set)
@@ -254,7 +299,8 @@ def play_bank_first(native, frame, entries, state, **kwargs):
 
 def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     to_bgr, same_surface, build_path, completion_level, opened_level=None,
-                    observed_layout=None, observed_wheel=None, wheel_cache=None):
+                    observed_layout=None, observed_wheel=None, wheel_cache=None,
+                    previously_confirmed=()):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
     No blind word confirmation: the same level must gain one or more stable
@@ -269,8 +315,12 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             and same_identity(state,state.reference,reference,same_surface)):
         level,entry,wheel = state.level,state.entry,state.wheel
     else:
-        heading_level = detect_level(reference,tesseract_cmd=tesseract_cmd)
-        level = heading_level if heading_level is not None else opened_level
+        heading_level = (detect_level(reference,tesseract_cmd=tesseract_cmd)
+                         if opened_level is None else None)
+        # A freshly rechecked and tapped numbered button is stronger evidence
+        # than a single noisy heading OCR (e.g. 59 read as 39). The exact wheel
+        # must still independently agree with the catalog.
+        level = opened_level if opened_level is not None else heading_level
         layout = observed_layout
         if level is None and layout is None:
             # On a restart mid-level, the level OCR may be absent. A real
@@ -300,24 +350,35 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.anchors = []
         # A verified opened-level button is useful identity evidence, but
         # cannot make an unreadable header usable for frame comparison.
-        if heading_level is None or not same_header(reference,reference):
-            if state.pending():
-                if layout is None:
-                    try:
-                        layout = detect_grid(reference)
-                    except ValueError:
+        state.confirmed.update(set(previously_confirmed) & set(w.upper() for w in entry["answers"]))
+        if observed_layout is not None:
+            state.confirmed.update(completed_slot_words(observed_layout) & set(w.upper() for w in entry["answers"]))
+        if state.pending():
+            header_good = heading_level == level and same_header(reference,reference)
+            if layout is None:
+                try:
+                    layout = detect_grid(reference)
+                except ValueError:
+                    if not header_good:
                         state.defer_to_geometry("heading unreadable and no crossword anchors found")
                         return False,False,frame
-                hint = near_catalog_entry(entries,letters,layout,level=level)
+            if layout is not None:
                 anchors = board_anchors(layout)
-                if hint is None or len(anchors) < 4:
+                if len(anchors) >= 4:
+                    # A known level plus exact wheel identifies a valid word
+                    # pool even if the actual crossword is a different variant.
+                    # Anchor-based green checks still prove each individual word.
+                    state.anchors = anchors
+                    if not header_good:
+                        count = entry.get("tile_count", "?")
+                        print(f"Bank-first: Level {level} exact wheel {letters} and "
+                              f"{layout.occupied_count}/{count} visible tiles; "
+                              "using physical board anchors.",flush=True)
+                elif not header_good:
                     state.defer_to_geometry("heading unreadable and catalog board evidence insufficient")
                     return False,False,frame
-                state.anchors = anchors
-                print(f"Bank-first: Level {level} inferred/confirmed from exact wheel "
-                      f"{letters} and {layout.occupied_count}/{hint['tile_count']} visible tiles; "
-                      "using physical board anchors instead of heading OCR.",flush=True)
     words = set(w.upper() for w in entry["answers"])
+    state.confirmed.update(set(previously_confirmed) & words)
     pending = state.pending()
     if not pending:
         state.exhausted = True
@@ -349,7 +410,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
         native.swipe_points(before,build_path(word,wheel),guard=guard)
-        deadline = time.monotonic()+(5.0 if len(words-state.confirmed) == 1 else 2.5)
+        deadline = time.monotonic()+(2.0 if len(words-state.confirmed) == 1 else 1.4)
         latest = before
         previous = None
         accepted = False
@@ -387,14 +448,17 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             state.reference = reference
             print(f"Bank-first confirmed {word}; {len(state.confirmed)}/{len(words)} this session.",flush=True)
         else:
-            print(f"Bank-first: {word} not confirmed (attempt {state.attempts[word]}/3); will recheck.",flush=True)
+            print(f"Bank-first: {word} not confirmed; moving on.",flush=True)
             # Never reuse coordinates after an unrecognized transition.
             if not same_identity(state,reference,to_bgr(latest),same_surface):
                 return True,progress,latest
         time.sleep(.04 if accepted else .12)
     state.exhausted = not bool(state.pending())
+    unresolved = words - state.confirmed
+    if unresolved and all(state.attempts.get(w,0) >= 1 for w in unresolved):
+        state.defer_to_geometry("first catalog pass left unconfirmed words")
     print(f"Bank-first pass finished in {time.perf_counter()-start:.2f}s. "
-          "Checking results or retrying unresolved known answers.",flush=True)
+          + ("Switching solver." if state.fallback_reason else "Checking results."),flush=True)
     return True,progress,latest
 
 

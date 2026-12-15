@@ -199,11 +199,51 @@ def detect_popup(frame, tesseract_cmd=None):
     return None
 
 
-def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3):
+class PopupRetryState:
+    """Suppress a persistent nonresponsive target on the same visual screen.
+
+    A new screen or manual resume clears this latch. Never repeatedly tap a
+    false-positive X just because the outer recovery loop restarted.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.target = self.screen = self.patch = None
+
+    @staticmethod
+    def _signature(frame,target):
+        x,y = target.center
+        r = max(10,round(frame.width*.07))
+        screen = np.asarray(frame.convert("RGB").resize((72,156)),dtype=np.int16)
+        patch = np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB")
+                           .resize((48,48)),dtype=np.int16)
+        return screen,patch
+
+    def ignore(self,frame,target=None):
+        if self.target is None:
+            return False
+        if target is not None and (target.label != self.target.label or
+                max(abs(a-b) for a,b in zip(target.center,self.target.center)) > .02*frame.width):
+            return False
+        screen,patch = self._signature(frame,self.target)
+        if np.mean(np.abs(self.screen-screen)) <= 5 and np.mean(np.abs(self.patch-patch)) <= 8:
+            return True
+        self.reset()
+        return False
+
+    def remember(self,frame,target):
+        self.target = target
+        self.screen,self.patch = self._signature(frame,target)
+
+
+def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_state=None):
     """Recheck on fresh frames. Never tap a persistent target twice."""
     seen = []
     for _ in range(limit+1):
         guard()
+        if retry_state is not None and retry_state.ignore(frame):
+            return frame
         target = detect_popup(frame, tesseract_cmd)
         if target is None:
             return frame
@@ -211,6 +251,10 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3):
                 old.label == target.label
                 and max(abs(a-b) for a,b in zip(old.center, target.center)) <= .015*frame.width
                 for old in seen)):
+            if retry_state is not None:
+                retry_state.remember(frame,target)
+                print("Popup control unchanged after tap; suppressing this target until the screen changes.",flush=True)
+                return frame
             raise ValueError("Popup still visible. Paused without repeating the tap.")
         fresh = native.capture_fresh(frame, timeout=.8)
         guard()
@@ -221,6 +265,10 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3):
             return fresh
         if (fresh.size != frame.size or second.label != target.label
                 or max(abs(a-b) for a,b in zip(second.center, target.center)) > .015*frame.width):
+            if retry_state is not None:
+                # An entrance animation can move the control. Re-enter the
+                # normal state machine with the newer frame, without tapping.
+                return fresh
             raise ValueError("Popup changed before tap. Paused.")
         guard()
         native.tap(fresh, second.center)

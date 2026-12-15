@@ -12,6 +12,7 @@ from wordscaper.device.bank_first import (
     stable_new_squares, visible_green_squares,
 )
 from wordscaper.solver.answer_bank import completed_slot_words
+from wordscaper.vision.wheel import detect_wheel_letters
 
 
 def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies):
@@ -57,6 +58,9 @@ class WheelRecoveryState:
     confirmed: set[str] = field(default_factory=set)
     completed: bool = False
     exhausted_at: float | None = None
+    layout: object | None = field(default=None,repr=False)
+    consecutive_misses: int = 0
+    rechecked: bool = False
 
     def reset(self):
         self.level = None
@@ -70,6 +74,12 @@ class WheelRecoveryState:
         self.confirmed.clear()
         self.completed = False
         self.exhausted_at = None
+        self.layout = None
+        self.consecutive_misses = 0
+        self.rechecked = False
+
+    def needs_recheck(self):
+        return self.layout is not None and self.consecutive_misses >= 4 and not self.rechecked
 
     def pending(self):
         if self.completed:
@@ -103,6 +113,7 @@ class WheelRecoveryState:
             self.reset()
         self.level = level if level is not None else self.level
         self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
+        self.layout = layout
         self.ranked,self.observed = rank_wheel_candidates(
             letters,layout,entries,lexicon,frequencies)
         if self.pending():
@@ -112,6 +123,63 @@ class WheelRecoveryState:
                   f"{len(anchors)} observed tile anchors. Catalog is a hint, not the answer authority.",
                   flush=True)
         return bool(self.ranked)
+
+
+def recheck_recovery_wheel(state,image,entries,lexicon,frequencies,*,tesseract_cmd=None):
+    """Interrupt repeated misses with an independent, one-time glyph reread.
+
+    Compare actual positions as well as letters. If the result differs, require
+    either an exact known wheel for the current level or a second independent
+    observation before replacing routes. Keep verified words on unchanged glyphs.
+    """
+    if not state.needs_recheck():
+        return False
+    state.rechecked = True
+    print("Wheel recovery: four misses; independently rechecking wheel glyphs.",flush=True)
+    try:
+        fresh = detect_wheel_letters(image,tesseract_cmd=tesseract_cmd,force_individual=True)
+    except (ValueError,RuntimeError,OSError):
+        return False
+    if not complete_wheel(fresh,image) or len(fresh) != len(state.wheel):
+        return False
+    old = list(state.wheel)
+    aligned = [min(fresh,key=lambda g:np.linalg.norm(np.subtract(g.center,p.center))) for p in old]
+    if (len({g.center for g in aligned}) != len(old)
+            or any(np.linalg.norm(np.subtract(a.center,b.center)) > .035*image.shape[1]
+                   for a,b in zip(old,aligned))):
+        return False
+    if all(a.letter == b.letter for a,b in zip(old,aligned)):
+        return False
+    new_letters = "".join(sorted(g.letter for g in aligned))
+    if not all((g.confidence or 0) >= 55 for g in aligned):
+        return False
+    known = any(e.get("level") == state.level and e.get("wheel") == new_letters for e in entries)
+    if not known:
+        try:
+            normal = detect_wheel_letters(image,tesseract_cmd=tesseract_cmd)
+        except (ValueError,RuntimeError,OSError):
+            return False
+        if not complete_wheel(normal,image) or len(normal) != len(aligned):
+            return False
+        for g in aligned:
+            close = min(normal,key=lambda n:np.linalg.norm(np.subtract(n.center,g.center)))
+            if (close.letter != g.letter
+                    or np.linalg.norm(np.subtract(close.center,g.center)) > .035*image.shape[1]):
+                return False
+    # Words using only unchanged glyph labels still have the same physical routes.
+    changed = {a.letter for a,b in zip(old,aligned) if a.letter != b.letter}
+    confirmed = {w for w in state.confirmed if not set(w) & changed}
+    previous = state.letters
+    layout,level = state.layout,state.level
+    if not rank_wheel_candidates(new_letters,layout,entries,lexicon,frequencies)[0]:
+        return False
+    state.reset()
+    if state.prepare(image,aligned,layout,entries,lexicon,frequencies,level=level):
+        state.confirmed.update(confirmed)
+        state.rechecked = True
+        print(f"Wheel recovery corrected {previous} -> {state.letters}; rebuilt candidate queue.",flush=True)
+        return True
+    return False
 
 
 def _anchored_squares(state,image):
@@ -180,16 +248,20 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
             previous = squares
         if accepted:
             state.confirmed.add(word)
+            state.consecutive_misses = 0
             progress = True
             reference = to_bgr(latest)
             state.reference = reference
             print(f"Wheel recovery confirmed {word}; new green grid cells.",flush=True)
         else:
+            state.consecutive_misses += 1
             print(f"Wheel recovery: {word} not confirmed; moving on.",flush=True)
             # Never swipe through a popup, animation or a new puzzle.
             if not surface_visible or not same_identity(
                 state,reference,to_bgr(latest),same_surface
             ):
+                return True,progress,latest
+            if state.needs_recheck():
                 return True,progress,latest
         time.sleep(.04)
     return True,progress,latest

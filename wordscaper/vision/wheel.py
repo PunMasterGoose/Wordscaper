@@ -219,6 +219,57 @@ def _letter_components(
     return boxes
 
 
+def _looks_like_p(image, box):
+    """Recognize a capital P from its ink silhouette, not its scenery.
+
+    A genuine P has a full left stem, a closed upper bowl and no lower-right
+    ink. A D has a lower bowl and an R has a diagonal leg. Require this
+    distinctive geometry at two contrast thresholds; otherwise leave OCR alone.
+    """
+    x, y, w, h = box
+    if not .42 <= w / max(h, 1) <= .95 or min(w, h) < 12:
+        return False
+    crop = image[y:y+h, x:x+w].mean(axis=2)
+    pad = max(3, round(h * .10))
+    outer = image[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad].mean(axis=2)
+    if not crop.size or not outer.size:
+        return False
+    bg = float(np.median(outer))
+    bright = bg < 135
+
+    def shape(threshold):
+        ink = crop >= threshold if bright else crop <= threshold
+        ys, xs = np.nonzero(ink)
+        if not len(xs):
+            return False
+        ink = ink[ys.min():ys.max()+1, xs.min():xs.max()+1]
+        ih, iw = ink.shape
+        if ih < .86*h or iw < .85*w or not .25 < ink.mean() < .66:
+            return False
+
+        def density(y0,y1,x0,x1):
+            area = ink[int(y0*ih):int(y1*ih),int(x0*iw):int(x1*iw)]
+            return float(area.mean()) if area.size else 0.0
+
+        return (density(.08,.92,.03,.18) > .82
+                and density(.67,.96,.47,.97) < .065
+                and density(.14,.43,.72,.94) > .67
+                and density(.17,.43,.34,.60) < .17
+                and density(.02,.14,.24,.65) > .70
+                and density(.43,.66,.22,.68) > .46
+                and density(.72,.96,.02,.22) > .85)
+
+    thresholds = (max(190,bg+50),max(215,bg+65)) if bright else (
+        min(90,bg-50),min(65,bg-65))
+    return all(shape(t) for t in thresholds)
+
+
+def _correct_glyph_shape(image, box, reading):
+    if (reading is None or reading[0] in "PDBRF") and _looks_like_p(image, box):
+        return "P", 97.0
+    return reading
+
+
 def _read_single_glyph(
     image: np.ndarray,
     box: tuple[int, int, int, int],
@@ -394,6 +445,7 @@ def detect_wheel_letters(
     *,
     tesseract_cmd: str | None = None,
     cache: WheelReadCache | None = None,
+    force_individual: bool = False,
 ) -> list[WheelLetter]:
     """Segment and OCR each individual wheel letter, preserving duplicates.
 
@@ -410,6 +462,8 @@ def detect_wheel_letters(
     if image is None or image.ndim != 3:
         raise ValueError("Expected a color screenshot (H x W x 3).")
 
+    if force_individual:
+        cache = None  # independent OCR on a new capture
     resolved_tesseract = resolve_tesseract_cmd(tesseract_cmd, required=True)
     pytesseract.pytesseract.tesseract_cmd = resolved_tesseract
     cache_key = cache.key(image,resolved_tesseract) if cache is not None else None
@@ -442,16 +496,17 @@ def detect_wheel_letters(
         # very same pixels. OCR them once per frame.
         key = tuple(boxes)
         if key not in batch_cache:
-            recognized_items = _read_glyph_batch(image,boxes)
+            recognized_items = None if force_individual else _read_glyph_batch(image,boxes)
             if recognized_items is None or len(recognized_items) != len(boxes):
                 recognized_items = [None]*len(boxes)
             else:
                 recognized_items = list(recognized_items)
             for i,box in enumerate(boxes):
+                recognized_items[i] = _correct_glyph_shape(image,box,recognized_items[i])
                 if recognized_items[i] is None:
                     if box not in glyph_cache:
                         glyph_cache[box] = _read_single_glyph(image,box)
-                    recognized_items[i] = glyph_cache[box]
+                    recognized_items[i] = _correct_glyph_shape(image,box,glyph_cache[box])
             batch_cache[key] = recognized_items
         recognized_items = batch_cache[key]
         letters: list[WheelLetter] = []
