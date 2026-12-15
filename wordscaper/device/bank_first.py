@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.grid import detect_grid
 from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words
 
@@ -30,33 +30,7 @@ def exact_catalog_entry(entries, level, wheel):
 
 def complete_wheel(wheel, image):
     """Reject incomplete rings, duplicate coordinates and unrelated text."""
-    if not 3 <= len(wheel) <= 8:
-        return False
-    h,w = image.shape[:2]
-    points = np.array([g.center for g in wheel], dtype=float)
-    if len(set(map(tuple, points))) != len(points):
-        return False
-    # Fit the circle rather than averaging glyph centers: the average
-    # shifts toward an incomplete wheel and hides its oversized angular gap.
-    origin = points.mean(axis=0)
-    relative = points-origin
-    fit, _, rank, _ = np.linalg.lstsq(
-        np.column_stack((2*relative, np.ones(len(points)))),
-        np.sum(relative**2, axis=1), rcond=None,
-    )
-    if rank < 3:
-        return False
-    center = origin+fit[:2]
-    if abs(center[0]/w-.5) > .065 or not .64 < center[1]/h < .85:
-        return False
-    offset = points-center
-    radius = np.linalg.norm(offset,axis=1)
-    if radius.min() < .13*w or radius.max() > .34*w or radius.max()/radius.min() > 1.5:
-        return False
-    angles = np.sort(np.arctan2(offset[:,1],offset[:,0]))
-    gaps = np.diff(np.r_[angles,angles[0]+2*np.pi])
-    step = 2*np.pi/len(wheel)
-    return bool(gaps.min() > .50*step and gaps.max() < 1.55*step)
+    return valid_wheel_ring([g.center for g in wheel],image.shape)
 
 
 def header_mask(image):
@@ -322,6 +296,12 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         # must still independently agree with the catalog.
         level = opened_level if opened_level is not None else heading_level
         layout = observed_layout
+        if level is not None and not any(e.get("level") == level for e in entries):
+            return False,False,frame
+        wheel = (observed_wheel if observed_wheel is not None else
+                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True))
+        if not complete_wheel(wheel,reference):
+            return False,False,frame
         if level is None and layout is None:
             # On a restart mid-level, the level OCR may be absent. A real
             # crossword geometry must exist before trying a wheel-only lookup.
@@ -329,12 +309,6 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 layout = detect_grid(reference)
             except ValueError:
                 return False,False,frame
-        if level is not None and not any(e.get("level") == level for e in entries):
-            return False,False,frame
-        wheel = (observed_wheel if observed_wheel is not None else
-                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache))
-        if not complete_wheel(wheel,reference):
-            return False,False,frame
         letters = "".join(sorted(g.letter for g in wheel))
         if level is None:
             entry = near_catalog_entry(entries,letters,layout)

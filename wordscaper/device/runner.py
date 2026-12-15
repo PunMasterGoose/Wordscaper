@@ -23,7 +23,7 @@ from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
-from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache
+from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready)
 from wordscaper.device.wheel_recovery import WheelRecoveryState, play_wheel_recovery, recheck_recovery_wheel
@@ -654,6 +654,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     rescan_next = perpetual and getattr(args, "_perpetual_active", False)
     retry_lost_match = True
     expected_next = None
+    transition_confirmed = False
     transition_since = None
     last_transition_popup = 0.0
     # Preserve only the special-mode flags across a native USB reconnect.
@@ -688,6 +689,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         try:
             if not automatic_rescan:
                 expected_next = None
+                transition_confirmed = False
                 transition_since = None
                 last_transition_popup = 0.0
                 recovery_streak = 0
@@ -698,6 +700,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 geometry_history.reset()
                 popup_retry.reset()
                 opened_level_hint = None
+                # An explicit manual resume may recover a stale bonus latch.
+                if not drop_session.active:
+                    drop_entry_blocked = False
+                    args._drop_entry_blocked = False
                 if perpetual:
                     print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
@@ -753,6 +759,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             wheel_recovery_state.completed = True
                             wheel_recovery_state.level = result_level
                             expected_next = result_level + 1
+                            transition_confirmed = True
                             level_complete = True
                             break
                         if time.monotonic()-wheel_recovery_state.exhausted_at < 2.0:
@@ -782,6 +789,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     if handled:
                         if wheel_recovery_state.completed:
                             expected_next = wheel_recovery_state.level + 1
+                            transition_confirmed = True
                         level_complete = True
                         break
                 # If both the physical wheel and known board still match,
@@ -805,13 +813,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # Special puzzles have no crossword. Route them before
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0 and not verified_regular and not fast_home:
-                    wooden, green_entry = special_screen_hints(frame)
+                    counter_hint, entrance_hint = special_screen_hints(frame)
                     home_button = None
-                    # Check the heading on every scan. The wood-color cue is
-                    # useful for diagnostics, but must not gate OCR: animations
-                    # can briefly change the header pixels after a valid swipe.
+                    # A recognizable control, not a color patch, schedules
+                    # entrance OCR. During confirmed navigation or initial
+                    # scans, also check labels even if the rim is animating.
                     entry = (word_drop_entry(frame,args.tesseract_cmd)
-                             if green_entry or recovery_streak or drop_session.active else None)
+                             if entrance_hint or expected_next is not None or first_scan
+                             or recovery_streak or drop_session.active else None)
                     if entry is not None:
                         if drop_session.active:
                             print("Word Drop returned to the home screen; leaving special mode.",flush=True)
@@ -860,12 +869,28 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     # OCR is cheap compared with crossword reconstruction and
                     # lets a process started mid-puzzle recover the special mode.
                     probe_drop = should_probe_word_drop(
-                        drop_session, wooden or green_entry, recovery_streak,
+                        drop_session, counter_hint, recovery_streak,
                         initial_scan=first_scan,
                     )
                     first_scan = False
                     count = (word_drop_count(frame, args.tesseract_cmd)
                              if probe_drop else None)
+                    if count is not None and not drop_session.active:
+                        # A counter alone can be an OCR coincidence. On a
+                        # fresh scan require a real playable ring as well;
+                        # an explicitly opened bonus already owns the screen.
+                        if count <= 0:
+                            count = None
+                        else:
+                            current_drop = pil_to_bgr(frame)
+                            candidate = read_drop_wheel(frame,args.tesseract_cmd)
+                            if not valid_drop_wheel(candidate,frame):
+                                candidate = detect_wheel_letters(
+                                    current_drop,tesseract_cmd=args.tesseract_cmd,require_ring=True)
+                            if valid_drop_wheel(candidate,frame):
+                                drop_reference,cached_drop_wheel = current_drop,candidate
+                            else:
+                                count = None
                     if count is not None:
                         drop_session.active = True
                         args._drop_session_active = True
@@ -1014,11 +1039,6 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         if regular_level is not None:
                             print(f"Numbered Level {regular_level} recognized; leaving Word Drop mode.", flush=True)
 
-                    # Background colors are only OCR scheduling hints. Without
-                    # a verified entrance/counter or an active special session,
-                    # never suppress the regular level and crossword detectors.
-                    if (wooden or green_entry) and home_button is None:
-                        print("Special-screen colors without confirmed labels; checking regular level.", flush=True)
                 finished = None if verified_regular or fast_home else completion_level(frame, args.tesseract_cmd)
                 home_probe_done = bool(perpetual and attempt == 0 and finished is None and not verified_regular)
                 home_button = ((fast_home_button if fast_nav_probed else
@@ -1040,6 +1060,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     if handled:
                         if bank_navigation_ready(bank_first_state,pil_to_bgr(frame),_same_play_surface):
                             expected_next = bank_first_state.level + 1
+                            transition_confirmed = bank_first_state.completed
                         level_complete = True
                         break
                     if frame is not probe_frame:
@@ -1061,11 +1082,43 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                                  tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
                         level_complete = True
                         break
-                    # If all answers were accounted for incorrectly, allow
-                    # the ordinary solver to recover rather than wait forever.
-                    print("Transition timeout; checking whether puzzle is still active.",flush=True)
-                    expected_next = transition_since = None
-                    bank_first_state.defer_to_geometry("next-level transition timed out")
+                    if transition_confirmed:
+                        # A positively recognized results screen is not a
+                        # speculative completion. Never abandon navigation
+                        # and manufacture a crossword out of the home scene.
+                        next_heading=detect_level(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
+                        if next_heading == expected_next:
+                            candidate=detect_wheel_letters(
+                                pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd,
+                                cache=wheel_cache,require_ring=True)
+                            if valid_wheel_ring([g.center for g in candidate],pil_to_bgr(frame).shape):
+                                opened_level_hint=expected_next
+                                print(f"Level {expected_next} already open; verified letter wheel.",flush=True)
+                                expected_next = transition_since = None
+                                transition_confirmed = False
+                                drop_entry_blocked = False
+                                args._drop_entry_blocked = False
+                                bank_first_state.reset()
+                                wheel_recovery_state.reset()
+                                geometry_history.reset()
+                        if expected_next is not None:
+                            DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                            frame.save(DIAGNOSTICS/"navigation_wait.png")
+                            if time.monotonic()-last_transition_popup >= 2:
+                                last_transition_popup=time.monotonic()
+                                clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                             tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                                print(f"Level {expected_next-1} confirmed complete; waiting for the next verified control.",flush=True)
+                            wait_for_recovery(.45,lambda:hotkeys.guard(stop))
+                            level_complete=True
+                            break
+                    else:
+                        # Only a speculative catalog completion may fall back
+                        # to a still-open puzzle. The wheel gate validates it.
+                        print("Transition timeout; checking whether puzzle is still active.",flush=True)
+                        expected_next = transition_since = None
+                        transition_confirmed = False
+                        bank_first_state.defer_to_geometry("next-level transition timed out")
                 if finished is None and home_button is None and attempt == 0 and not verified_regular:
                     cleared = clear_popups(native, frame, guard=lambda: hotkeys.guard(stop),
                                            tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
@@ -1083,6 +1136,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     active_completed_words.clear()
                     verified_words.clear()
                     expected_next = finished + 1
+                    transition_confirmed = True
                     transition_since = time.monotonic()
                     made_progress = True
                     frame = skip_completion(
@@ -1123,6 +1177,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         if transition_since is not None:
                             print(f"Transition to Level {opened_level}: {time.monotonic()-transition_since:.2f}s.",flush=True)
                         expected_next = transition_since = None
+                        transition_confirmed = False
+                        # The next regular puzzle permits a NEW bonus later;
+                        # don't permanently suppress every Word Drop in the session.
+                        drop_entry_blocked = False
+                        args._drop_entry_blocked = False
                         active_signature = None
                         active_answer_bank = None
                         active_completed_words.clear()
@@ -1147,6 +1206,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             if handled:
                                 if bank_navigation_ready(bank_first_state,pil_to_bgr(frame),_same_play_surface):
                                     expected_next = bank_first_state.level + 1
+                                    transition_confirmed = bank_first_state.completed
                                 level_complete = True
                                 break
                         # The numbered button was already rechecked and opened.
@@ -1176,7 +1236,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         answer_bank_path=args.answer_bank,
                         answer_bank_override=active_answer_bank,
                         excluded_answers=verified_words, wheel_cache=wheel_cache,
-                        opened_level_hint=opened_level_hint,
+                        opened_level_hint=opened_level_hint,require_complete_wheel=True,
                     )
                     # The regular scan may have read a better wheel than the
                     # initial bank-first probe. Reuse those observations once
@@ -1197,6 +1257,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         if handled or progressed:
                             if bank_navigation_ready(bank_first_state,pil_to_bgr(latest),_same_play_surface):
                                 expected_next = bank_first_state.level + 1
+                                transition_confirmed = bank_first_state.completed
                             level_complete = True
                             break
                     # If the catalog and intersection solver cannot explain
@@ -1233,6 +1294,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         if handled:
                             if wheel_recovery_state.completed:
                                 expected_next = wheel_recovery_state.level + 1
+                                transition_confirmed = True
                             level_complete = True
                             break
                     if not report["solutions"] and attempt < 2:
@@ -1252,6 +1314,12 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         )
                         time.sleep(.45)
                         continue
+                    break
+                except NoPlayableWheel:
+                    if recovery_streak in (0,2):
+                        print("No complete letter wheel; waiting for a puzzle or navigation control.",flush=True)
+                        frame.save(DIAGNOSTICS/"navigation_wait.png")
+                    level_complete = True
                     break
                 except ValueError as exc:
                     # The board can disappear while the slow analysis is running.

@@ -11,19 +11,25 @@ import pytesseract
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import WheelLetter
+from wordscaper.vision.results import _ocr
 
 
 def _read(frame, bounds, cmd, *, digits=False, white_only=False):
     w, h = frame.size
     x, y, x2, y2 = bounds
     crop = np.asarray(frame.crop((round(x*w), round(y*h), round(x2*w), round(y2*h))).convert("RGB"))
+    if white_only:
+        # A tightly trimmed white-ink mask keeps the moving entrance rim and
+        # background out of OCR, including the BONUS LEVEL wording variant.
+        mask = crop.min(axis=2) >= 205
+        if not .012 < mask.mean() < .65:
+            return ""
+        return _ocr(mask,cmd,psm=7)
     gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-    mask = cv2.inRange(crop.min(axis=2) if white_only else gray, 205, 255)
+    mask = cv2.inRange(gray, 205, 255)
     if not .012 < np.mean(mask != 0) < .65:
         return ""
     mask = 255-mask
-    if white_only:
-        mask = cv2.copyMakeBorder(mask,8,8,8,8,cv2.BORDER_CONSTANT,value=255)
     mask = cv2.resize(mask, None, fx=3 if digits else 2, fy=3 if digits else 2)
     pytesseract.pytesseract.tesseract_cmd = cmd
     # pytesseract splits config using shlex (non-POSIX on Windows).
@@ -42,34 +48,53 @@ _ENTRY_LAYOUTS = (
 )
 
 
+def _green_mask(frame, bounds):
+    w,h=frame.size
+    x,y,x2,y2=bounds
+    hsv=np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("HSV"))
+    hue,saturation,value=hsv.transpose(2,0,1)
+    return ((hue>=round(58*255/180)) & (hue<=round(95*255/180))
+            & (saturation>=150) & (value>=150))
+
+
 def _entry_green_score(frame, bounds):
-    w,h = frame.size
-    x,y,x2,y2 = bounds
-    patch = np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB"))
-    hsv = cv2.cvtColor(patch,cv2.COLOR_RGB2HSV)
-    return float(np.mean(cv2.inRange(hsv,(50,140,135),(95,255,255)) != 0))
+    return float(_green_mask(frame,bounds).mean())
 
 
 def entry_button_boxes(frame):
-    """Locate the green two-tier entrance, independent of theme or height."""
-    w,h = frame.size
-    if w >= h:
+    """Find the complete two-tier green entrance, without a fixed height.
+
+    Group the sparse green upper outline and filled lower tab together.
+    Exact text on BOTH tiers is still required for an actionable entrance.
+    """
+    w,h=frame.size
+    if w>=h:
         return []
-    x0,x1 = round(.20*w),round(.80*w)
-    y0,y1 = round(.63*h),round(.84*h)
-    crop = np.asarray(frame.crop((x0,y0,x1,y1)).convert("RGB"))
-    hsv = cv2.cvtColor(crop,cv2.COLOR_RGB2HSV)
-    mask = cv2.inRange(hsv,(58,150,150),(95,255,255))
-    mask = cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((5,5),np.uint8))
-    contours,_ = cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-    boxes = []
-    for contour in contours:
-        x,y,bw,bh = cv2.boundingRect(contour)
-        if (.40*w <= bw <= .56*w and .065*h <= bh <= .115*h
-                and 2.0 <= bw/bh <= 3.5
-                and abs(x0+x+bw/2-w/2) <= .035*w
-                and .22 <= cv2.contourArea(contour)/(bw*bh) <= .95):
-            boxes.append((x0+x,y0+y,bw,bh))
+    bounds=(.20,.60,.80,.90)
+    x0,y0=round(bounds[0]*w),round(bounds[1]*h)
+    mask=_green_mask(frame,bounds)
+    rows=np.flatnonzero(mask.sum(axis=1)>=.022*w)
+    if not len(rows):
+        return []
+    starts=np.r_[0,np.flatnonzero(np.diff(rows)>round(.020*h))+1]
+    ends=np.r_[starts[1:],len(rows)]
+    boxes=[]
+    for i,j in zip(starts,ends):
+        top,bottom=int(rows[i]),int(rows[j-1])+1
+        bh=bottom-top
+        if not .060*h<=bh<=.125*h:
+            continue
+        strip=mask[top:bottom]
+        cols=np.flatnonzero(strip.sum(axis=0)>=max(2,round(.025*bh)))
+        if not len(cols):
+            continue
+        left,right=int(cols[0]),int(cols[-1])+1
+        bw=right-left
+        if not (.38*w<=bw<=.59*w and 1.9<=bw/bh<=3.8
+                and abs((left+right)/2+x0-w/2)<=.05*w
+                and .12<=strip[:,left:right].mean()<=.97):
+            continue
+        boxes.append((left+x0,top+y0,bw,bh))
     return sorted(boxes,key=lambda b:b[2]*b[3],reverse=True)
 
 
@@ -82,22 +107,33 @@ def _button_layout(frame, box):
             (y+.32*bh)/h)
 
 
+def _label_band(frame,bounds):
+    """Cheap evidence of a narrow white text line; solid scenery is not text."""
+    w,h=frame.size
+    x,y,x2,y2=bounds
+    mask=np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB")).min(axis=2)>=205
+    if not mask.size or not .02<mask.mean()<.43:
+        return False
+    cols=mask.sum(axis=0)
+    # A text line has several separated groups of bright strokes.
+    present=cols>=max(2,round(.14*mask.shape[0]))
+    starts=np.count_nonzero(np.diff(np.r_[False,present].astype(np.int8))==1)
+    return bool(starts>=4)
+
+
 def special_screen_hints(frame):
-    """Cheap color cues for the wooden header and green entrance capsule.
-    
-    They are dispatch hints only; text OCR still verifies every action.
+    """OCR scheduling hints derived from control/text structure, never scenery.
+
+    Actual routing requires the complete counter, or both entrance labels.
     """
-    def fraction(bounds, lower, upper):
-        w, h = frame.size
-        x,y,x2,y2 = bounds
-        patch = np.asarray(frame.crop((round(x*w),round(y*h),round(x2*w),round(y2*h))).convert("RGB"))
-        hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
-        return np.mean(cv2.inRange(hsv, lower, upper) != 0)
-    wooden = any(fraction(bounds,(5,75,95),(35,255,255)) > .40
-                 for bounds in ((.15,.137,.85,.158),(.15,.14,.85,.165)))
-    green = any(_entry_green_score(frame, lower) > .35
-                for _,lower,_ in _ENTRY_LAYOUTS) or bool(entry_button_boxes(frame))
-    return bool(wooden), bool(green)
+    counter=any(_label_band(frame,bounds) for bounds in (
+        (.31,.136,.69,.156),(.30,.14,.70,.165),(.31,.144,.69,.163)))
+    layouts=[_button_layout(frame,box) for box in entry_button_boxes(frame)]
+    layouts.extend(_ENTRY_LAYOUTS)
+    entrance=any(_label_band(frame,upper) and _label_band(frame,lower)
+                 and _entry_green_score(frame,lower)>.15
+                 for upper,lower,_ in layouts)
+    return bool(counter),bool(entrance)
 
 
 def word_drop_count(frame, tesseract_cmd=None):
@@ -126,7 +162,7 @@ def word_drop_entry(frame, tesseract_cmd=None):
     layouts += sorted(_ENTRY_LAYOUTS,
                       key=lambda item: _entry_green_score(frame,item[1]),reverse=True)
     for upper,lower,center_y in layouts:
-        if _read(frame,upper,cmd,white_only=True) != "SPECIALPUZZLE":
+        if _read(frame,upper,cmd,white_only=True) not in {"SPECIALPUZZLE","BONUSLEVEL"}:
             continue
         if _read(frame,lower,cmd,white_only=True) != "WORDDROP":
             continue
@@ -252,3 +288,4 @@ def should_probe_word_drop(
 ) -> bool:
     """Keep the special-mode detector armed while a Word Drop round is active."""
     return bool(session.active or screen_hint or recovery_streak > 0 or initial_scan)
+

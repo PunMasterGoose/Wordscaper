@@ -26,6 +26,41 @@ class WheelLetter:
         return (self.x + self.width // 2, self.y + self.height // 2)
 
 
+class NoPlayableWheel(ValueError):
+    """A navigation/background frame is not a regular puzzle."""
+
+
+def valid_wheel_ring(centers, shape):
+    """Require a complete, evenly spaced physical letter ring."""
+    if not 3 <= len(centers) <= 8:
+        return False
+    h,w = shape[:2]
+    points = np.array(centers, dtype=float)
+    if len(set(map(tuple, points))) != len(points):
+        return False
+    # Fit the circle rather than averaging glyph centers: the average
+    # shifts toward an incomplete wheel and hides its oversized angular gap.
+    origin = points.mean(axis=0)
+    relative = points-origin
+    fit, _, rank, _ = np.linalg.lstsq(
+        np.column_stack((2*relative, np.ones(len(points)))),
+        np.sum(relative**2, axis=1), rcond=None,
+    )
+    if rank < 3:
+        return False
+    center = origin+fit[:2]
+    if abs(center[0]/w-.5) > .065 or not .64 < center[1]/h < .85:
+        return False
+    offset = points-center
+    radius = np.linalg.norm(offset,axis=1)
+    if radius.min() < .13*w or radius.max() > .34*w or radius.max()/radius.min() > 1.5:
+        return False
+    angles = np.sort(np.arctan2(offset[:,1],offset[:,0]))
+    gaps = np.diff(np.r_[angles,angles[0]+2*np.pi])
+    step = 2*np.pi/len(centers)
+    return bool(gaps.min() > .50*step and gaps.max() < 1.55*step)
+
+
 class WheelReadCache:
     """Per-session reuse only when every pixel of the wheel ROI is unchanged."""
     def __init__(self):
@@ -446,6 +481,7 @@ def detect_wheel_letters(
     tesseract_cmd: str | None = None,
     cache: WheelReadCache | None = None,
     force_individual: bool = False,
+    require_ring: bool = False,
 ) -> list[WheelLetter]:
     """Segment and OCR each individual wheel letter, preserving duplicates.
 
@@ -469,7 +505,8 @@ def detect_wheel_letters(
     cache_key = cache.key(image,resolved_tesseract) if cache is not None else None
     if cache is not None:
         prior = cache.get(cache_key)
-        if prior is not None:
+        if prior is not None and (not require_ring or valid_wheel_ring(
+                [g.center for g in prior],image.shape)):
             return prior
 
     # The wheel shifts vertically with the game layout. Its central disc is
@@ -492,6 +529,9 @@ def detect_wheel_letters(
         if center_y_ratio == 0.79 and any(len(items) >= 5 for items in alternatives):
             break
         boxes = _letter_components(image, center_y_ratio=center_y_ratio)
+        if require_ring and (len(boxes)<3 or (len(boxes)<=4 and not valid_wheel_ring(
+                [(x+bw/2,y+bh/2) for x,y,bw,bh in boxes],image.shape))):
+            continue  # scenery/single buttons cannot trigger glyph OCR
         # Identical components from overlapping vertical masks are the
         # very same pixels. OCR them once per frame.
         key = tuple(boxes)
@@ -518,7 +558,11 @@ def detect_wheel_letters(
                 letter, x, y, box_width, box_height, confidence
             ))
         letters.sort(key=lambda item: (item.center[1], item.center[0]))
-        alternatives.append(letters)
+        if not require_ring or valid_wheel_ring([g.center for g in letters],image.shape):
+            alternatives.append(letters)
+
+    if not alternatives:
+        return []
 
     # Do not stop merely because the first vertical-center estimate finds
     # three valid glyphs. A five-letter wheel can be partially clipped by a

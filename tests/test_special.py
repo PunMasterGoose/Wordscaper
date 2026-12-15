@@ -120,22 +120,22 @@ def test_word_drop_ocr_config_is_windows_shlex_safe(monkeypatch):
     assert special.word_drop_count(frame) == 5
 
 
-def test_special_color_hints_are_independent():
+def test_scenery_colors_alone_are_not_special_screen_hints():
     from PIL import ImageDraw
     frame = Image.new("RGB", (709,1536), (30,80,30))
     assert special.special_screen_hints(frame) == (False,False)
     draw = ImageDraw.Draw(frame)
     draw.rectangle((105,210,605,243),fill=(205,117,48))
-    assert special.special_screen_hints(frame) == (True,False)
+    assert special.special_screen_hints(frame) == (False,False)
     draw.rectangle((195,1167,515,1215),fill=(0,200,80))
-    assert special.special_screen_hints(frame) == (True,True)
+    assert special.special_screen_hints(frame) == (False,False)
 
 
 def test_word_drop_entry_recognizes_raised_button(monkeypatch):
     from PIL import ImageDraw
     frame = Image.new("RGB",(720,1561),(40,90,40))
     ImageDraw.Draw(frame).rectangle((230,1140,490,1186),fill=(16,222,103))
-    assert special.special_screen_hints(frame)[1]
+    assert not special.special_screen_hints(frame)[1]  # green fill alone is not a control
     monkeypatch.setattr(special,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
     def read(frame,bounds,cmd,**kwargs):
         assert kwargs["white_only"]

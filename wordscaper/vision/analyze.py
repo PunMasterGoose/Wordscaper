@@ -12,7 +12,7 @@ import numpy as np
 from wordscaper.models import Cell, GridLayout, Tile, build_slots
 from wordscaper.vision.grid import detect_grid, _is_green_filled_tile
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.wheel import detect_wheel_letters,valid_wheel_ring,NoPlayableWheel
 from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import SolveResult, solve_crossword, solve_with_ocr_recovery
@@ -553,6 +553,7 @@ def analyze_image(
     excluded_answers: set[str] | None = None,
     wheel_cache=None,
     opened_level_hint=None,
+    require_complete_wheel=False,
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -566,6 +567,13 @@ def analyze_image(
         raise ValueError("Expected a color screenshot (H x W x 3).")
 
     timings: dict[str, float] = {}
+    wheel=None
+    if require_complete_wheel:
+        started = time.perf_counter()
+        wheel=detect_wheel_letters(image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)
+        if not valid_wheel_ring([g.center for g in wheel],image.shape):
+            raise NoPlayableWheel("No complete letter wheel on this screen.")
+        timings["wheel"] = time.perf_counter()-started
 
     started = time.perf_counter()
     failure_debug_image = None
@@ -583,12 +591,12 @@ def analyze_image(
     timings["fixed_letters"] = time.perf_counter() - started
 
     started = time.perf_counter()
-    wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd, cache=wheel_cache)
+    if wheel is None:
+        wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd, cache=wheel_cache)
+        timings["wheel"] = time.perf_counter() - started
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
         raise ValueError("No wheel letters were recognized. Check the screenshot and OCR setup.")
-    timings["wheel"] = time.perf_counter() - started
-
     lexicon = lexicon or Lexicon.from_file(dictionary)
 
     started = time.perf_counter()
