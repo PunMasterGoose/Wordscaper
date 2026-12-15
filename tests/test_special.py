@@ -209,3 +209,67 @@ def test_word_drop_lower_wheel_has_all_seven_glyphs(monkeypatch):
     glyphs = special.read_drop_wheel(Image.fromarray(image))
     assert len(glyphs) == 7
     assert special.valid_drop_wheel(glyphs,Image.fromarray(image))
+
+
+def _run_one_special_routing_scan(tmp_path, *, active, numbered_level, hints):
+    """Exercise the actual runner, stopping after its first navigation decision."""
+    from threading import Event
+    from unittest.mock import Mock, patch
+    from wordscaper.device import runner
+
+    frame = Image.new("RGB", (720,1561), (205,117,48))
+    dictionary = tmp_path / "dictionary.txt"
+    dictionary.write_text("CAT\n", encoding="utf-8")
+    args = SimpleNamespace(dictionary=dictionary, answer_bank=None, max_words=0,
+                           tesseract_cmd=None, _drop_session_active=active)
+    stop = Event()
+    native = Mock()
+    native.capture.return_value = frame
+    hotkeys = Mock()
+    hotkeys.wait_to_start.return_value = True
+
+    def bank_first(*args, **kwargs):
+        stop.set()
+        return True, False, frame
+
+    regular_solver = Mock(side_effect=bank_first)
+    with patch.multiple(
+        runner, Hotkeys=Mock(return_value=hotkeys),
+        DIAGNOSTICS=tmp_path/"diagnostics", load_answer_bank=Mock(return_value=[]),
+        detect_circled_close=Mock(return_value=None),
+        special_screen_hints=Mock(return_value=hints),
+        word_drop_entry=Mock(return_value=None), word_drop_count=Mock(return_value=None),
+        completion_level=Mock(return_value=None), detect_level_button=Mock(return_value=None),
+        detect_level=Mock(return_value=numbered_level), pil_to_bgr=Mock(return_value=frame),
+        clear_popups=Mock(return_value=frame), play_bank_first=regular_solver,
+        wait_for_recovery=Mock(side_effect=lambda *a, **k: stop.set()),
+    ):
+        runner.run_interactive(native, args, stop)
+    native.tap.assert_not_called()
+    native.swipe_points.assert_not_called()
+    return regular_solver, args
+
+
+def test_regular_levels_are_not_blocked_by_special_colors(tmp_path):
+    for hints in [(True, False), (False, True), (True, True)]:
+        solver, args = _run_one_special_routing_scan(
+            tmp_path, active=False, numbered_level=None, hints=hints,
+        )
+        solver.assert_called_once()
+        assert not args._drop_session_active
+
+
+def test_numbered_level_releases_stale_word_drop_session(tmp_path):
+    solver, args = _run_one_special_routing_scan(
+        tmp_path, active=True, numbered_level=42, hints=(True, False),
+    )
+    solver.assert_called_once()
+    assert not args._drop_session_active
+
+
+def test_unreadable_active_word_drop_still_waits(tmp_path):
+    solver, args = _run_one_special_routing_scan(
+        tmp_path, active=True, numbered_level=None, hints=(False, False),
+    )
+    solver.assert_not_called()
+    assert args._drop_session_active

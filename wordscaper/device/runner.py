@@ -18,6 +18,7 @@ from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.grid import detect_grid
+from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.popups import clear_popups, detect_circled_close
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
@@ -929,7 +930,13 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         home_button = detect_level_button(
                             pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd
                         )
-                        if finished_drop is None and home_button is None:
+                        # Reconnects or a manual exit can lead straight to a
+                        # regular numbered board without showing the home button.
+                        # Positive numbered-level OCR releases stale special mode;
+                        # a missing counter alone never does.
+                        regular_level = (detect_level(pil_to_bgr(frame), tesseract_cmd=args.tesseract_cmd)
+                                         if finished_drop is None and home_button is None else None)
+                        if finished_drop is None and home_button is None and regular_level is None:
                             cleared = clear_popups(
                                 native,frame,guard=lambda:hotkeys.guard(stop),
                                 tesseract_cmd=args.tesseract_cmd,
@@ -949,15 +956,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         drop_reference,cached_drop_wheel = None,[]
                         drop_entry_blocked = True
                         args._drop_entry_blocked = True
+                        if regular_level is not None:
+                            print(f"Numbered Level {regular_level} recognized; leaving Word Drop mode.", flush=True)
 
+                    # Background colors are only OCR scheduling hints. Without
+                    # a verified entrance/counter or an active special session,
+                    # never suppress the regular level and crossword detectors.
                     if (wooden or green_entry) and home_button is None:
-                        # A strong special-screen cue with unreadable text is
-                        # still not a crossword. Save it and retry a fresh frame.
-                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
-                        frame.save(DIAGNOSTICS / "word_drop_state_wait.png")
-                        print("Special-puzzle screen detected but its labels are not stable yet; skipping crossword detection.",flush=True)
-                        level_complete = True
-                        break
+                        print("Special-screen colors without confirmed labels; checking regular level.", flush=True)
                 finished = completion_level(frame, args.tesseract_cmd)
                 home_button = (detect_level_button(pil_to_bgr(frame),tesseract_cmd=args.tesseract_cmd)
                                if perpetual and attempt == 0 and finished is None else None)
