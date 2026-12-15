@@ -53,3 +53,70 @@ def test_persistent_close_does_not_loop():
         else:
             raise AssertionError("Expected a stop on a stuck popup")
     native.tap.assert_called_once()
+
+
+
+def _circled_x(frame, center, diameter, *, ring=True, cross=True):
+    from PIL import ImageDraw
+
+    x, y = center
+    r = diameter // 2
+    draw = ImageDraw.Draw(frame)
+    if ring:
+        draw.ellipse((x-r, y-r, x+r, y+r), fill=(44, 59, 75),
+                     outline="white", width=max(2, round(diameter*.035)))
+    if cross:
+        d = round(r*.39)
+        stroke = max(3, round(diameter*.12))
+        for direction in (-1, 1):
+            draw.line((x-d,y-direction*d,x+d,y+direction*d), fill="white", width=stroke)
+        for a in (-1, 1):
+            for b in (-1, 1):
+                cx, cy = x+a*d, y+b*d
+                k = stroke//2
+                draw.ellipse((cx-k, cy-k, cx+k, cy+k), fill="white")
+
+
+def test_circled_x_anywhere_and_scaled():
+    for center, diameter in [((52,52),65), ((360,1300),76),
+                             ((650,220),92), ((75,770),50),
+                             ((615,1460),125), ((360,750),76)]:
+        frame = Image.new("RGB", (720,1561), (33,38,32))
+        _circled_x(frame, center, diameter)
+        hit = popups.detect_circled_close(frame)
+        assert hit is not None, (center, diameter)
+        assert hit.label == "CIRCLED X"
+        assert max(abs(a-b) for a,b in zip(hit.center, center)) <= 5
+
+
+def test_circled_x_rejects_partial_or_ambiguous_shapes():
+    for ring, cross in [(True, False), (False, True)]:
+        frame = Image.new("RGB", (720,1561), (33,38,32))
+        _circled_x(frame, (360,1300), 76, ring=ring, cross=cross)
+        assert popups.detect_circled_close(frame) is None
+    frame = Image.new("RGB", (720,1561), (33,38,32))
+    _circled_x(frame, (60,60), 76)
+    _circled_x(frame, (360,1300), 76)
+    assert popups.detect_circled_close(frame) is None
+
+
+def test_circled_x_does_not_require_heading_but_respects_block_policy():
+    frame = Image.new("RGB", (720,1561), (33,38,32))
+    _circled_x(frame, (360,1300), 76)
+    for heading, expected in [("WELCOME OFFER", True), ("", True), ("CONFIRM PURCHASE", False)]:
+        lines = [(heading, 360, 240, 95)] if heading else []
+        with patch.object(popups, "_lines", side_effect=[lines, []]), \
+             patch.object(popups, "resolve_tesseract_cmd", return_value="tesseract"):
+            assert bool(popups.detect_popup(frame)) == expected
+
+
+def test_circled_x_multiple_successive_popups_at_different_positions():
+    frames = [Image.new("RGB", (720,1561)) for _ in range(5)]
+    first = popups.Target("CIRCLED X", (360,1300))
+    second = popups.Target("CIRCLED X", (650,100))
+    native = Mock()
+    native.capture_fresh.side_effect = frames[1:]
+    with patch.object(popups, "detect_popup", side_effect=[first, first, second, second, None]), \
+         patch.object(popups.time, "sleep"):
+        assert popups.clear_popups(native, frames[0], guard=lambda: None) is frames[4]
+    assert native.tap.call_count == 2

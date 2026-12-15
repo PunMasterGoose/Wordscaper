@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 import subprocess
 import time
@@ -86,6 +87,68 @@ def _crosses(frame):
     return hits
 
 
+def detect_circled_close(frame):
+    """Find the white X in a thin white circle anywhere on a portrait frame.
+
+    Match shape rather than the surrounding art or popup heading. The inner
+    cross and ring must both be present, with dark gaps between them.
+    Ambiguous (multiple distinct) matches are intentionally not actionable.
+    """
+    w, h = frame.size
+    if w >= h or w < 160:
+        return None
+    width = 480
+    height = round(width * h / w)
+    rgb = np.asarray(frame.convert("RGB").resize((width, height)), dtype=np.int16)
+    light = (rgb.min(axis=2) >= 165) & (rgb.max(axis=2) - rgb.min(axis=2) <= 65)
+    # Tolerate antialiasing and video compression on the thin circular rim.
+    near = np.asarray(Image.fromarray(light.astype("uint8") * 255)
+                      .filter(ImageFilter.MaxFilter(3))) > 0
+    cy, cx = np.nonzero(light)
+    best = []
+    for radius in range(10, 47):
+        valid = ((cx >= radius + 1) & (cx < width - radius - 1)
+                 & (cy >= radius + 1) & (cy < height - radius - 1))
+        x, y = cx[valid], cy[valid]
+        if not len(x):
+            continue
+
+        # The two diagonals reach about halfway from the center to the rim
+        # in each axis. The four cardinal sectors must be empty.
+        for fraction in (.29, .44):
+            d = max(2, round(radius * fraction))
+            keep = (near[y-d, x-d] & near[y-d, x+d]
+                    & near[y+d, x-d] & near[y+d, x+d])
+            x, y = x[keep], y[keep]
+        for fraction in (.46, .70):
+            d = max(3, round(radius * fraction))
+            keep = ~(light[y-d, x] | light[y+d, x]
+                     | light[y, x-d] | light[y, x+d])
+            x, y = x[keep], y[keep]
+        if not len(x):
+            continue
+
+        # A bare X, crossed-out text, and circular coin/hint icons fail
+        # either the rim requirement or the empty cardinal sectors above.
+        rim = np.zeros(len(x), dtype=np.int16)
+        exact = np.zeros(len(x), dtype=np.int16)
+        for i in range(24):
+            angle = i * math.tau / 24
+            dx, dy = round(radius * math.cos(angle)), round(radius * math.sin(angle))
+            rim += near[y+dy, x+dx]
+            exact += light[y+dy, x+dx]
+        for index in np.flatnonzero((rim >= 23) & (exact >= (10 if radius < 16 else 14))):
+            best.append((int(rim[index] + exact[index]), int(x[index]), int(y[index]), radius))
+    if not best:
+        return None
+    best.sort(reverse=True)
+    _, x, y, radius = best[0]
+    if any(math.hypot(a-x, b-y) > max(radius, r) * .75
+           for _, a, b, r in best[1:]):
+        return None
+    return Target("CIRCLED X", (round(x*w/width), round(y*h/height)))
+
+
 def detect_popup(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
@@ -108,10 +171,15 @@ def detect_popup(frame, tesseract_cmd=None):
     policy = rules()
     text = " " + " ".join(label for label, *_ in lines) + " "
     text = re.sub(r"LEVEL [0-9]+ COMPLETE", "LEVEL COMPLETE", text)
-    if " LEVEL COMPLETE " in text and " TAP TO SKIP " in text:
-        return None  # handled by the existing numbered results navigation
     if any(" "+phrase+" " in text for phrase in policy["block_screen"]):
         return None
+    # A unique, complete circled X does not need an OCR heading or a
+    # particular location. The blocked-screen policy above still applies.
+    circled = detect_circled_close(frame)
+    if circled is not None:
+        return circled
+    if " LEVEL COMPLETE " in text and " TAP TO SKIP " in text:
+        return None  # handled by the existing numbered results navigation
     allowed = set(policy["dismiss"]) - set(policy["never_target"])
     contexts = [key for key in policy["contextual"] if " "+key+" " in text]
     for key in contexts:
@@ -133,13 +201,16 @@ def detect_popup(frame, tesseract_cmd=None):
 
 def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3):
     """Recheck on fresh frames. Never tap a persistent target twice."""
-    seen = set()
+    seen = []
     for _ in range(limit+1):
         guard()
         target = detect_popup(frame, tesseract_cmd)
         if target is None:
             return frame
-        if target.label in seen or len(seen) >= limit:
+        if (len(seen) >= limit or any(
+                old.label == target.label
+                and max(abs(a-b) for a,b in zip(old.center, target.center)) <= .015*frame.width
+                for old in seen)):
             raise ValueError("Popup still visible. Paused without repeating the tap.")
         fresh = native.capture_fresh(frame, timeout=.8)
         guard()
@@ -154,10 +225,11 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3):
         guard()
         native.tap(fresh, second.center)
         print(f"Tapped popup control {second.label} at {second.center}.", flush=True)
-        seen.add(second.label)
+        seen.append(second)
         time.sleep(.55)
         guard()
         frame = native.capture_fresh(fresh, timeout=1)
         if frame is None:
             raise ValueError("No fresh video after popup tap.")
     return frame
+

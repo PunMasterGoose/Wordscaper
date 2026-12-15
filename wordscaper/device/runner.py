@@ -19,7 +19,7 @@ from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level_button import detect_level_button
-from wordscaper.vision.popups import clear_popups
+from wordscaper.vision.popups import clear_popups, detect_circled_close
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.device.bank_first import BankFirstState, play_bank_first
@@ -482,6 +482,11 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
     guard()
     current = native.capture()
     collected = False
+    if detect_circled_close(current) is not None:
+        cleared = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd)
+        if cleared is current:
+            return None  # blocked or unconfirmed popup; do not tap behind it
+        current = cleared
     if completion_level(current, tesseract_cmd) == level:
         reward = collect_completion(current,tesseract_cmd)
         guard()
@@ -497,6 +502,12 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None):
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
+        if detect_circled_close(current) is not None:
+            # A popup can cover an otherwise recognizable next-level button.
+            # Dismiss and obtain a new frame before touching anything behind it.
+            clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd)
+            time.sleep(.12)
+            continue
         if not collected:
             reward = collect_completion(current,tesseract_cmd)
             if reward is not None and reward[0] == level:
@@ -735,6 +746,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame_started = time.perf_counter()
                 frame = native.capture()
                 capture_seconds += time.perf_counter() - frame_started
+                # Check the exact circled close control before OCR of a
+                # dimmed level button, Word Drop, or bank-first wheel. This
+                # runs only on a fresh navigation/recovery scan, not a swipe.
+                if perpetual and attempt == 0 and detect_circled_close(frame) is not None:
+                    cleared = clear_popups(
+                        native, frame, guard=lambda:hotkeys.guard(stop),
+                        tesseract_cmd=args.tesseract_cmd,
+                    )
+                    if cleared is not frame:
+                        made_progress = True
+                        level_complete = True
+                        break
                 # Special puzzles have no crossword. Route them before
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0:
@@ -1530,3 +1553,4 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         # End the outer loop without returning from finally,
                         # which could suppress exceptions and warns on Python 3.14.
                         stop.set()
+
