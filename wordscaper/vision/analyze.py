@@ -554,6 +554,7 @@ def analyze_image(
     wheel_cache=None,
     opened_level_hint=None,
     require_complete_wheel=False,
+    observation=None,
 ):
     """Analyze one in-memory BGR frame and return the report and reusable geometry."""
     total_started = time.perf_counter()
@@ -566,11 +567,16 @@ def analyze_image(
     if image is None or image.ndim != 3:
         raise ValueError("Expected a color screenshot (H x W x 3).")
 
+    if observation is not None and image is not observation.image:
+        raise ValueError("Crossword observation belongs to another capture.")
+    def observe(key, read):
+        return observation.read(key, read) if observation is not None else read()
     timings: dict[str, float] = {}
     wheel=None
     if require_complete_wheel:
         started = time.perf_counter()
-        wheel=detect_wheel_letters(image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)
+        wheel=observe("wheel.strict", lambda: detect_wheel_letters(
+            image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True))
         if not valid_wheel_ring([g.center for g in wheel],image.shape):
             raise NoPlayableWheel("No complete letter wheel on this screen.")
         timings["wheel"] = time.perf_counter()-started
@@ -579,7 +585,7 @@ def analyze_image(
     failure_debug_image = None
     if debug_image is not None:
         failure_debug_image = Path(debug_image).with_name("grid_failure.png")
-    layout = detect_grid(image, failure_debug_image=failure_debug_image)
+    layout = observe("grid", lambda: detect_grid(image, failure_debug_image=failure_debug_image))
     if layout.occupied_count < 4 or not any(s.length >= 3 for s in layout.slots):
         raise ValueError("No connected crossword grid detected: implausibly small crossword; refreshing.")
     timings["grid"] = time.perf_counter() - started
@@ -592,7 +598,7 @@ def analyze_image(
 
     started = time.perf_counter()
     if wheel is None:
-        wheel = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd, cache=wheel_cache)
+        wheel = observe("wheel", lambda: detect_wheel_letters(image, tesseract_cmd=tesseract_cmd, cache=wheel_cache))
         timings["wheel"] = time.perf_counter() - started
     letters = "".join(sorted(item.letter for item in wheel))
     if not letters:
@@ -600,7 +606,8 @@ def analyze_image(
     lexicon = lexicon or Lexicon.from_file(dictionary)
 
     started = time.perf_counter()
-    level = opened_level_hint if opened_level_hint is not None else detect_level(image, tesseract_cmd=tesseract_cmd)
+    level = opened_level_hint if opened_level_hint is not None else observe(
+        "level", lambda: detect_level(image, tesseract_cmd=tesseract_cmd))
     timings["level"] = time.perf_counter() - started
 
     answer_bank_match = None

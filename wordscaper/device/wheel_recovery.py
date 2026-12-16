@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from wordscaper.device.bank_first import (
-    board_anchors, complete_wheel, same_identity,
+    board_anchors, complete_wheel, same_identity, changed_wheel_labels,
     stable_new_squares, visible_green_squares,
 )
 from wordscaper.solver.answer_bank import completed_slot_words
@@ -111,6 +111,11 @@ class WheelRecoveryState:
                 and overlap >= .60*max(len(anchors),len(self.anchors)))
         if not same:
             self.reset()
+        else:
+            changed = changed_wheel_labels(self.wheel,wheel)
+            self.attempts = {w:c for w,c in self.attempts.items() if not set(w) & changed}
+            if changed:
+                self.consecutive_misses = 0
         self.level = level if level is not None else self.level
         self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
         self.layout = layout

@@ -143,36 +143,70 @@ def same_identity(state, reference, current, same_surface, *, squares=None,
     if (not verifying or state.anchors) and not same_surface(reference,current,state.wheel,None):
         return False
     if state.anchors:
+        # Most consecutive frames retain the majority of tile patches.
+        # Avoid a whole-grid contour pass unless color changes require it.
+        if squares is None and same_board(reference,current,state.anchors):
+            return True
         return same_board(reference,current,state.anchors,
                           visible_green_squares(state,current) if squares is None else squares)
     return same_header(reference,current)
 
 
+def changed_wheel_labels(old, new):
+    """Old glyph labels whose physical assignment no longer agrees."""
+    return {a.letter for a in old if not any(
+        a.letter == b.letter and abs(a.center[0]-b.center[0]) <= 8
+        and abs(a.center[1]-b.center[1]) <= 8 for b in new)}
+
+
+
 @dataclass
 class VerifiedBoardWords:
-    """Carry actual swipe confirmations across solver changes on the same board."""
+    """Share confirmed words and retry budgets across regular solvers."""
     reference: np.ndarray | None = field(default=None, repr=False)
     wheel: list = field(default_factory=list)
     anchors: list = field(default_factory=list)
     words: set[str] = field(default_factory=set)
+    attempts: dict[str, int] = field(default_factory=dict)
 
     def reset(self):
         self.reference = None
         self.wheel.clear()
         self.anchors.clear()
         self.words.clear()
+        self.attempts.clear()
 
-    def matching(self, image, same_surface):
-        if self.reference is None or not self.anchors:
+    def matches(self, image, same_surface):
+        return (self.reference is not None and bool(self.anchors)
+                and same_identity(self,self.reference,image,same_surface))
+
+    def matching(self, image, same_surface, wheel=None):
+        if not self.matches(image,same_surface):
             return set()
-        if same_identity(self,self.reference,image,same_surface):
-            return set(self.words)
-        return set()
+        changed = changed_wheel_labels(self.wheel,wheel) if wheel is not None else set()
+        return {word for word in self.words if not set(word) & changed}
+
+    def matching_attempts(self, image, same_surface, wheel=None):
+        if not self.matches(image,same_surface):
+            return {}
+        changed = changed_wheel_labels(self.wheel,wheel) if wheel is not None else set()
+        return {w:c for w,c in self.attempts.items() if not set(w) & changed}
+
+    def merge(self, image, wheel, anchors, confirmed, attempts, same_surface):
+        if image is None or not anchors or not wheel:
+            return
+        same = self.matches(image,same_surface)
+        changed = changed_wheel_labels(self.wheel,wheel) if same else set()
+        prior = {w for w in self.words if not set(w) & changed} if same else set()
+        counts = {w:c for w,c in self.attempts.items() if not set(w) & changed} if same else {}
+        for word,count in attempts.items():
+            counts[word] = max(counts.get(word,0),count)
+        self.reference,self.wheel,self.anchors = image,list(wheel),list(anchors)
+        self.words = prior | set(confirmed)
+        self.attempts = counts
 
     def remember(self, image, wheel, layout, word, same_surface):
-        prior = self.matching(image,same_surface)
-        self.reference,self.wheel,self.anchors = image,list(wheel),board_anchors(layout)
-        self.words = prior | {word}
+        self.merge(image,wheel,board_anchors(layout),{word},{},same_surface)
 
 
 def bank_navigation_ready(state, image, same_surface):
@@ -274,7 +308,8 @@ def play_bank_first(native, frame, entries, state, **kwargs):
 def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     to_bgr, same_surface, build_path, completion_level, opened_level=None,
                     observed_layout=None, observed_wheel=None, wheel_cache=None,
-                    previously_confirmed=()):
+                    previously_confirmed=(), observation=None, previously_attempted=None,
+                    previous_attempt_wheel=None):
     """Return (handled, progressed, latest_frame); fallback after one pass.
 
     No blind word confirmation: the same level must gain one or more stable
@@ -282,14 +317,18 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     Unknown outcomes are not marked confirmed.
     """
     start = time.perf_counter()
-    reference = to_bgr(frame)
+    if observation is not None and not observation.accepts(frame):
+        raise ValueError("Catalog observation belongs to another capture.")
+    reference = observation.image if observation is not None else to_bgr(frame)
+    def observe(key, read):
+        return observation.read(key, read) if observation is not None else read()
     # Reuse only a confirmed physical board and wheel, not a cached
     # answer set by itself. Headerless catalog matches use tile anchors.
     if (state.entry is not None and state.reference is not None
             and same_identity(state,state.reference,reference,same_surface)):
         level,entry,wheel = state.level,state.entry,state.wheel
     else:
-        heading_level = (detect_level(reference,tesseract_cmd=tesseract_cmd)
+        heading_level = (observe("level", lambda: detect_level(reference,tesseract_cmd=tesseract_cmd))
                          if opened_level is None else None)
         # A freshly rechecked and tapped numbered button is stronger evidence
         # than a single noisy heading OCR (e.g. 59 read as 39). The exact wheel
@@ -299,14 +338,15 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         if level is not None and not any(e.get("level") == level for e in entries):
             return False,False,frame
         wheel = (observed_wheel if observed_wheel is not None else
-                 detect_wheel_letters(reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True))
+                 observe("wheel.strict", lambda: detect_wheel_letters(
+                     reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)))
         if not complete_wheel(wheel,reference):
             return False,False,frame
         if level is None and layout is None:
             # On a restart mid-level, the level OCR may be absent. A real
             # crossword geometry must exist before trying a wheel-only lookup.
             try:
-                layout = detect_grid(reference)
+                layout = observe("grid", lambda: detect_grid(reference))
             except ValueError:
                 return False,False,frame
         letters = "".join(sorted(g.letter for g in wheel))
@@ -319,11 +359,17 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             entry = exact_catalog_entry(entries,level,wheel)
             if entry is None:
                 return False,False,frame
+        if state.level == level and state.wheel:
+            changed = changed_wheel_labels(state.wheel,wheel)
+            state.attempts = {w:c for w,c in state.attempts.items() if not set(w) & changed}
         state.observe(level)
         state.entry,state.reference,state.wheel = entry,reference,list(wheel)
         state.anchors = []
         # A verified opened-level button is useful identity evidence, but
         # cannot make an unreadable header usable for frame comparison.
+        if previous_attempt_wheel is not None:
+            changed = changed_wheel_labels(previous_attempt_wheel,wheel)
+            previously_confirmed = {w for w in previously_confirmed if not set(w) & changed}
         state.confirmed.update(set(previously_confirmed) & set(w.upper() for w in entry["answers"]))
         if observed_layout is not None:
             state.confirmed.update(completed_slot_words(observed_layout) & set(w.upper() for w in entry["answers"]))
@@ -331,13 +377,14 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             header_good = heading_level == level and same_header(reference,reference)
             if layout is None:
                 try:
-                    layout = detect_grid(reference)
+                    layout = observe("grid", lambda: detect_grid(reference))
                 except ValueError:
                     if not header_good and opened_level is not None:
                         # A freshly opened level previously skipped heading OCR
                         # entirely, even when grid extraction needed a fallback.
                         # Verify the real header before abandoning an exact wheel.
-                        header_good = (detect_level(reference,tesseract_cmd=tesseract_cmd) == level
+                        header_good = (observe("level", lambda: detect_level(
+                            reference,tesseract_cmd=tesseract_cmd)) == level
                                        and same_header(reference,reference))
                     if not header_good:
                         state.defer_to_geometry("heading unreadable and no crossword anchors found")
@@ -358,7 +405,15 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     state.defer_to_geometry("heading unreadable and catalog board evidence insufficient")
                     return False,False,frame
     words = set(w.upper() for w in entry["answers"])
+    if previous_attempt_wheel is not None:
+        changed = changed_wheel_labels(previous_attempt_wheel,wheel)
+        previously_confirmed = {w for w in previously_confirmed if not set(w) & changed}
     state.confirmed.update(set(previously_confirmed) & words)
+    if previously_attempted:
+        changed = changed_wheel_labels(previous_attempt_wheel,wheel) if previous_attempt_wheel is not None else set()
+        for word,count in previously_attempted.items():
+            if word in words and not set(word) & changed:
+                state.attempts[word] = max(state.attempts.get(word,0),count)
     pending = state.pending()
     if not pending:
         state.exhausted = True
