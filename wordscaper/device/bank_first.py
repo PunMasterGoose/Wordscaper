@@ -333,6 +333,12 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 try:
                     layout = detect_grid(reference)
                 except ValueError:
+                    if not header_good and opened_level is not None:
+                        # A freshly opened level previously skipped heading OCR
+                        # entirely, even when grid extraction needed a fallback.
+                        # Verify the real header before abandoning an exact wheel.
+                        header_good = (detect_level(reference,tesseract_cmd=tesseract_cmd) == level
+                                       and same_header(reference,reference))
                     if not header_good:
                         state.defer_to_geometry("heading unreadable and no crossword anchors found")
                         return False,False,frame

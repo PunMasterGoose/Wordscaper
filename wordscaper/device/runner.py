@@ -32,6 +32,9 @@ from wordscaper.vision.special import (
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
 )
 
+from wordscaper.vision.red_crossword import red_layout
+from wordscaper.device.red_play import RedPlayState, play_red_crossword
+
 DIAGNOSTICS = Path("diagnostics")
 
 
@@ -439,7 +442,8 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     guard()
     current = native.capture()
     collected = False
-    if detect_circled_close(current) is not None and not (popup_retry and popup_retry.ignore(current)):
+    close = detect_circled_close(current)
+    if close is not None and not (popup_retry and popup_retry.ignore(current,close)):
         cleared = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
         if cleared is current:
             return None  # blocked or unconfirmed popup; do not tap behind it
@@ -463,7 +467,8 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
-        if detect_circled_close(current) is not None and not (popup_retry and popup_retry.ignore(current)):
+        close = detect_circled_close(current)
+        if close is not None and not (popup_retry and popup_retry.ignore(current,close)):
             # A popup can cover an otherwise recognizable next-level button.
             # Dismiss and obtain a new frame before touching anything behind it.
             clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
@@ -664,6 +669,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     wheel_recovery_state = WheelRecoveryState()
     geometry_history = VerifiedBoardWords()
     popup_retry = PopupRetryState()
+    red_state = RedPlayState()
     opened_level_hint = None
     wheel_cache = WheelReadCache()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
@@ -699,6 +705,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 wheel_recovery_state.reset()
                 geometry_history.reset()
                 popup_retry.reset()
+                red_state.reset()
                 opened_level_hint = None
                 # An explicit manual resume may recover a stale bonus latch.
                 if not drop_session.active:
@@ -728,8 +735,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # Check the exact circled close control before OCR of a
                 # dimmed level button, Word Drop, or bank-first wheel. This
                 # runs only on a fresh navigation/recovery scan, not a swipe.
-                if (perpetual and not popup_retry.ignore(frame)
-                        and detect_circled_close(frame) is not None):
+                close = detect_circled_close(frame) if perpetual else None
+                if close is not None and not popup_retry.ignore(frame,close):
                     cleared = clear_popups(
                         native, frame, guard=lambda:hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry,
@@ -738,6 +745,39 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         made_progress = True
                         level_complete = True
                         break
+                # A timed crimson crossword differs from both the numbered
+                # green crossword and Word Drop. It may have disconnected
+                # completed words and no level heading; never apply their
+                # catalog or green-tile verifiers to it.
+                red = red_layout(frame,tesseract_cmd=args.tesseract_cmd)
+                if red is not None:
+                    if red_state.identity is None:
+                        print("Timed red crossword detected; using red tile verification.",flush=True)
+                        bank_first_state.reset()
+                        wheel_recovery_state.reset()
+                        geometry_history.reset()
+                        opened_level_hint = None
+                    if any(not t.filled for t in red.tiles.values()):
+                        progressed, frame = play_red_crossword(
+                            native,frame,red,red_state,
+                            guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
+                            to_bgr=pil_to_bgr,same_surface=_same_play_surface,
+                            build_path=build_wheel_path,lexicon=lexicon,entries=entries,
+                            wheel_cache=wheel_cache,
+                        )
+                        made_progress = made_progress or progressed
+                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                        if not progressed:
+                            frame.save(DIAGNOSTICS/"red_crossword_wait.png")
+                        level_complete = True
+                        break
+                    # All red tiles filled: let positive navigation signals
+                    # take priority, but don't enter green crossword analysis.
+                    if completion_level(frame,args.tesseract_cmd) is None:
+                        level_complete = True
+                        break
+                elif red_state.identity is not None:
+                    red_state.reset()
                 # A failed grid may still be a perfectly usable wheel.
                 # Resume its bounded candidate queue on the same physical
                 # board without restarting OCR, including on automatic scans.
@@ -1101,6 +1141,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 bank_first_state.reset()
                                 wheel_recovery_state.reset()
                                 geometry_history.reset()
+                                popup_retry.reset()
                         if expected_next is not None:
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                             frame.save(DIAGNOSTICS/"navigation_wait.png")
@@ -1193,7 +1234,13 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
+                        popup_retry.reset()
                         opened_level_hint = opened_level
+                        # The new numbered button can actually open an event
+                        # crossword; route its crimson cells on a fresh scan.
+                        if red_layout(frame,tesseract_cmd=args.tesseract_cmd) is not None:
+                            level_complete = True
+                            break
                         if bank_first_enabled:
                             handled, progressed, frame = play_bank_first(
                                 native, frame, entries, bank_first_state,

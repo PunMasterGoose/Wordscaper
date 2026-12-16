@@ -120,3 +120,30 @@ def test_circled_x_multiple_successive_popups_at_different_positions():
          patch.object(popups.time, "sleep"):
         assert popups.clear_popups(native, frames[0], guard=lambda: None) is frames[4]
     assert native.tap.call_count == 2
+
+
+def test_circled_x_rejects_nested_target_and_extra_strokes():
+    from PIL import ImageDraw
+    im=Image.new("RGB",(720,1561),(33,38,32))
+    center=(69,1140)
+    _circled_x(im,center,100)
+    d=ImageDraw.Draw(im)
+    x,y=center
+    d.ellipse((x-24,y-24,x+24,y+24),outline="white",width=5)
+    assert popups.detect_circled_close(im) is None
+
+
+def test_persistent_local_icon_does_not_rearm_when_background_changes():
+    from PIL import ImageDraw
+    frame=Image.new("RGB",(720,1561),(33,38,32))
+    first=popups.Target("CIRCLED X",(69,1140))
+    second=popups.Target("CIRCLED X",(360,1300))
+    _circled_x(frame,first.center,76)
+    state=popups.PopupRetryState()
+    state.remember(frame,first)
+    changed=frame.copy()
+    ImageDraw.Draw(changed).rectangle((200,0,719,800),fill="orange")
+    _circled_x(changed,second.center,76)
+    assert state.ignore(changed,first)
+    assert not state.ignore(changed,second)
+    assert not state.unchanged(changed)

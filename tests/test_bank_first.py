@@ -457,3 +457,31 @@ def test_recovery_backoff_remains_bounded():
     from wordscaper.device import runner
     assert runner.recovery_delay(1) < .5
     assert runner.recovery_delay(100) <= 3
+
+
+def test_opened_level_grid_failure_rechecks_real_heading_before_fallback():
+    from unittest.mock import Mock,patch
+    from wordscaper.device import bank_first
+    state=BankFirstState()
+    image=np.zeros((1561,720,3),np.uint8)
+    glyphs=wheel("BDEIIR")
+    native=Mock()
+    native.capture.return_value=image
+    # We deliberately return before the first swipe via a guard; reaching
+    # the capture means an independently read header rescued the catalog.
+    with patch.object(bank_first,"detect_level",return_value=97) as heading, \
+         patch.object(bank_first,"detect_wheel_letters",return_value=glyphs), \
+         patch.object(bank_first,"detect_grid",side_effect=ValueError("No grid")), \
+         patch.object(bank_first,"same_header",return_value=True):
+        try:
+            bank_first.play_bank_first(native,image,[{"level":97,"wheel":"BDEIIR",
+                    "answers":["BID","BED"]}],state,guard=Mock(side_effect=RuntimeError("stop")),
+                    tesseract_cmd=None,to_bgr=lambda a:a,same_surface=lambda *a:True,
+                    build_path=None,completion_level=None,opened_level=97)
+        except RuntimeError as exc:
+            assert str(exc)=="stop"
+        else:
+            raise AssertionError("Verified catalog should reach the swipe guard")
+    heading.assert_called_once()
+    assert state.fallback_reason is None
+    native.swipe_points.assert_not_called()

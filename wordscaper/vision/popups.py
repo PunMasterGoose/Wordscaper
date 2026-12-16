@@ -87,6 +87,27 @@ def _crosses(frame):
     return hits
 
 
+def _isolated_x(light, x, y, radius):
+    """A genuine close mark has only four symmetric, straight diagonal arms.
+
+    The sparse radial probes alone also match the game's bullseye/arrow
+    and shuffle icons. Inspect the entire inner disk before accepting it.
+    """
+    dy, dx = np.mgrid[-radius:radius+1, -radius:radius+1]
+    disk = dx*dx + dy*dy <= (.80*radius)**2
+    ink = light[y-radius:y+radius+1, x-radius:x+radius+1] & disk
+    diagonal = ((np.abs(np.abs(dx)-np.abs(dy)) <= max(2,.21*radius))
+                & (np.maximum(np.abs(dx),np.abs(dy)) <= .60*radius))
+    count = np.count_nonzero(ink)
+    if not .12 <= count/np.count_nonzero(disk) <= .52:
+        return False
+    if np.count_nonzero(ink & ~diagonal) > .085*count:
+        return False
+    arms = [np.count_nonzero(ink & (dx*i > .12*radius) & (dy*j > .12*radius))
+            for i in (-1,1) for j in (-1,1)]
+    return min(arms) >= .55*max(arms) > 0
+
+
 def detect_circled_close(frame):
     """Find the white X in a thin white circle anywhere on a portrait frame.
 
@@ -138,7 +159,8 @@ def detect_circled_close(frame):
             rim += near[y+dy, x+dx]
             exact += light[y+dy, x+dx]
         for index in np.flatnonzero((rim >= 23) & (exact >= (10 if radius < 16 else 14))):
-            best.append((int(rim[index] + exact[index]), int(x[index]), int(y[index]), radius))
+            if _isolated_x(light, int(x[index]), int(y[index]), radius):
+                best.append((int(rim[index] + exact[index]), int(x[index]), int(y[index]), radius))
     if not best:
         return None
     best.sort(reverse=True)
@@ -209,32 +231,53 @@ class PopupRetryState:
         self.reset()
 
     def reset(self):
-        self.target = self.screen = self.patch = None
+        self.blocked = []
+        self.last_frame = None
 
     @staticmethod
     def _signature(frame,target):
         x,y = target.center
-        r = max(10,round(frame.width*.07))
-        screen = np.asarray(frame.convert("RGB").resize((72,156)),dtype=np.int16)
-        patch = np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB")
-                           .resize((48,48)),dtype=np.int16)
-        return screen,patch
+        r = max(10,round(frame.width*.064))
+        return np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("L")
+                          .resize((48,48)),dtype=np.int16)
 
-    def ignore(self,frame,target=None):
-        if self.target is None:
-            return False
-        if target is not None and (target.label != self.target.label or
-                max(abs(a-b) for a,b in zip(target.center,self.target.center)) > .02*frame.width):
-            return False
-        screen,patch = self._signature(frame,self.target)
-        if np.mean(np.abs(self.screen-screen)) <= 5 and np.mean(np.abs(self.patch-patch)) <= 8:
-            return True
-        self.reset()
-        return False
+    @staticmethod
+    def _screen(frame):
+        return np.asarray(frame.convert("L").resize((72,156)),dtype=np.int16)
+
+    def unchanged(self,frame):
+        # A considerably changed screen may contain a new target even if
+        # an old icon is still visible. Only skip OCR on nearly identical frames.
+        return (self.last_frame is not None
+                and np.mean(np.abs(self.last_frame-self._screen(frame))) <= .8)
 
     def remember(self,frame,target):
-        self.target = target
-        self.screen,self.patch = self._signature(frame,target)
+        self.last_frame = self._screen(frame)
+        patch = self._signature(frame,target)
+        self.blocked = [(old, sig) for old, sig in self.blocked
+                        if not self._near(old,target,frame.width)]
+        self.blocked.append((target,patch))
+        self.blocked = self.blocked[-12:]
+
+    @staticmethod
+    def _near(a,b,width):
+        return (a.label == b.label and
+                max(abs(x-y) for x,y in zip(a.center,b.center)) <= .035*width)
+
+    def ignore(self,frame,target=None):
+        # A slightly moving background, hint count, or animation must not
+        # re-arm a persistent icon. A materially changed local patch does.
+        for old,patch in self.blocked:
+            if target is not None and not self._near(old,target,frame.width):
+                continue
+            latest = self._signature(frame,old)
+            if np.mean(np.abs(patch-latest)) <= 13:
+                return True
+            # Normalize illumination; a dimming animation is not a new X.
+            a,b=patch-patch.mean(),latest-latest.mean()
+            if a.std()>15 and b.std()>15 and np.mean(a*b) >= .91*a.std()*b.std():
+                return True
+        return False
 
 
 def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_state=None):
@@ -242,14 +285,18 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_sta
     seen = []
     for _ in range(limit+1):
         guard()
-        if retry_state is not None and retry_state.ignore(frame):
+        # Match the actual candidate, never let an ignored icon elsewhere
+        # prevent dismissal of a new, unrelated popup.
+        if retry_state is not None and retry_state.unchanged(frame):
             return frame
         target = detect_popup(frame, tesseract_cmd)
         if target is None:
             return frame
+        if retry_state is not None and retry_state.ignore(frame,target):
+            return frame
         if (len(seen) >= limit or any(
                 old.label == target.label
-                and max(abs(a-b) for a,b in zip(old.center, target.center)) <= .015*frame.width
+                and max(abs(a-b) for a,b in zip(old.center, target.center)) <= .035*frame.width
                 for old in seen)):
             if retry_state is not None:
                 retry_state.remember(frame,target)
@@ -271,6 +318,8 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_sta
                 return fresh
             raise ValueError("Popup changed before tap. Paused.")
         guard()
+        if retry_state is not None:
+            retry_state.remember(fresh,second)
         native.tap(fresh, second.center)
         print(f"Tapped popup control {second.label} at {second.center}.", flush=True)
         seen.append(second)
