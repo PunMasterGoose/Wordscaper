@@ -33,7 +33,7 @@ from wordscaper.vision.special import (
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
 )
 
-from wordscaper.vision.red_crossword import red_layout
+from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer
 from wordscaper.device.red_play import RedPlayState, play_red_crossword
 
 DIAGNOSTICS = Path("diagnostics")
@@ -766,43 +766,65 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         and same_identity(bank_first_state,bank_first_state.reference,
                                           observation.image,_same_play_surface))
                     or geometry_history.matches(observation.image,_same_play_surface)))
-                # A timed crimson crossword differs from both the numbered
-                # green crossword and Word Drop. It may have disconnected
-                # completed words and no level heading; never apply their
-                # catalog or green-tile verifiers to it.
-                red = (observation.read("red", lambda: red_layout(frame,tesseract_cmd=args.tesseract_cmd))
-                       if not drop_session.active and not verified_regular else None)
-                if red is not None:
-                    red_missing_scans = 0
-                    expected_next = transition_since = None
-                    transition_confirmed = False
+                # Classify crimson tiles before trusting a cached regular
+                # board. Even disconnected completed columns are event evidence.
+                boxes = observation.read("red.boxes",lambda: red_boxes(frame))
+                crimson = len(boxes) >= 3
+                # A numbered board normally needs no timer OCR. A new/unknown
+                # screen with a timer, even before any red tiles fill, does.
+                timed = (observation.read("red.timer",lambda: red_timer(frame,args.tesseract_cmd))
+                         if not crimson and not verified_regular and not drop_session.active else False)
+                red_hint = crimson or timed
+                red = (observation.read("red",lambda: red_layout(
+                           frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))
+                       if red_hint or (not drop_session.active and not verified_regular) else None)
+                if red is not None or red_hint:
+                    # A positive event signal beats stale regular and Word
+                    # Drop latches. An incomplete lattice is not a green grid.
+                    verified_regular = retained_recovery = False
+                    if drop_session.active:
+                        drop_session.reset()
+                        args._drop_session_active = False
+                        drop_reference,cached_drop_wheel = None,[]
+                        drop_entry_blocked = args._drop_entry_blocked = True
                     if red_state.identity is None:
-                        print("Red crossword detected; using decoration-aware tile verification.",flush=True)
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
                         opened_level_hint = None
-                    if any(not t.filled for t in red.tiles.values()):
-                        progressed, frame = play_red_crossword(
-                            native,frame,red,red_state,
-                            guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
-                            to_bgr=pil_to_bgr,same_surface=_same_play_surface,
-                            build_path=build_wheel_path,lexicon=lexicon,entries=entries,
-                            wheel_cache=wheel_cache,
-                        )
-                        made_progress = made_progress or progressed
-                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
-                        if not progressed:
-                            frame.save(DIAGNOSTICS/"red_crossword_wait.png")
-                            (DIAGNOSTICS/"red_crossword_wait.json").write_text(
-                                json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
+                    if red is not None:
+                        red_missing_scans = 0
+                        expected_next = transition_since = None
+                        transition_confirmed = False
+                        if red_state.identity is None:
+                            print("Red crossword detected; using decoration-aware tile verification.",flush=True)
+                        if any(not t.filled for t in red.tiles.values()):
+                            progressed, frame = play_red_crossword(
+                                native,frame,red,red_state,
+                                guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
+                                to_bgr=pil_to_bgr,same_surface=_same_play_surface,
+                                build_path=build_wheel_path,lexicon=lexicon,entries=entries,
+                                wheel_cache=wheel_cache,
+                            )
+                            made_progress = made_progress or progressed
+                            DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                            if not progressed:
+                                frame.save(DIAGNOSTICS/"red_crossword_wait.png")
+                                (DIAGNOSTICS/"red_crossword_wait.json").write_text(
+                                    json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
+                            level_complete = True
+                            break
+                    # On an obscured event or a fully filled grid, only an
+                    # independently recognized result/home control can advance.
+                    known_navigation = (observation.read("completion",lambda: completion_level(frame,args.tesseract_cmd)) is not None
+                        or observation.read("home",lambda: detect_level_button(observation.image,tesseract_cmd=args.tesseract_cmd)) is not None)
+                    if not known_navigation:
+                        if red is None:
+                            print("Red event evidence; waiting for the tile lattice to stabilize.",flush=True)
                         level_complete = True
                         break
-                    # All red tiles filled: let positive navigation signals
-                    # take priority, but don't enter green crossword analysis.
-                    if observation.read("completion", lambda: completion_level(frame,args.tesseract_cmd)) is None:
-                        level_complete = True
-                        break
+                    red_state.reset()
+                    red_missing_scans = 0
                 elif red_state.identity is not None:
                     # An animation can hide red tiles for a frame. Preserve
                     # the event's retry state until a new screen is proven

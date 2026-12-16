@@ -186,3 +186,48 @@ def test_reward_art_not_misread_as_hint_letter():
     coin=next(t for t in layout.tiles.values() if not t.filled and t.center[1]<400)
     with patch.object(red,"_ocr",side_effect=AssertionError("reward should not be OCRed")):
         assert red.read_letter(im,coin,"tesseract") is None
+
+
+def distant_columns_sample():
+    """Two filled words are five lattice pitches apart, with transient art."""
+    im=Image.new("RGB",(720,1561),(175,76,54))
+    d=ImageDraw.Draw(im)
+    rows=("...._..B.","....___E.","..B__..I.","..E....N.",
+          "..G.___G_","..I._....","__N___...")
+    boxes=[]
+    for row,line in enumerate(rows):
+        for col,ch in enumerate(line):
+            if ch==".":
+                continue
+            x,y=21+76*col,269+76*row
+            filled=ch.isupper()
+            d.rounded_rectangle((x,y,x+70,y+70),radius=6,
+                fill=(201,2,61) if filled else (212,180,173))
+            if filled and (row,col) not in {(1,7),(2,7)}:
+                boxes.append((x,y,71,71))
+    # The moving prize overlaps the boundary of two completed red cells.
+    d.ellipse((596,400,636,440),fill=(255,192,0))
+    return im,boxes
+
+
+def test_sparse_columns_and_occluded_red_faces_reconstruct_entire_grid():
+    im,boxes=distant_columns_sample()
+    layout=red.red_layout(im,boxes=boxes)
+    assert layout is not None
+    assert len(layout.tiles)==26
+    assert sum(t.filled for t in layout.tiles.values())==10
+    assert sorted(s.length for s in layout.slots)==[3,3,3,4,5,5,5,6]
+    assert abs(red._pitch([209,589],71,76)[1]-76)<.01
+
+
+def test_blue_timer_requires_actual_digits():
+    im,_=distant_columns_sample()
+    d=ImageDraw.Draw(im)
+    d.ellipse((298,86,364,134),fill=(13,40,60),outline=(0,135,255),width=5)
+    d.rectangle((312,109,350,121),fill=(235,235,235))
+    with patch.object(red,"resolve_tesseract_cmd",return_value="tesseract"), \
+         patch.object(red,"_ocr",return_value="2:45"):
+        assert red.red_timer(im)
+    with patch.object(red,"resolve_tesseract_cmd",return_value="tesseract"), \
+         patch.object(red,"_ocr",return_value="LEVEL"):
+        assert not red.red_timer(im)

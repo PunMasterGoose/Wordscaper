@@ -154,3 +154,44 @@ def test_opened_level_always_goes_through_screen_router(tmp_path):
     bank.assert_not_called()
     assert red.call_count == 2
     assert native.capture.call_count == 2
+
+
+def test_red_evidence_preempts_cached_regular_and_blocks_unstable_layout(tmp_path):
+    from wordscaper.device import runner
+    normal=Image.new("RGB",(720,1561),(20,40,60))
+    event=Image.new("RGB",normal.size,(200,100,60))
+    dictionary=tmp_path/"dictionary.txt"
+    dictionary.write_text("CAT\n",encoding="utf-8")
+    args=SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                         max_solutions=25,tesseract_cmd=None)
+    native=Mock()
+    native.capture.side_effect=[normal,event]
+    stop=Event()
+    hotkeys=Mock()
+    hotkeys.wait_to_start.return_value=True
+    def first_bank(native,frame,entries,state,**kwargs):
+        state.entry={"answers":["CAT"]}
+        state.level=43
+        state.reference=np.asarray(normal)
+        return True,False,frame
+    bank=Mock(side_effect=first_bank)
+    pauses=[]
+    def wait(*a,**k):
+        pauses.append(1)
+        if len(pauses)>=2:
+            stop.set()
+    with patch.multiple(runner,Hotkeys=Mock(return_value=hotkeys),
+          DIAGNOSTICS=tmp_path/"diagnostics",load_answer_bank=Mock(return_value=[]),
+          detect_circled_close=Mock(return_value=None),
+          red_boxes=Mock(side_effect=lambda im:[(1,1,70,70)]*3 if im is event else []),
+          red_timer=Mock(return_value=False),red_layout=Mock(return_value=None),
+          special_screen_hints=Mock(return_value=(False,False)),
+          word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+          completion_level=Mock(return_value=None),detect_level_button=Mock(return_value=None),
+          same_identity=Mock(return_value=True),pil_to_bgr=Mock(side_effect=np.asarray),
+          clear_popups=Mock(side_effect=lambda n,f,**k:f),play_bank_first=bank,
+          analyze_image=Mock(side_effect=AssertionError("event fell into regular analysis")),
+          wait_for_recovery=Mock(side_effect=wait)):
+        runner.run_interactive(native,args,stop)
+    bank.assert_called_once()
+    assert native.capture.call_count==2

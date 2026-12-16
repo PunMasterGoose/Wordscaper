@@ -43,32 +43,39 @@ def _square_boxes(mask,w,top):
 
 def red_boxes(frame):
     w,h=frame.size
-    a=np.asarray(frame.convert("RGB"))
     top,bottom=round(.13*h),round(.60*h)
-    mask=_red(a[top:bottom])
+    a=np.asarray(frame.crop((0,top,w,bottom)).convert("RGB"))
+    mask=_red(a)
     if mask.mean() < .003:
         return []
     return _square_boxes(mask,w,top)
 
 
 def _timer(frame,cmd=None):
-    """An actual minute:second display in a small gold-rimmed timer.
-
-    Never infer timed mode from the warm scenery or a color alone.
-    """
+    """Require actual minute:second text in a gold or blue timer badge."""
     w,h=frame.size
     crop=np.asarray(frame.crop((round(.38*w),round(.052*h),round(.57*w),
                                 round(.093*h))).convert("RGB")).astype(np.int16)
     r,g,b=crop.transpose(2,0,1)
     gold=(r>=145)&(g>=100)&(r-g>=8)&(g-b>=28)
+    blue=(b>=130)&(b-r>=25)&(b-g>=-5)
     ink=crop.min(axis=2)>=175
-    if gold.mean()<.008 or not .015<ink.mean()<.30:
+    # Reject broad tinted backgrounds; a rim occupies a small part of this crop.
+    rim=(gold|blue).mean()
+    if not .008<=rim<=.38 or not .015<ink.mean()<.30:
         return False
     cmd=resolve_tesseract_cmd(cmd,required=False)
     if not cmd:
         return False
-    text=_ocr(ink,cmd,psm=7)
-    return bool(re.fullmatch(r"\d{1,2}:[0-5]\d",text))
+    # The gem above the digits may confuse OCR; isolate the timer's lower half.
+    digits=np.asarray(frame.crop((round(.41*w),round(.066*h),round(.51*w),
+                                   round(.084*h))).convert("RGB")).min(axis=2)>=175
+    return bool(re.fullmatch(r"\d{1,2}:[0-5]\d",_ocr(digits,cmd,psm=7))
+                or re.fullmatch(r"\d{1,2}:[0-5]\d",_ocr(ink,cmd,psm=7)))
+
+
+def red_timer(frame,tesseract_cmd=None):
+    return _timer(frame,tesseract_cmd)
 
 
 def _pale_boxes(frame):
@@ -78,7 +85,7 @@ def _pale_boxes(frame):
     return _square_boxes(mask,w,round(.13*h))
 
 
-def _pitch(values, size):
+def _pitch(values, size, peer=None):
     groups=[]
     for v in sorted(values):
         if not groups or v-np.mean(groups[-1])>size*.25:
@@ -86,15 +93,59 @@ def _pitch(values, size):
         else:
             groups[-1].append(v)
     centers=np.array([np.mean(g) for g in groups])
+    if not len(centers):
+        return None
+    if len(centers)==1:
+        # A single row/column has no gap; the independently measured
+        # orthogonal spacing is valid for the square crossword lattice.
+        return (float(centers[0]),peer) if peer is not None else None
     gaps=np.diff(centers)
     good=gaps[(gaps>=.95*size)&(gaps<=1.30*size)]
-    if not len(good):
+    candidates=[float(np.median(good))] if len(good) else []
+    if peer is not None:
+        candidates.append(float(peer))
+    # Disconnected filled words may be many columns apart. Treat observed
+    # gaps as integer multiples, not a requirement for consecutive tiles.
+    for gap in gaps:
+        for n in range(1,max(2,int(gap/(.95*size))+1)):
+            p=gap/n
+            if .95*size<=p<=1.30*size:
+                candidates.append(float(p))
+    fits=[]
+    for p in candidates:
+        indexes=np.round((centers-centers[0])/p)
+        if len(set(indexes))!=len(centers):
+            continue
+        # Fit origin and spacing jointly to avoid accumulated rounding drift.
+        fitted,origin=np.linalg.lstsq(
+            np.column_stack((indexes,np.ones(len(indexes)))),centers,rcond=None)[0]
+        residual=float(np.max(np.abs(centers-origin-indexes*fitted))/fitted)
+        if .95*size<=fitted<=1.30*size and residual<=.16:
+            preference=abs(fitted-(peer if peer is not None else size*1.08))/size
+            fits.append((residual+preference*.20,float(origin),float(fitted)))
+    if not fits:
         return None
-    pitch=float(np.median(good))
-    # Every seed must lie on the same measured lattice.
-    if np.max(np.abs((centers-centers[0])/pitch-np.round((centers-centers[0])/pitch))) > .16:
-        return None
-    return float(centers[0]),pitch
+    _,origin,pitch=min(fits)
+    return origin,pitch
+
+
+def _red_face(a,x,y,size):
+    """Recover a colored tile when animation obscures its fitted rectangle."""
+    radius=round(size*.36)
+    patch=a[y-radius:y+radius+1,x-radius:x+radius+1]
+    if patch.shape[:2]!=(2*radius+1,2*radius+1):
+        return False
+    center_fraction=float(_red(patch).mean())
+    if center_fraction<.25:
+        return False
+    offset=round(size*.35)
+    cr=max(2,round(size*.095))
+    corners=[]
+    for dx in (-1,1):
+        for dy in (-1,1):
+            q=a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
+            corners.append(q.size and _red(q).mean()>=.55)
+    return sum(corners)>=3 or (center_fraction>=.48 and sum(corners)>=2)
 
 
 def _pale(a,x,y,size):
@@ -142,14 +193,14 @@ def _pale(a,x,y,size):
                for q in outside)>=2
 
 
-def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=False):
+def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     boxes=red_boxes(frame) if boxes is None else boxes
     if len(boxes)<3:
         # At the beginning of an event nothing is crimson yet. Require the
         # actual timer and independent pale square geometry in that case.
-        if not timed and not _timer(frame,tesseract_cmd):
+        timed=_timer(frame,tesseract_cmd) if timed is None else timed
+        if not timed:
             return None
-        timed=True
         seeds=boxes+_pale_boxes(frame)
     else:
         seeds=boxes
@@ -158,8 +209,14 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=False):
     a=np.asarray(frame.convert("RGB"))
     h,w=a.shape[:2]
     size=float(np.median([min(bw,bh) for _,_,bw,bh in seeds]))
-    gx=_pitch([x+bw/2 for x,y,bw,bh in seeds],size)
-    gy=_pitch([y+bh/2 for x,y,bw,bh in seeds],size)
+    xs=[x+bw/2 for x,y,bw,bh in seeds]
+    ys=[y+bh/2 for x,y,bw,bh in seeds]
+    gx=_pitch(xs,size)
+    gy=_pitch(ys,size)
+    if gy is not None:
+        gx=_pitch(xs,size,gy[1]) or gx
+    if gx is not None:
+        gy=_pitch(ys,size,gx[1]) or gy
     if gx is None or gy is None:
         return None
     x0,px=gx; y0,py=gy
@@ -172,7 +229,7 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=False):
         for ci in cols:
             x=round(x0+ci*px)
             filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
-                       for bx,by,bw,bh in boxes)
+                       for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
             if not filled and not _pale(a,x,y,size):
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
