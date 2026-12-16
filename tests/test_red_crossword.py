@@ -92,7 +92,8 @@ def test_red_play_confirms_only_red_changes_and_not_green_or_old_tiles():
     native.capture.return_value=im.copy()
     native.capture_fresh.side_effect=[completed,completed.copy()]
     with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
-         patch.object(red_play,"red_candidates",return_value=[candidate]):
+         patch.object(red_play,"scan_red_candidates",return_value=red.RedScan(
+             "BDEIIR",("BIR__E",),[candidate],[])):
         progressed,latest=red_play.play_red_crossword(
             native,im,layout,red_play.RedPlayState(),guard=lambda:None,
             tesseract_cmd="tesseract",to_bgr=lambda x:np.asarray(x),
@@ -101,3 +102,87 @@ def test_red_play_confirms_only_red_changes_and_not_green_or_old_tiles():
     assert progressed
     native.swipe_points.assert_called_once()
     assert native.swipe_points.call_args.args[1]=="BIRDIE"
+
+
+def decorated_sample():
+    """Event row of prize coins plus two decorated squares in CRISPY."""
+    im=Image.new("RGB",(720,1561),(175,76,54))
+    d=ImageDraw.Draw(im)
+    rows=("P.ooooo","I......","CRbS_b.",".I.I...",".P.R...")
+    letters={}
+    for r,row in enumerate(rows):
+        for c,ch in enumerate(row):
+            if ch==".":
+                continue
+            x,y=22+98*c,291+98*r
+            d.rounded_rectangle((x,y,x+91,y+91),radius=7,
+                fill=(201,2,61) if ch.isupper() else (212,180,173))
+            if ch=="o":
+                d.ellipse((x+11,y+11,x+80,y+80),fill=(255,196,0))
+            elif ch=="b":
+                d.ellipse((x+18,y+7,x+70,y+80),fill=(105,35,200))
+            if ch.isupper():
+                letters[(r,c)]=ch
+    return im,letters
+
+
+def test_decorated_crossword_recovers_coin_row_and_butterfly_end():
+    im,letters=decorated_sample()
+    layout=red.red_layout(im)
+    assert layout is not None
+    assert len(layout.tiles)==17
+    assert sorted(s.length for s in layout.slots)==[3,3,3,5,6]
+    wheel=[SimpleNamespace(letter=c) for c in "CIPRSY"]
+    bank=[{"wheel":"CIPRSY","answers":["CRISP","PIC","PRY","RIP","SIR","SIP","SPRY","SPY"]}]
+    def read(frame,tile,cmd):
+        x,y=tile.center
+        return letters.get((round((y-337)/98),round((x-68)/98)))
+    with patch.object(red,"read_letter",side_effect=read):
+        scan=red.scan_red_candidates(im,layout,wheel,
+                     Lexicon(["CRISPY","CRISP","SPICY","PRICY","PIC","RIP","SIR"]),
+                     bank,"tesseract")
+    assert scan.patterns==("_____","CR_S__")
+    assert scan.primary[0].word=="CRISPY"
+    assert "CRISP" in [c.word for c in scan.primary]
+    assert "PIC" not in [c.word for c in scan.primary+scan.recovery]
+    assert "RIP" not in [c.word for c in scan.primary+scan.recovery]
+    assert "SIR" not in [c.word for c in scan.primary+scan.recovery]
+
+
+def test_unhinted_five_letter_slot_allowed_with_six_letter_wheel():
+    im,letters=decorated_sample()
+    layout=red.red_layout(im)
+    # Keep only the top blank coin row, as if all other slots were filled.
+    slot=next(s for s in layout.slots if s.length==5)
+    layout.slots=[slot]
+    with patch.object(red,"read_letter",return_value=None):
+        scan=red.scan_red_candidates(im,layout,[SimpleNamespace(letter=c) for c in "CIPRSY"],
+                 Lexicon(["CRISP","SPICY"]),[{"wheel":"CIPRSY","answers":["CRISP"]}],
+                 "tesseract")
+    assert scan.patterns==("_____",)
+    assert [c.word for c in scan.primary]==["CRISP","SPICY"]
+
+
+def test_wrong_crossing_cannot_suppress_exact_wheel_recovery():
+    im,letters=decorated_sample()
+    layout=red.red_layout(im)
+    slot=next(s for s in layout.slots if s.length==6)
+    layout.slots=[slot]
+    # A mistaken 'P' instead of the real 'R' invalidates strict CRISPY.
+    def misread(frame,tile,cmd):
+        x,y=tile.center
+        return {68:"C",166:"P",361:"S"}.get(x)
+    with patch.object(red,"read_letter",side_effect=misread):
+        scan=red.scan_red_candidates(im,layout,[SimpleNamespace(letter=c) for c in "CIPRSY"],
+                 Lexicon(["CRISPY"]),[{"wheel":"CIPRSY","answers":["CRISP"]}],
+                 "tesseract")
+    assert not scan.primary
+    assert {"CRISPY","CRISP"} <= {c.word for c in scan.recovery}
+
+
+def test_reward_art_not_misread_as_hint_letter():
+    im,_=decorated_sample()
+    layout=red.red_layout(im)
+    coin=next(t for t in layout.tiles.values() if not t.filled and t.center[1]<400)
+    with patch.object(red,"_ocr",side_effect=AssertionError("reward should not be OCRed")):
+        assert red.read_letter(im,coin,"tesseract") is None

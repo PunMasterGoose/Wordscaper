@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 import re
 import numpy as np
+from PIL import Image
 from wordscaper.models import Cell, Tile, GridLayout, build_slots
 from wordscaper.vision.results import _ocr
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
@@ -105,9 +106,30 @@ def _pale(a,x,y,size):
     span=patch.max(axis=2)-patch.min(axis=2)
     # Hint ink may occupy part of a tile: the rest is neutral and pale.
     neutral=(v>=130)&(span<=65)
-    if neutral.mean()<.66:
-        return False
-    center=np.median(patch[neutral],axis=0)
+    if neutral.mean()>=.66:
+        center=np.median(patch[neutral],axis=0)
+    else:
+        # A coin, chrysalis or butterfly may occupy almost the whole face.
+        # The square corners remain visible even when the central pixels
+        # are mostly saturated reward art. Require at least three matching
+        # pale corners plus the same independently measured edge contrast.
+        offset=round(size*.35)
+        cr=max(2,round(size*.095))
+        corners=[]
+        for dx in (-1,1):
+            for dy in (-1,1):
+                cx=x+dx*offset;cy=y+dy*offset
+                q=a[cy-cr:cy+cr+1,cx-cr:cx+cr+1].astype(np.int16)
+                if q.shape[:2]!=(2*cr+1,2*cr+1):
+                    continue
+                valid=(q.mean(axis=2)>=130)&(q.max(axis=2)-q.min(axis=2)<=65)
+                if valid.mean()>=.70:
+                    corners.append(np.median(q[valid],axis=0))
+        if len(corners)<3:
+            return False
+        center=np.median(corners,axis=0)
+        if sum(np.linalg.norm(c-center)<=42 for c in corners)<3:
+            return False
     # The square must have contrasting edges on at least two sides.
     inner=round(size*.50); outer=round(size*.57)
     if not (outer<x<a.shape[1]-outer and outer<y<a.shape[0]-outer):
@@ -166,19 +188,84 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=False):
     return GridLayout(len(rows),len(cols),tiles,slots)
 
 
+def _glyph_image(ink):
+    yy,xx=np.nonzero(ink)
+    if not len(yy):
+        return None
+    mask=ink[yy.min():yy.max()+1,xx.min():xx.max()+1]
+    h,w=mask.shape
+    scale=30/max(h,w)
+    size=(max(1,round(w*scale)),max(1,round(h*scale)))
+    glyph=np.asarray(Image.fromarray(mask.astype(np.uint8)*255)
+                     .resize(size,Image.Resampling.NEAREST))>0
+    out=np.zeros((34,34),dtype=bool)
+    y,x=(34-size[1])//2,(34-size[0])//2
+    out[y:y+size[1],x:x+size[0]]=glyph
+    return out
+
+
+def _wheel_templates(frame,wheel):
+    templates=[]
+    for g in wheel:
+        if not all(hasattr(g,k) for k in ("x","y","width","height")):
+            continue
+        pad=max(3,round(min(g.width,g.height)*.12))
+        crop=np.asarray(frame.crop((g.x-pad,g.y-pad,g.x+g.width+pad,
+                                    g.y+g.height+pad)).convert("RGB"))
+        gray=crop.mean(axis=2)
+        border=np.concatenate((gray[0],gray[-1],gray[:,0],gray[:,-1]))
+        ink=crop.max(axis=2)<=95 if np.median(border)>130 else crop.min(axis=2)>=175
+        if .06<ink.mean()<.80:
+            glyph=_glyph_image(ink)
+            if glyph is not None:
+                templates.append((g.letter.upper(),glyph))
+    return templates
+
+
+def _decorated(patch,tile):
+    # Crimson faces are inherently saturated; only check pale/blank faces.
+    # The black hinted glyph is neutral, while reward art is chromatic.
+    return not tile.filled and np.mean(patch.max(axis=2).astype(np.int16)
+                                      -patch.min(axis=2)>90)>.09
+
+
+def _template_letter(frame,tile,templates):
+    x,y=tile.center;r=round(tile.width*.36)
+    patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
+    if _decorated(patch,tile):
+        return None
+    ink=patch.min(axis=2)>=180 if tile.filled else patch.max(axis=2)<=85
+    if not .04<=ink.mean()<=.65:
+        return None
+    glyph=_glyph_image(ink)
+    if glyph is None:
+        return None
+    scores={}
+    for letter,template in templates:
+        union=np.count_nonzero(glyph|template)
+        score=np.count_nonzero(glyph&template)/max(1,union)
+        scores[letter]=max(scores.get(letter,0),score)
+    ranked=sorted(scores.items(),key=lambda p:p[1],reverse=True)
+    if ranked and ranked[0][1]>=.82 and (len(ranked)==1 or ranked[0][1]-ranked[1][1]>=.13):
+        return ranked[0][0]
+    return None
+
+
 def read_letter(frame,tile,cmd):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
+    if _decorated(patch,tile):
+        return None
     ink=(patch.min(axis=2)>=180) if tile.filled else (patch.max(axis=2)<=85)
     if not .04<=ink.mean()<=.65:
         return None
-    value=_ocr(ink,cmd,psm=10)
-    if len(value)==1 and value.isascii() and value.isalpha():
-        return value
-    # The game uses a narrow straight I.
+    # A straight I can be OCR'd as L or 1; its silhouette is definitive.
     yy,xx=np.nonzero(ink)
     if xx.max()-xx.min() < .24*(yy.max()-yy.min()):
         return "I"
+    value=_ocr(ink,cmd,psm=10)
+    if len(value)==1 and value.isascii() and value.isalpha():
+        return value
     return None
 
 
@@ -187,43 +274,107 @@ class RedCandidate:
     word: str
     blanks: tuple
     pattern: str
+    recovery: bool = False
 
 
-def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
+@dataclass
+class RedScan:
+    letters: str
+    patterns: tuple
+    primary: list
+    recovery: list
+
+
+def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
+    """Rank actually constrained words first, then bounded wheel recovery.
+
+    A timer board may have no word containing every wheel letter. Missing or
+    incorrect single-character OCR and variant catalog rows must not create
+    a permanent deadlock. Catalog answers are hints, never proof of progress.
+    """
     cmd=resolve_tesseract_cmd(cmd,required=False)
-    if not cmd:
-        return []
-    letters="".join(sorted(g.letter for g in wheel))
+    letters="".join(sorted(g.letter.upper() for g in wheel))
     inventory=Counter(letters)
+    exact=set()
+    frequency=Counter()
+    for e in entries:
+        words=[w.upper() for w in e.get("answers",[])
+               if not (Counter(w.upper())-inventory)]
+        frequency.update(words)
+        if "".join(sorted(str(e.get("wheel","")).upper()))==letters:
+            exact.update(words)
     observed={}
-    known={w.upper() for e in entries for w in e.get("answers",[])
-           if not (Counter(w.upper())-inventory)}
-    output=[]
+    templates=_wheel_templates(frame,wheel)
+    completed=set()
+    pending=[]
     for slot in layout.slots:
         tiles=[layout.tiles[c] for c in slot.cells]
-        if all(t.filled for t in tiles) or slot.length>len(letters):
+        if slot.length>len(letters):
             continue
         for t in tiles:
             if t.cell not in observed:
-                observed[t.cell]=read_letter(frame,t,cmd)
-        # Never guess a filled crossing if its ink could not be read.
-        if any(t.filled and observed[t.cell] is None for t in tiles):
-            continue
+                value=_template_letter(frame,t,templates) or (read_letter(frame,t,cmd) if cmd else None)
+                # Blank/unread/foreign glyphs are unconstrained, not evidence
+                # that all otherwise valid dictionary words are impossible.
+                observed[t.cell]=value if value in inventory else None
         pattern="".join(observed[t.cell] or "_" for t in tiles)
-        words=set(lexicon.candidates(letters,slot.length)) | {w for w in known if len(w)==slot.length}
-        matches=[w for w in words if all(a=="_" or a==b for a,b in zip(pattern,w))]
-        if not matches:
+        if all(t.filled for t in tiles):
+            if "_" not in pattern and not Counter(pattern)-inventory:
+                completed.add(pattern)
             continue
-        # Prefer uniquely determined words, then catalog words among
-        # ambiguous but visually constrained candidates.
-        if len(matches)>1 and pattern.count("_")==len(pattern) and slot.length!=len(letters):
-            # Prefer the full-wheel word to seed a blank timed crossword.
-            continue
-        blanks=tuple(t for t in tiles if not t.filled)
-        for word in sorted(matches,key=lambda w:(w not in known,w)):
-            output.append((len(matches),-sum(c!="_" for c in pattern),
-                           RedCandidate(word,blanks,pattern)))
-    return [c for _,__,c in sorted(output,key=lambda x:(x[0],x[1],x[2].word))]
+        pending.append((slot.length,pattern,tuple(t for t in tiles if not t.filled)))
+    # Also keep actual word lengths for unconstrained or partially read slots.
+    lengths={length for length,_,_ in pending}
+    words_by_length={n:set(lexicon.candidates(letters,n)) |
+                     {word for word in frequency if len(word)==n}
+                     for n in lengths}
+    primary={}
+    recovery={}
+    for n,pattern,blanks in pending:
+        known=n-pattern.count("_")
+        matches=[]
+        near=[]
+        for word in words_by_length[n]-completed:
+            mismatch=sum(a!="_" and a!=b for a,b in zip(pattern,word))
+            if not mismatch:
+                matches.append(word)
+            elif mismatch==1:
+                near.append(word)
+        # For unhinted slots, prefer exact wheel catalog words, but do not
+        # require a full-wheel anagram. Shorter slots are legitimate too.
+        for word in matches:
+            priority=(not (known and len(matches)==1), word not in exact, -known, len(matches),
+                      -n, -frequency[word], word)
+            candidate=RedCandidate(word,blanks,pattern)
+            if word not in primary or priority<primary[word][0]:
+                primary[word]=(priority,candidate)
+        for word in near:
+            priority=(word not in exact,-known,-frequency[word],-n,word)
+            candidate=RedCandidate(word,blanks,pattern,True)
+            if word not in recovery or priority<recovery[word][0]:
+                recovery[word]=(priority,candidate)
+    # A split or missing tile can make observed slot lengths incorrect.
+    # Exact-wheel bank entries may still be tried once, verified by new red
+    # tile geometry rather than the incorrect slot. Never use unrelated
+    # catalog words solely because a matching length exists.
+    all_blanks=tuple(t for t in layout.tiles.values() if not t.filled)
+    if all_blanks:
+        for word in exact-completed-set(primary):
+            priority=(False,0,-frequency[word],-len(word),word)
+            if word not in recovery:
+                recovery[word]=(priority,RedCandidate(word,all_blanks,"?",True))
+    # Limit speculative near-pattern trials; a persistent failed list
+    # should not turn into an unbounded dictionary sweep.
+    ranked_primary=[c for _,c in sorted(primary.values(),key=lambda p:p[0])]
+    ranked_recovery=[c for _,c in sorted(recovery.values(),key=lambda p:p[0])
+                     if c.word not in primary]
+    return RedScan(letters,tuple(p for _,p,_ in pending),
+                   ranked_primary[:60],ranked_recovery[:24])
+
+
+def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
+    """Compatibility helper: the best directly constrained candidates."""
+    return scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd).primary
 
 
 def red_filled(frame,tile):

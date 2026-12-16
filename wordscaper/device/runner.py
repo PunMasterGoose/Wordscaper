@@ -752,7 +752,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 red = red_layout(frame,tesseract_cmd=args.tesseract_cmd)
                 if red is not None:
                     if red_state.identity is None:
-                        print("Timed red crossword detected; using red tile verification.",flush=True)
+                        print("Red crossword detected; using decoration-aware tile verification.",flush=True)
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
@@ -769,6 +769,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                         if not progressed:
                             frame.save(DIAGNOSTICS/"red_crossword_wait.png")
+                            (DIAGNOSTICS/"red_crossword_wait.json").write_text(
+                                json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
                         level_complete = True
                         break
                     # All red tiles filled: let positive navigation signals
