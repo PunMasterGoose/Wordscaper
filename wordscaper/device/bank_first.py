@@ -482,6 +482,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         accepted = False
         next_completion_probe = 0.0
         prior_boxes = []
+        extended_event_check = False
         while time.monotonic() < deadline:
             guard()
             fresh = native.capture_fresh(latest,timeout=.30)
@@ -500,6 +501,15 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                       f"{time.perf_counter()-verify_start:.2f}s; switching to event solver.",flush=True)
                 return True,True,fresh
             prior_boxes = boxes
+            if len(boxes) >= 3:
+                # A disappearing wheel can launch expensive results OCR
+                # while the first red word is animating. Sample once more
+                # before that probe, even near the verification deadline.
+                if not extended_event_check:
+                    extended_event_check = True
+                    deadline = max(deadline, time.monotonic() + .25)
+                    previous = None
+                    continue
             squares = visible_green_squares(state,current)
             if not same_identity(state,reference,current,same_surface,squares=squares,verifying=True):
                 if time.monotonic() >= next_completion_probe:

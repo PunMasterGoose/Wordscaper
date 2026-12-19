@@ -118,3 +118,29 @@ def test_skip_completion_refuses_changed_reward_level(monkeypatch):
     monkeypatch.setattr(runner,"collect_completion",lambda *a:(81,(360,1223)))
     assert runner.skip_completion(native,80,guard=lambda:None) is None
     native.tap.assert_not_called()
+
+
+def test_transition_probes_expected_level_before_repeating_reward_ocr(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from wordscaper.device import runner
+
+    result, home = (Image.new("RGB", (720, 1561)) for _ in range(2))
+    native = Mock()
+    native.capture.side_effect = [result, home]
+    reward = Mock(return_value=None)
+    monkeypatch.setattr(runner, "collect_completion", reward)
+    monkeypatch.setattr(runner, "_skip_prompt_level", lambda *a: 147)
+    monkeypatch.setattr(runner, "detect_circled_close", lambda *a: None)
+    button = Mock(return_value=SimpleNamespace(level=148))
+    monkeypatch.setattr(runner, "detect_level_button", button)
+    assert runner.skip_completion(native, 147, guard=lambda: None, perpetual=True) is home
+    reward.assert_called_once_with(result, None)
+    # The single tap skipped the results. A changed level must never be opened.
+    native.capture.side_effect = [home]
+    button.return_value = SimpleNamespace(level=149)
+    import pytest
+    with pytest.raises(ValueError, match="Level button changed"):
+        runner.open_level_if_visible(native, home, guard=lambda: None,
+                                     button=SimpleNamespace(level=148))
+    native.tap.assert_called_once()

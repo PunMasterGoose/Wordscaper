@@ -457,7 +457,7 @@ def completion_level(frame, tesseract_cmd=None):
     return _skip_prompt_level(frame,tesseract_cmd)
 
 
-def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=None):
+def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=None, perpetual=False):
     """Tap once after rechecking. Only return a verified next-level screen."""
     guard()
     current = native.capture()
@@ -494,6 +494,12 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
             clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
             time.sleep(.12)
             continue
+        # Normal navigation takes priority over expensive full-screen popup OCR.
+        button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
+        if button is not None:
+            if button.level == level + 1:
+                return current
+            break
         if not collected:
             reward = collect_completion(current,tesseract_cmd)
             if reward is not None and reward[0] == level:
@@ -502,20 +508,14 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
                 collected = True
                 print(f"Level {level} complete. Collected level reward.",flush=True)
                 continue
-        # Normal navigation takes priority over expensive full-screen popup OCR.
-        button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
-        if button is not None:
-            if button.level == level + 1:
-                return current
-            break
         if time.monotonic() >= check_popup:
             if special_screen_hints(current)[1] and word_drop_entry(current,tesseract_cmd) is not None:
                 return None
             current = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
             check_popup = time.monotonic() + 2.0
         time.sleep(.08)
-    print(f"Level {level} complete. Waiting for LEVEL {level + 1}. Press F12 when ready.",
-          flush=True)
+    action = "Checking automatically." if perpetual else "Press F12 when ready."
+    print(f"Level {level} complete. Waiting for LEVEL {level + 1}. {action}", flush=True)
     return None
 
 
@@ -708,6 +708,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     transition_confirmed = False
     transition_since = None
     last_transition_popup = 0.0
+    quick_until = 0.0
     # Preserve only the special-mode flags across a native USB reconnect.
     # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
@@ -796,6 +797,16 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     )
                     if cleared is not frame:
                         made_progress = True
+                        level_complete = True
+                        break
+                # Give the expected button several fresh chances between
+                # costly full-screen OCR scans. Never tap from this shortcut.
+                if (perpetual and attempt == 0 and transition_confirmed
+                        and expected_next is not None and not drop_session.active
+                        and time.monotonic() < quick_until):
+                    button = observation.read("home", lambda: detect_level_button(
+                        observation.image, tesseract_cmd=args.tesseract_cmd))
+                    if button is None and not special_screen_hints(frame)[1]:
                         level_complete = True
                         break
                 # If both the physical wheel and known board still match,
@@ -1224,9 +1235,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     elapsed = time.monotonic() - (transition_since or time.monotonic())
                     if elapsed < 12:
                         if elapsed >= 1.5 and time.monotonic()-last_transition_popup >= 2:
-                            last_transition_popup = time.monotonic()
                             frame = clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
                                                  tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                            last_transition_popup = time.monotonic()
+                        if transition_confirmed:
+                            quick_until = time.monotonic() + 1.25
                         level_complete = True
                         break
                     if transition_confirmed:
@@ -1253,11 +1266,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                             frame.save(DIAGNOSTICS/"navigation_wait.png")
                             if time.monotonic()-last_transition_popup >= 2:
-                                last_transition_popup=time.monotonic()
                                 clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
                                              tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                                last_transition_popup = time.monotonic()
                                 print(f"Level {expected_next-1} confirmed complete; waiting for the next verified control.",flush=True)
-                            wait_for_recovery(.45,lambda:hotkeys.guard(stop))
+                            quick_until = time.monotonic() + 1.25
                             level_complete=True
                             break
                     else:
@@ -1285,9 +1298,10 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     transition_since = time.monotonic()
                     made_progress = True
                     frame = skip_completion(
-                        native, finished, guard=lambda: hotkeys.guard(stop),
+                        native, finished, guard=lambda: hotkeys.guard(stop), perpetual=perpetual,
                         tesseract_cmd=args.tesseract_cmd,popup_retry=popup_retry,
                     )
+                    quick_until = time.monotonic() + 1.25
                     if frame is not None and args.max_words != 0:
                         print(f"Press F12 to open LEVEL {finished + 1}.", flush=True)
                     level_complete = True

@@ -94,15 +94,18 @@ def _signature(frame,layout):
 def _pending(state):
     if state.scan is None:
         return []
-    # Complete the first pass before repeating any word; a legal fallback
-    # can make progress even when the fixture's OCR pattern was incorrect.
+    # Prefer a bounded retry that fits two or more crossings over
+    # speculative one-letter conflicts, after fresh direct candidates.
     choices=state.scan.primary+state.scan.recovery
     def rank(c):
         # Trust strong slot or catalog matches; a full-wheel recovery
         # precedes weak short-word guesses and one-letter-mismatch words.
         bucket=0 if c.preferred and not c.recovery else (
-            1 if c.pattern=="full-wheel" else (2 if not c.recovery else 3))
-        return state.attempts.get(c.word,0),bucket
+            1 if c.pattern=="full-wheel" else (2 if not c.recovery else 4))
+        attempts = state.attempts.get(c.word,0)
+        if attempts and not c.recovery and sum(ch.isalpha() for ch in c.pattern) >= 2:
+            return 0, 3
+        return attempts,bucket
     return sorted((c for c in choices if c.word not in state.confirmed
                    and state.attempts.get(c.word,0)<(1 if c.recovery else 2)),
                   key=rank)

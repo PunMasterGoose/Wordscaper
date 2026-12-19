@@ -369,3 +369,15 @@ def test_adjacent_edges_of_sky_do_not_extend_a_crossword():
     assert not red._pale(pixels, 100, 100, 70)
     pixels[:, :65] = 30
     assert red._pale(pixels, 100, 100, 70)
+
+
+def test_pillar_retry_crossings_before_speculative_recovery():
+    from wordscaper.device.red_play import RedPlayState, _pending
+    primary = [red.RedCandidate("TUSK", (), "T__K"),
+               red.RedCandidate("TRUCK", (), "_____")]
+    recovery = [red.RedCandidate("RUSK", (), "T__K", recovery=True)]
+    scan = red.RedScan("CKRSTU", ("T__K", "_____"), primary, recovery)
+    state = RedPlayState(scan=scan, attempts={"TUSK": 1})
+    assert [c.word for c in _pending(state)] == ["TRUCK", "TUSK", "RUSK"]
+    state.attempts["TUSK"] = 2
+    assert [c.word for c in _pending(state)] == ["TRUCK", "RUSK"]
