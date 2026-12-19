@@ -21,10 +21,10 @@ def _runs(mask):
 
 def _red(a):
     r,g,b = a.astype(np.int16).transpose(2,0,1)
-    # Crimson and scarlet event tiles. Scarlet can have B-G near 20
-    # after video compression. Keep the extra range limited to saturated
-    # faces so warm scenery and orange highlights stay excluded.
-    hue=(b-g>=24) | ((g<=25) & (b-g>=10) & (r>=155))
+    # Crimson tiles have a blue component. Some timed boards use
+    # near-pure red (RGB 195, 1, 3). Keep the latter tightly saturated
+    # so that warm scenery does not qualify as a filled tile.
+    hue=(b-g>=24) | ((g<=25) & (r>=155) & ((b-g>=10) | (b<=30)))
     return (r>=130)&(g<=85)&(r-g>=100)&hue&(r-b>=65)
 
 
@@ -185,7 +185,8 @@ def _pale(a,x,y,size):
         center=np.median(corners,axis=0)
         if sum(np.linalg.norm(c-center)<=42 for c in corners)<3:
             return False
-    # The square must have contrasting edges on at least two sides.
+    # Two adjacent edges can come from a neighboring tile and the HUD.
+    # Require a pair of opposite edges to establish a full tile width or height.
     inner=round(size*.50); outer=round(size*.57)
     if not (outer<x<a.shape[1]-outer and outer<y<a.shape[0]-outer):
         return False
@@ -193,8 +194,9 @@ def _pale(a,x,y,size):
              a[y+inner:y+outer,x-inner:x+inner],
              a[y-inner:y+inner,x-outer:x-inner],
              a[y-inner:y+inner,x+inner:x+outer]]
-    return sum(np.mean(np.linalg.norm(q.astype(float)-center,axis=2)>45)>.48
-               for q in outside)>=2
+    top,bottom,left,right = (np.mean(np.linalg.norm(q.astype(float)-center,axis=2)>45)>.48
+                             for q in outside)
+    return (top and bottom) or (left and right)
 
 
 def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):

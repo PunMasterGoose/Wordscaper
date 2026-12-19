@@ -334,3 +334,38 @@ def test_warm_square_scenery_does_not_trigger_scarlet_detection():
     pixels = np.array(im)
     pixels[red._red(pixels)] = (195, 45, 55)
     assert not red.red_boxes(Image.fromarray(pixels))
+
+
+def test_pillar_pure_red_handoff_after_court_and_partial_board():
+    from wordscaper.device.bank_first import _event_boxes, _event_ready
+
+    rows = ("..___...C", "..._....U", ".COT.TOUR", ".O..._..T",
+            "_U_C__...", ".R.R.....", ".T_Y.____")
+    for first in (True, False):
+        im = Image.new("RGB", (720, 1561), (43, 78, 104))
+        draw = ImageDraw.Draw(im)
+        for row, line in enumerate(rows):
+            for col, ch in enumerate(line):
+                if ch == ".":
+                    continue
+                filled = ch != "_" and (not first or col == 1)
+                x, y = 22 + 76*col, 270 + 76*row
+                draw.rounded_rectangle((x, y, x+70, y+70), 6,
+                                       fill=(195, 1, 3) if filled else (240, 242, 244))
+        boxes = _event_boxes(im, np.asarray(im)[:, :, ::-1])
+        assert len(boxes) == (5 if first else 17)
+        assert not _event_ready(im, [], boxes)
+        assert _event_ready(im, boxes, boxes)
+        layout = red.red_layout(im, boxes, timed=False)
+        assert len(layout.tiles) == 31
+        assert len(layout.slots) == 11
+        assert sum(red.red_filled(im, t) for t in layout.tiles.values()) == len(boxes)
+
+
+def test_adjacent_edges_of_sky_do_not_extend_a_crossword():
+    pixels = np.full((200, 200, 3), 195, dtype=np.uint8)
+    pixels[:65, :] = 30
+    pixels[:, 135:] = 30
+    assert not red._pale(pixels, 100, 100, 70)
+    pixels[:, :65] = 30
+    assert red._pale(pixels, 100, 100, 70)
