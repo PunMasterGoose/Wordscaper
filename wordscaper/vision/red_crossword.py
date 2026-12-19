@@ -21,8 +21,11 @@ def _runs(mask):
 
 def _red(a):
     r,g,b = a.astype(np.int16).transpose(2,0,1)
-    # Crimson/magenta, rather than the orange-red scenery.
-    return (r>=130)&(g<=85)&(r-g>=100)&(b-g>=24)&(r-b>=65)
+    # Crimson and scarlet event tiles. Scarlet can have B-G near 20
+    # after video compression. Keep the extra range limited to saturated
+    # faces so warm scenery and orange highlights stay excluded.
+    hue=(b-g>=24) | ((g<=25) & (b-g>=10) & (r>=155))
+    return (r>=130)&(g<=85)&(r-g>=100)&hue&(r-b>=65)
 
 
 def _square_boxes(mask,w,top):

@@ -308,3 +308,29 @@ def test_red_preflight_uses_visible_faces_not_perfect_rectangle_rescan():
     assert progressed and state.last_candidate_sent
     assert "BENIGN" in state.confirmed
     native.swipe_points.assert_called_once()
+
+
+def test_scarlet_event_without_visible_timer_keeps_filled_crossings():
+    im = Image.new("RGB", (720, 1561), (14, 68, 125))
+    draw = ImageDraw.Draw(im)
+    for row, pattern in enumerate((".#.###", ".#...#", "_#_#_#", ".#.#.#", "_#_#..", "...#..")):
+        for col, face in enumerate(pattern):
+            if face == ".":
+                continue
+            x, y = 41 + col * 108, 212 + row * 108
+            draw.rounded_rectangle((x, y, x+100, y+100), radius=9,
+                                   fill=(195, 0, 22) if face == "#" else (165, 185, 207))
+    boxes = red.red_boxes(im)
+    assert len(boxes) == 15
+    layout = red.red_layout(im, boxes, timed=False)
+    assert len(layout.tiles) == 20
+    assert sorted(s.length for s in layout.slots) == [3, 4, 4, 4, 5, 6]
+    assert all(red.red_filled(im, t) == t.filled for t in layout.tiles.values())
+    assert len(red.red_tile_faces(im, layout)) == 20
+
+
+def test_warm_square_scenery_does_not_trigger_scarlet_detection():
+    im = sample()
+    pixels = np.array(im)
+    pixels[red._red(pixels)] = (195, 45, 55)
+    assert not red.red_boxes(Image.fromarray(pixels))
