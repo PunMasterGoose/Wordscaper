@@ -7,6 +7,7 @@ import time
 
 import cv2
 import numpy as np
+from wordscaper.device.native_ios import PreviewCheck
 
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.red_crossword import red_boxes, red_layout, _red
@@ -473,6 +474,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         preview = native.swipe_points(before,build_path(word,wheel),guard=guard,
                             target=word, wheel=wheel, accelerate=clean_streak >= 2,
                             fast=state.attempts[word] == 1)
+        selection = PreviewCheck(native, word, preview)
         verify_start = time.perf_counter()
         deadline = time.monotonic()+(2.0 if len(words-state.confirmed) == 1 else 1.4)
         latest = before
@@ -487,6 +489,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 time.sleep(.04)
                 continue
             latest = fresh
+            selection.observe(fresh)
             current = to_bgr(fresh)
             # Blank event boards can enter catalog play. Stop the green
             # queue immediately once two frames prove a red grid. The
@@ -514,7 +517,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 accepted = True
                 break
             previous = squares
-        clean_streak = clean_streak+1 if accepted and preview == "match" and state.attempts[word]==1 else 0
+        clean_streak = clean_streak+1 if accepted and selection.verdict == "match" and state.attempts[word]==1 else 0
         print(f"Word timing {word}: ready {swipe_start-word_start:.2f}s | "
               f"swipe {verify_start-swipe_start:.2f}s | verify {time.perf_counter()-verify_start:.2f}s",flush=True)
         if preview == "mismatch":

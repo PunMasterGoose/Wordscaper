@@ -29,6 +29,42 @@ class StopRequested(Exception):
     pass
 
 
+class PreviewCheck:
+    """One swipe's selection evidence. Tile verification owns the frame loop."""
+
+    def __init__(self, native, word, verdict):
+        self.verdict = verdict
+        self.remaining = 0
+        pending = getattr(native, "_pending_preview", None)
+        if isinstance(pending, tuple):
+            native._pending_preview = None
+            preview, released, last_id = pending
+            if verdict == "unknown" and preview.target == word:
+                self.preview = preview
+                self.released = released
+                self.last_id = last_id
+                self.remaining = 6
+
+    def observe(self, frame):
+        if not self.remaining:
+            return
+        elapsed = time.monotonic() - self.released
+        if elapsed > .35 or frame.size != self.preview.size:
+            self.remaining = 0
+            return
+        frame_id = frame.info.get("native_frame_id")
+        if frame_id is None or frame_id <= self.last_id:
+            return
+        self.last_id = frame_id
+        self.remaining -= 1
+        # The bubble can disappear mid-animation. Only an exact positive
+        # read changes the verdict, and it never confirms a board fill.
+        if self.preview.read(frame) == self.preview.target:
+            self.remaining = 0
+            self.verdict = "match"
+            print(f"Preview resolved {self.preview.target} at +{elapsed*1000:.0f}ms", flush=True)
+
+
 class NativeIOS(_TransportNativeIOS):
     """Add arbitrary multi-point wheel drags to the proven Indigo transport."""
 
@@ -43,6 +79,7 @@ class NativeIOS(_TransportNativeIOS):
         fast=False,
         target=None, wheel=None, accelerate=False,
     ):
+        self._pending_preview = None
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
         if start_hold < 0:
@@ -145,6 +182,10 @@ class NativeIOS(_TransportNativeIOS):
                             verdict = "match"
                             late = True
                             break
+                if verdict == "unknown" and frame.info.get("native_frame_id") is not None:
+                    last_id = latest.info.get("native_frame_id")
+                    if last_id is not None:
+                        self._pending_preview = (preview, released, last_id)
                 text = preview.history[-1] if preview.history else None
                 print(f"Preview {verdict}: {text or '?'} / {target}"
                       + (" (late frame)" if late else ""), flush=True)

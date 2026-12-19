@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytesseract
 
-from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
+from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel
 from wordscaper.vision.analyze import analyze_image, _green_face
@@ -203,6 +203,7 @@ def wait_for_any_slot_confirmation(
     timeout: float = 5.0,
     poll_interval: float = 0.12,
     guard=lambda: None,
+    selection=None,
 ):
     """Poll cheap tile checks; do not spend the deadline rediscovering the grid.
 
@@ -246,6 +247,8 @@ def wait_for_any_slot_confirmation(
         fresh = native.capture_fresh(latest, timeout=min(0.55, remaining))
         if fresh is not None:
             latest = fresh
+            if selection is not None:
+                selection.observe(latest)
             verification = check(latest)
             if not verification["accepted"] and len(possible_red) >= 3:
                 now = {c for c,t in possible_red.items() if red_filled(latest,t)}
@@ -1757,12 +1760,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                     target=word, wheel=wheel,
                                     fast=perpetual and attempted_words.get(word) == 1)
 
+                selection = PreviewCheck(native, word, preview)
                 after, verification = wait_for_any_slot_confirmation(
                     native,
                     before,
                     before_bgr,
                     layout,
                     candidate_slots,
+                    selection=selection,
                     timeout=5.0,
                     guard=lambda: hotkeys.guard(stop),
                 )
@@ -1824,7 +1829,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     solutions = _record_fill(
                         layout, solutions, word, verification["matched_slot_ids"]
                     )
-                    time.sleep(.15 if preview == "match" else .30)
+                    time.sleep(.15 if selection.verdict == "match" else .30)
                     hotkeys.guard(stop)
                     if solutions:
                         filled_words = completed_slot_words(layout)

@@ -2,6 +2,7 @@
 from dataclasses import dataclass,field,replace
 import time
 import numpy as np
+from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 
@@ -205,6 +206,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     preview=native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
                         target=candidate.word,wheel=wheel,accelerate=streak>=2,
                         fast=not candidate.recovery and state.attempts[candidate.word] == 1)
+    selection = PreviewCheck(native, candidate.word, preview)
     deadline=time.monotonic()+1.6
     latest=fresh
     previous=set()
@@ -214,6 +216,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         if next_frame is None:
             continue
         latest=next_frame
+        selection.observe(latest)
         # A word may fill a different slot than OCR predicted. Only accept
         # stable new crimson faces at previously pale physical tile centers.
         changed={t.center for t in blanks if red_filled(latest,t)}
@@ -221,7 +224,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
             if preview == "mismatch":
                 state.last_signature=None
                 return False,latest
-            if preview=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
+            if selection.verdict=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
                 state.clean_streak=streak+1
             state.confirmed.add(candidate.word)
             # Remember confirmed faces immediately; later animations can no

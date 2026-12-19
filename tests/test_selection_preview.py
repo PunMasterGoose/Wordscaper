@@ -108,3 +108,52 @@ def test_first_red_word_interrupts_green_wait_without_credit():
     assert native.capture_fresh.call_count==4
     assert check["mode"]=="red-handoff" and not check["accepted"]
     assert not check["matched_slot_ids"]
+
+
+def test_verification_reuses_delayed_preview_without_more_captures(monkeypatch):
+    from wordscaper.device.native_ios import PreviewCheck
+    monkeypatch.delenv("WORDSCAPER_PREVIEW", raising=False)
+    before, wheel, frame = example()
+    reader = Mock()
+    reader.capture.side_effect = [frame("BRAS", n) for n in range(2, 6)]
+    device = NativeIOS(reader, None, None, ("down", "move", "up"))
+    device.send = Mock()
+    with patch("wordscaper.device.native_ios.time.sleep") as sleep, \
+         patch("wordscaper.device.native_ios.time.monotonic", return_value=1.) as clock:
+        verdict = device.swipe_points(before, [g.center for g in wheel],
+                                      target="BRASS", wheel=wheel, fast=True)
+        assert verdict == "unknown"
+        sleep.reset_mock()
+        check = PreviewCheck(device, "BRASS", verdict)
+        clock.return_value = 1.14
+        check.observe(frame("BRASS", 5))  # same frame id as last post-lift read
+        check.observe(frame("BRAS", 6))
+        check.observe(frame("BASS", 7))
+        assert check.verdict == "unknown"
+        check.observe(frame("BRASS", 8))
+        assert check.verdict == "match"
+        assert PreviewCheck(device, "BRASS", verdict).remaining == 0
+        assert reader.capture.call_count == 4
+        sleep.assert_not_called()
+
+
+def test_late_selection_is_bounded_and_scoped():
+    from wordscaper.device.native_ios import PreviewCheck
+    before, wheel, frame = example()
+    device = NativeIOS(None, None, None, ("down", "move", "up"))
+    preview = SelectionPreview(before, wheel, "BRASS")
+    full = frame("BRASS", 10)
+    with patch("wordscaper.device.native_ios.time.monotonic", return_value=1.):
+        for target, verdict, released in [("BRASS", "unknown", .60),
+                                           ("BASS", "unknown", .90),
+                                           ("BRASS", "mismatch", .90)]:
+            device._pending_preview = (preview, released, 1)
+            check = PreviewCheck(device, target, verdict)
+            check.observe(full)
+            assert check.verdict == verdict
+        device._pending_preview = (preview, .90, 1)
+        check = PreviewCheck(device, "BRASS", "unknown")
+        for n in range(2, 8):
+            check.observe(frame("BRAS", n))
+        check.observe(full)
+        assert check.verdict == "unknown"
