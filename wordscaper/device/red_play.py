@@ -22,8 +22,16 @@ class RedPlayState:
     last_candidate_sent: bool = False
     clean_streak: int = 0
     board_advanced: bool = False
+    wait_reason: str | None = None
+
+    def wait(self, frame, reason):
+        if self.wait_reason != reason:
+            print(f"Red crossword waiting: {reason}.", flush=True)
+        self.wait_reason = reason
+        return False, frame
 
     def reset(self):
+        self.wait_reason = None
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
@@ -71,6 +79,7 @@ class RedPlayState:
     def diagnostics(self):
         return {
             "wheel":"".join(sorted(g.letter for g in self.wheel)),
+            "wait_reason": self.wait_reason,
             "patterns":list(self.scan.patterns) if self.scan else [],
             "primary":[c.word for c in self.scan.primary] if self.scan else [],
             "recovery":[c.word for c in self.scan.recovery] if self.scan else [],
@@ -83,7 +92,9 @@ class RedPlayState:
 
 def _signature(frame,layout):
     tiles=sorted(layout.tiles.values(),key=lambda t:t.cell)
-    shape=tuple((t.cell,t.filled) for t in tiles)
+    # Cached candidates carry physical centers. Invalidate them when a
+    # new lattice maps the same row and column to a different location.
+    shape=tuple((t.cell,t.filled,t.center,t.width,t.height) for t in tiles)
     patches=np.stack([np.asarray(frame.crop((
         t.center[0]-round(t.width*.32),t.center[1]-round(t.height*.32),
         t.center[0]+round(t.width*.32),t.center[1]+round(t.height*.32)
@@ -128,7 +139,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         state.reference,image,state.wheel,None) else detect_wheel_letters(
         image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)
     if not valid_wheel_ring([g.center for g in wheel],image.shape):
-        return False,frame
+        return state.wait(frame, "wheel ring incomplete")
     letters="".join(sorted(g.letter for g in wheel))
     state.observe(layout,letters)
     if state.wheel and _wheel_order(wheel)!=_wheel_order(state.wheel):
@@ -175,32 +186,36 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         state.scan=scan_red_candidates(fresh,current,wheel,lexicon,entries,tesseract_cmd)
         pending=_pending(state)
     if not pending:
+        state.wait_reason = "candidate recovery exhausted"
         if not state.exhaustion_logged:
             print("Red crossword: candidate recovery exhausted on this board; "
                   "waiting for a real screen change (see red_crossword_wait.json).",flush=True)
             state.exhaustion_logged=True
         return False,frame
-    candidate=pending[0]
     guard()
     fresh=native.capture()
     if not same_surface(image,to_bgr(fresh),wheel,None):
-        return False,fresh
+        return state.wait(fresh, "wheel changed before swipe")
     # Recheck directly at the retained physical tile centers. A lost
     # unrelated rectangle must not cancel a valid six-letter swipe.
     current,faces=refresh_red_layout(fresh,layout)
     if current is None:
-        return False,fresh
+        return state.wait(fresh, "grid changed before swipe")
     state.layout=current
     if any(not t.filled and current.tiles.get(c,t).filled for c,t in layout.tiles.items()):
         state.last_signature=None
         state.board_advanced=True
         return False,fresh
     blanks=[t for c,t in layout.tiles.items() if not t.filled and faces.get(c) is False]
-    # At least one target blank must still actually be visible. Verify
-    # changes only at observed pale faces, never at scenery or missing tiles.
-    if not any(max(abs(a-b) for a,b in zip(t.center,q.center))<=6
-               for t in candidate.blanks for q in blanks):
-        return False,fresh
+    # A retained slot may be hidden by an animation or a spurious edge.
+    # Keep that word eligible, but do not let it block other visible slots.
+    candidate = next((option for option in pending if any(
+        max(abs(a-b) for a,b in zip(t.center,q.center)) <= 6
+        for t in option.blanks for q in blanks)), None)
+    if candidate is None:
+        return state.wait(fresh, f"no visible target among {len(pending)} choices "
+                          f"({len(blanks)} visible blanks)")
+    state.wait_reason = None
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}.",flush=True)

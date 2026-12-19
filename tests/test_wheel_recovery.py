@@ -183,3 +183,26 @@ def test_runner_retains_recovery_queue_without_repeating_ocr(tmp_path):
     assert len(runs) == 2 and runs[0] is runs[1]
     analysis.assert_called_once()
     hints.assert_called_once()
+
+
+def test_recovery_hands_off_on_two_red_frames_without_word_credit(monkeypatch):
+    from PIL import Image
+    from wordscaper.device.runner import pil_to_bgr
+    initial = Image.new("RGB", (720, 1561), (20, 60, 100))
+    after = initial.copy()
+    for col in range(5):
+        x = 100 + 108*col
+        after.paste((195, 1, 3), (x, 400, x+100, 500))
+    state = recovery.WheelRecoveryState(reference=pil_to_bgr(initial),
+        anchors=[(150+i*108, 450, 25) for i in range(5)], ranked=["DRIES", "RIDE"])
+    native = Mock()
+    native.capture.return_value = initial
+    native.capture_fresh.side_effect = [after, initial, after, after.copy()]
+    native.swipe_points.return_value = "match"
+    handled, progressed, _ = recovery.play_wheel_recovery(
+        native, initial, state, guard=lambda: None, tesseract_cmd=None,
+        to_bgr=pil_to_bgr, same_surface=lambda *a: True,
+        build_path=lambda w, wh: w, completion_level=lambda *a: None)
+    assert handled and progressed and not state.confirmed and not state.completed
+    assert native.capture_fresh.call_count == 4
+    native.swipe_points.assert_called_once()

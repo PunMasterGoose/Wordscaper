@@ -298,7 +298,10 @@ def test_red_preflight_uses_visible_faces_not_perfect_rectangle_rescan():
     native=Mock()
     native.capture.return_value=fresh
     native.capture_fresh.side_effect=[completed,completed.copy()]
-    scan=red.RedScan("BEGINN",("__N_G_",),[red.RedCandidate("BENIGN",blanks,"__N_G_")],[])
+    # An earlier candidate with only a hidden target must not block BENIGN.
+    scan=red.RedScan("BEGINN",("BI_", "__N_G_"),[
+        red.RedCandidate("BIN",(hidden,),"BI_"),
+        red.RedCandidate("BENIGN",blanks,"__N_G_")],[])
     state=red_play.RedPlayState()
     with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
          patch.object(red_play,"scan_red_candidates",return_value=scan):
@@ -307,6 +310,7 @@ def test_red_preflight_uses_visible_faces_not_perfect_rectangle_rescan():
             build_path=lambda w,wh:w,lexicon=Lexicon(["BENIGN"]),entries=[])
     assert progressed and state.last_candidate_sent
     assert "BENIGN" in state.confirmed
+    assert state.attempts == {"BENIGN": 1}
     native.swipe_points.assert_called_once()
 
 
@@ -381,3 +385,14 @@ def test_pillar_retry_crossings_before_speculative_recovery():
     assert [c.word for c in _pending(state)] == ["TRUCK", "TUSK", "RUSK"]
     state.attempts["TUSK"] = 2
     assert [c.word for c in _pending(state)] == ["TRUCK", "RUSK"]
+
+
+def test_red_cache_tracks_physical_centers_even_with_identical_pixels():
+    from wordscaper.device.red_play import _signature
+    frame = Image.new("RGB", (720, 1561), "white")
+    layout = red.red_layout(sample())
+    original, pixels = _signature(frame, layout)
+    layout.tiles = {c: replace(t, x=t.x+10) for c,t in layout.tiles.items()}
+    moved, same_pixels = _signature(frame, layout)
+    assert np.array_equal(pixels, same_pixels)
+    assert moved != original

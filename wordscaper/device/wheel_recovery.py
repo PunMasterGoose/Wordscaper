@@ -9,7 +9,7 @@ import numpy as np
 
 from wordscaper.device.bank_first import (
     board_anchors, complete_wheel, same_identity, changed_wheel_labels,
-    stable_new_squares, visible_green_squares,
+    stable_new_squares, visible_green_squares, _event_boxes, _event_ready,
 )
 from wordscaper.solver.answer_bank import completed_slot_words, entries_for_wheel, entries_for_level
 from wordscaper.vision.wheel import detect_wheel_letters
@@ -226,6 +226,7 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
         accepted = False
         next_completion_probe = 0.0
         surface_visible = True
+        prior_boxes = []
         while time.monotonic() < deadline:
             guard()
             fresh = native.capture_fresh(latest,timeout=.25)
@@ -233,6 +234,13 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
                 continue
             latest = fresh
             current = to_bgr(fresh)
+            # A blank timed board can enter recovery before the first
+            # completed word reveals its color. Stop the green queue.
+            boxes = _event_boxes(fresh, current)
+            if _event_ready(fresh, prior_boxes, boxes):
+                print("Wheel recovery: stable red grid detected. Switching solvers.", flush=True)
+                return True, True, fresh
+            prior_boxes = boxes
             squares = _anchored_squares(state,current)
             surface_visible = same_identity(state,reference,current,same_surface,
                                             squares=squares,verifying=True)
