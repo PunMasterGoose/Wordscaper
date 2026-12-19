@@ -20,8 +20,10 @@ class RedPlayState:
     layout: object = None
     last_candidate_sent: bool = False
     clean_streak: int = 0
+    board_advanced: bool = False
 
     def reset(self):
+        self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
         self.confirmed.clear()
@@ -114,6 +116,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                        to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None):
     """Try constrained or catalog/dictionary recovery words, verify real progress."""
     state.last_candidate_sent=False
+    state.board_advanced=False
     if all(t.filled for t in layout.tiles.values()):
         return False,frame
     image=to_bgr(frame)
@@ -186,6 +189,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     state.layout=current
     if any(not t.filled and current.tiles.get(c,t).filled for c,t in layout.tiles.items()):
         state.last_signature=None
+        state.board_advanced=True
         return False,fresh
     blanks=[t for c,t in layout.tiles.items() if not t.filled and faces.get(c) is False]
     # At least one target blank must still actually be visible. Verify

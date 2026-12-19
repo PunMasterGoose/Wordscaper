@@ -68,3 +68,43 @@ def test_subset_index_keeps_duplicates_and_order():
     lex=Lexicon(words)
     for wheel in ["ABBA","AAABBC","ABCDEFG","AB","AABBCCDDEE"]:
         assert lex.candidates(wheel,4)==sorted(w for w in words if not Counter(w)-Counter(wheel))
+
+
+def test_delayed_last_letter_only_upgrades_complete_selection(monkeypatch):
+    monkeypatch.delenv("WORDSCAPER_PREVIEW",raising=False)
+    before,wheel,frame=example()
+    for final,expected in [("BRASS","match"),("BRAS","unknown"),("BASS","unknown")]:
+        device=NativeIOS(None,None,None,("down","move","up"))
+        device.send=Mock()
+        def fresh(last,timeout):
+            n=last.info["native_frame_id"]+1
+            if n>=4:
+                assert device.send.call_args.args[-1]=="up"
+            return frame(final if n==5 else "BRAS",n)
+        device.capture_fresh=fresh
+        with patch("wordscaper.device.native_ios.time.sleep"):
+            assert device.swipe_points(before,[g.center for g in wheel],
+                                       target="BRASS",wheel=wheel,fast=True)==expected
+
+
+def test_first_red_word_interrupts_green_wait_without_credit():
+    from wordscaper.device.runner import wait_for_any_slot_confirmation,pil_to_bgr
+    from wordscaper.models import Cell,Tile,GridLayout,build_slots
+    before=Image.new("RGB",(720,1561),(20,60,100))
+    tiles={}
+    for col in range(6):
+        cell=Cell(0,col)
+        x=40+108*col
+        tiles[cell]=Tile(cell,x,430,100,100)
+        before.paste((175,190,210),(x,430,x+100,530))
+    layout=GridLayout(1,6,tiles,build_slots(tiles))
+    after=before.copy()
+    for tile in tiles.values():
+        after.paste((195,0,22),(tile.x,430,tile.x+100,530))
+    native=Mock()
+    native.capture_fresh.side_effect=[after,before,after,after.copy()]
+    _,check=wait_for_any_slot_confirmation(native,before,pil_to_bgr(before),layout,
+                                           layout.slots,poll_interval=0)
+    assert native.capture_fresh.call_count==4
+    assert check["mode"]=="red-handoff" and not check["accepted"]
+    assert not check["matched_slot_ids"]

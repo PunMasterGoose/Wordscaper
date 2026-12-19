@@ -33,7 +33,7 @@ from wordscaper.vision.special import (
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
 )
 
-from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer
+from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer, red_filled
 from wordscaper.device.red_play import RedPlayState, play_red_crossword
 
 DIAGNOSTICS = Path("diagnostics")
@@ -208,6 +208,7 @@ def wait_for_any_slot_confirmation(
 
     Missing contours are not proof of a completed word. Require the expected
     previously empty cells to become green in the same candidate slot.
+    A newly revealed event gets routed back to the red solver separately.
     """
     deadline = time.monotonic() + max(0.0, timeout)
     latest = before
@@ -230,6 +231,12 @@ def wait_for_any_slot_confirmation(
             "checks": checks,
         }
 
+    # A blank timer board can look like a regular level until its
+    # first answer fills. Test only previously empty target positions.
+    candidates = {c:layout.tiles[c] for slot in slots for c in slot.cells
+                  if not layout.tiles[c].filled}
+    possible_red = {c:t for c,t in candidates.items() if not red_filled(before,t)}
+    prior_red = set()
     verification = check(before)
     while not verification["accepted"] and time.monotonic() < deadline:
         guard()
@@ -240,6 +247,15 @@ def wait_for_any_slot_confirmation(
         if fresh is not None:
             latest = fresh
             verification = check(latest)
+            if not verification["accepted"] and len(possible_red) >= 3:
+                now = {c for c,t in possible_red.items() if red_filled(latest,t)}
+                stable = now & prior_red
+                prior_red = now
+                if any(sum(c in stable for c in slot.cells) >= 3 for slot in slots):
+                    boxes = red_boxes(latest)
+                    if len(boxes) >= 3 and red_layout(latest, boxes, timed=False) is not None:
+                        verification["mode"] = "red-handoff"
+                        return latest, verification
         if not verification["accepted"]:
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
     if not verification["accepted"]:
@@ -810,9 +826,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 wheel_cache=wheel_cache,
                             )
                             red_candidate_sent = red_state.last_candidate_sent
-                            made_progress = made_progress or progressed
+                            # Late tiles from the previous swipe invalidate
+                            # ranking, but don't warrant a failure backoff.
+                            made_progress = made_progress or progressed or red_state.board_advanced
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
-                            if not progressed:
+                            if not progressed and not red_state.board_advanced:
                                 frame.save(DIAGNOSTICS/"red_crossword_wait.png")
                                 (DIAGNOSTICS/"red_crossword_wait.json").write_text(
                                     json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
@@ -1722,6 +1740,11 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     timeout=5.0,
                     guard=lambda: hotkeys.guard(stop),
                 )
+                if verification.get("mode") == "red-handoff":
+                    print("New red crossword tiles detected. Rechecking event board.",flush=True)
+                    made_progress = True
+                    rescan_next = perpetual
+                    break
                 if not verification["accepted"] or preview == "mismatch":
                     save_swipe_path(before_bgr,word,path,DIAGNOSTICS / "last_swipe_path.png")
                 (DIAGNOSTICS / "last_verification.json").write_text(

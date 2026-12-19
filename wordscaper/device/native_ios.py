@@ -123,8 +123,31 @@ class NativeIOS(_TransportNativeIOS):
                 self.send(current, self.end_event)
             released = time.monotonic()
             if preview is not None:
+                # The USB feed can still be showing the penultimate letter
+                # at lift. Reuse the existing settling window, never hold
+                # the digitizer longer or accept a prefix as a match.
+                late = False
+                if verdict == "unknown" and frame.info.get("native_frame_id") is not None:
+                    for offset in (.036, .074):
+                        guard()
+                        remaining = released + offset - time.monotonic()
+                        if remaining > 0:
+                            time.sleep(remaining)
+                        guard()
+                        fresh = self.capture_fresh(latest, timeout=0)
+                        if fresh is None:
+                            continue
+                        latest = fresh
+                        preview.observe(fresh)
+                        # Only a full positive read can upgrade an unknown
+                        # after release. Disappearing text is ambiguous.
+                        if preview.verdict() == "match":
+                            verdict = "match"
+                            late = True
+                            break
                 text = preview.history[-1] if preview.history else None
-                print(f"Preview {verdict}: {text or '?'} / {target}", flush=True)
+                print(f"Preview {verdict}: {text or '?'} / {target}"
+                      + (" (late frame)" if late else ""), flush=True)
                 if verdict != "match" and preview.history and os.getenv("WORDSCAPER_PREVIEW_DEBUG") == "1":
                     with suppress(OSError):
                         Path("diagnostics").mkdir(exist_ok=True)
