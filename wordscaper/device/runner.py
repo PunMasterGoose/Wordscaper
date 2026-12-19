@@ -1703,14 +1703,14 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     flush=True,
                 )
                 print(f"Wheel route: {route}.", flush=True)
-                save_swipe_path(
-                    before_bgr, word, path, DIAGNOSTICS / "last_swipe_path.png"
-                )
+                # Render the expensive full-screen diagnostic only on failure.
+                DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
                 if perpetual:
                     attempted_words[word] = attempted_words.get(word, 0) + 1
                     geometry_history.merge(before_bgr,wheel,board_anchors(layout),
                                            verified_words,attempted_words,_same_play_surface)
-                native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop),
+                preview = native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop),
+                                    target=word, wheel=wheel,
                                     fast=perpetual and attempted_words.get(word) == 1)
 
                 after, verification = wait_for_any_slot_confirmation(
@@ -1722,10 +1722,16 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     timeout=5.0,
                     guard=lambda: hotkeys.guard(stop),
                 )
+                if not verification["accepted"] or preview == "mismatch":
+                    save_swipe_path(before_bgr,word,path,DIAGNOSTICS / "last_swipe_path.png")
                 (DIAGNOSTICS / "last_verification.json").write_text(
                     json.dumps({"word": word, **verification}, indent=2),
                     encoding="utf-8",
                 )
+                if preview == "mismatch":
+                    print("Selection differed from target. Refreshing crossword without credit.",flush=True)
+                    rescan_next = perpetual
+                    break
                 if not verification["accepted"]:
                     # The last word can transition directly to the results screen.
                     finished = completion_level(after, args.tesseract_cmd)
@@ -1769,7 +1775,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     solutions = _record_fill(
                         layout, solutions, word, verification["matched_slot_ids"]
                     )
-                    time.sleep(.30)
+                    time.sleep(.15 if preview == "match" else .30)
                     hotkeys.guard(stop)
                     if solutions:
                         filled_words = completed_slot_words(layout)

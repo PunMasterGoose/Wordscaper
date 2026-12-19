@@ -1,0 +1,83 @@
+"""Read the centered selection above the wheel without launching Tesseract."""
+from collections import Counter
+import cv2
+import numpy as np
+from wordscaper.vision.red_crossword import _glyph_image, _wheel_templates
+
+
+def _letter(ink, templates):
+    glyph = _glyph_image(ink)
+    if glyph is None:
+        return None
+    scores = {}
+    for label, template in templates:
+        score = np.count_nonzero(glyph & template) / max(1, np.count_nonzero(glyph | template))
+        scores[label] = max(score, scores.get(label, 0))
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    if not ranked or scores[ranked[0]] < .76:
+        return None
+    if len(ranked) > 1 and scores[ranked[0]] - scores[ranked[1]] < .12:
+        return None
+    return ranked[0]
+
+
+class SelectionPreview:
+    def __init__(self, before, wheel, target):
+        self.target = target.upper()
+        self.available = Counter(g.letter.upper() for g in wheel)
+        self.templates = _wheel_templates(before, wheel)
+        self.size = w,h = before.size
+        self.box = (round(.14*w), round(.49*h), round(.86*w), round(.64*h))
+        self.baseline = self.crop(before)
+        self.history = []
+
+    def crop(self, image):
+        return np.asarray(image.crop(self.box).convert("RGB"))
+
+    def read(self, image):
+        if image.size != self.size or set(self.available) != {k for k,_ in self.templates}:
+            return None
+        crop = self.crop(image)
+        w = self.size[0]
+        changed = cv2.inRange(cv2.absdiff(crop,self.baseline), (0,0,0), (42,42,42)) == 0
+        results = set()
+        for mask in (cv2.inRange(crop,(185,185,185),(255,255,255)),
+                     cv2.inRange(crop,(0,0,0),(79,79,79))):
+            _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            boxes = [(int(x),int(y),int(b),int(h)) for x,y,b,h,area in stats[1:]
+                     if .032*w <= h <= .105*w and .055*h <= b <= 1.45*h
+                     and area >= .055*h*h]
+            for x,y,b,h in boxes:
+                row = sorted(q for q in boxes if abs(q[1]-y) <= .18*h and abs(q[3]-h) <= .2*h)
+                if not 2 <= len(row) <= sum(self.available.values()) or row[0][0] != x:
+                    continue
+                right = row[-1][0]+row[-1][2]
+                if abs((x+right)/2 - crop.shape[1]/2) > .04*w:
+                    continue
+                if any(not 0 <= j-i-bw <= .78*h for (i,_,bw,_),(j,*_) in zip(row,row[1:])):
+                    continue
+                letters = []
+                for i,j,bw,bh in row:
+                    ink = mask[j:j+bh,i:i+bw] != 0
+                    if changed[j:j+bh,i:i+bw][ink].mean() < .55:
+                        break
+                    label = _letter(ink, self.templates)
+                    if not label:
+                        break
+                    letters.append(label)
+                if len(letters) == len(row) and not Counter(letters)-self.available:
+                    results.add("".join(letters))
+        return results.pop() if len(results)==1 else None
+
+    def observe(self, image):
+        self.history.append(self.read(image))
+
+    def verdict(self):
+        if self.history and self.history[-1] == self.target:
+            return 'match'
+        # A short prefix often means USB video lag. Never penalize one frame.
+        if len(self.history) >= 2:
+            a,b = self.history[-2:]
+            if a and a == b and not self.target.startswith(a):
+                return 'mismatch'
+        return 'unknown'

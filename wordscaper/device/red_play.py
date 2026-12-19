@@ -19,8 +19,10 @@ class RedPlayState:
     exhaustion_logged: bool = False
     layout: object = None
     last_candidate_sent: bool = False
+    clean_streak: int = 0
 
     def reset(self):
+        self.clean_streak=0
         self.attempts.clear()
         self.confirmed.clear()
         self.identity=None
@@ -195,7 +197,9 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}.",flush=True)
     state.last_candidate_sent=True
-    native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
+    streak,state.clean_streak=state.clean_streak,0
+    preview=native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
+                        target=candidate.word,wheel=wheel,accelerate=streak>=2,
                         fast=not candidate.recovery and state.attempts[candidate.word] == 1)
     deadline=time.monotonic()+1.6
     latest=fresh
@@ -210,6 +214,11 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         # stable new crimson faces at previously pale physical tile centers.
         changed={t.center for t in blanks if red_filled(latest,t)}
         if changed & previous:
+            if preview == "mismatch":
+                state.last_signature=None
+                return False,latest
+            if preview=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
+                state.clean_streak=streak+1
             state.confirmed.add(candidate.word)
             # Remember confirmed faces immediately; later animations can no
             # longer temporarily turn them into fake unfilled slots.

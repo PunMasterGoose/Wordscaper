@@ -442,6 +442,12 @@ def test_level_19_one_start_and_cropped_resume():
         args = SimpleNamespace(dictionary=path, answer_bank=path, max_words=0,
                                max_solutions=100, tesseract_cmd=None)
         entered = []
+        # Perpetual mode now continues automatically. Simulate F12 once
+        # the final fill is recorded so this single-board replay terminates.
+        def pause_when_done(stop):
+            if all(t.filled for t in layout.tiles.values()):
+                raise runner.PauseRequested()
+        keys.guard.side_effect = pause_when_done
 
         def confirm(device, before, bgr, grid, candidates, **kwargs):
             slot, = candidates
@@ -458,11 +464,11 @@ def test_level_19_one_start_and_cropped_resume():
             runner, DIAGNOSTICS=Path(directory), Hotkeys=Mock(return_value=keys),
             pil_to_bgr=np.asarray, completion_level=Mock(return_value=None),
             detect_level_button=Mock(return_value=SimpleNamespace(level=21)),
-            open_level_if_visible=Mock(return_value=(native.capture(), None)),
+            open_level_if_visible=Mock(side_effect=lambda device,frame,**kw:(frame,None)),
             analyze_image=Mock(return_value=(report, layout, wheel)),
             save_swipe_path=Mock(), wait_for_any_slot_confirmation=confirm,
         ), patch.object(runner.time, "sleep"):
-            runner.run_interactive(native, args, SimpleNamespace(is_set=lambda: False))
+            runner.run_interactive(native, args, SimpleNamespace(is_set=Mock(side_effect=[False]*12+[True]*3)))
             assert runner.analyze_image.call_count == 1
             assert keys.wait_to_start.call_count == 2
             assert native.swipe_points.call_count == (4 if resume else 6)

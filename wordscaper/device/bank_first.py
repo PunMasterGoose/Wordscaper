@@ -422,7 +422,9 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
           f"{len(pending)} known answers | lookup {time.perf_counter()-start:.2f}s.",flush=True)
     progress = False
     latest = frame
+    clean_streak = 0
     for word in pending:
+        word_start = time.perf_counter()
         guard()
         # Animations can temporarily hide glyphs between accepted words.
         # Wait for a stable play surface rather than abandoning the queue.
@@ -443,8 +445,11 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.attempted.add(word)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
-        native.swipe_points(before,build_path(word,wheel),guard=guard,
+        swipe_start = time.perf_counter()
+        preview = native.swipe_points(before,build_path(word,wheel),guard=guard,
+                            target=word, wheel=wheel, accelerate=clean_streak >= 2,
                             fast=state.attempts[word] == 1)
+        verify_start = time.perf_counter()
         deadline = time.monotonic()+(2.0 if len(words-state.confirmed) == 1 else 1.4)
         latest = before
         previous = None
@@ -462,7 +467,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             if not same_identity(state,reference,current,same_surface,squares=squares,verifying=True):
                 if time.monotonic() >= next_completion_probe:
                     if completion_level(fresh,tesseract_cmd) == level:
-                        state.confirmed.add(word)
+                        if preview != "mismatch":
+                            state.confirmed.add(word)
                         state.exhausted = state.completed = True
                         print(f"Bank-first: Level {level} complete.",flush=True)
                         return True,True,fresh
@@ -474,12 +480,18 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 accepted = True
                 break
             previous = squares
+        clean_streak = clean_streak+1 if accepted and preview == "match" and state.attempts[word]==1 else 0
+        print(f"Word timing {word}: ready {swipe_start-word_start:.2f}s | "
+              f"swipe {verify_start-swipe_start:.2f}s | verify {time.perf_counter()-verify_start:.2f}s",flush=True)
+        if preview == "mismatch":
+            state.defer_to_geometry("selection differs from target; rereading live crossings")
+            return True,progress,latest
         if accepted:
             state.confirmed.add(word)
             progress = True
             # Settle against the latest visually confirmed board so several
             # newly green cells do not gradually invalidate the initial anchor.
-            reference = to_bgr(latest)
+            reference = current
             state.reference = reference
             print(f"Bank-first confirmed {word}; {len(state.confirmed)}/{len(words)} this session.",flush=True)
         else:

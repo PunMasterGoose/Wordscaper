@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, OrderedDict
+from itertools import combinations
 from pathlib import Path
 import re
 
@@ -26,6 +27,11 @@ class Lexicon:
         # All solvers share the immutable dictionary. Cache by letter
         # multiset, not display order; callers still get a fresh list.
         self._candidate_cache = OrderedDict()
+        self._anagrams = defaultdict(list)
+        for n, items in self.by_length.items():
+            if n <= 9 and len(items) >= 128:
+                for word in items:
+                    self._anagrams["".join(sorted(word))].append(word)
 
     @classmethod
     def from_file(cls, path: str | Path) -> "Lexicon":
@@ -42,9 +48,14 @@ class Lexicon:
         if key in self._candidate_cache:
             self._candidate_cache.move_to_end(key)
             return list(self._candidate_cache[key])
-        available = Counter(key[0])
-        result = tuple(word for word in self.by_length.get(length, ())
-                       if not (Counter(word) - available))
+        pool = self.by_length.get(length, ())
+        if len(pool) >= 128 and len(key[0]) <= 9 and length <= 9:
+            # A seven-letter wheel has at most 35 distinct keys per length.
+            keys = {"".join(part) for part in combinations(key[0], length)}
+            result = tuple(sorted(word for part in keys for word in self._anagrams.get(part, ())))
+        else:
+            available = Counter(key[0])
+            result = tuple(word for word in pool if not (Counter(word) - available))
         self._candidate_cache[key] = result
         if len(self._candidate_cache) > 256:
             self._candidate_cache.popitem(last=False)

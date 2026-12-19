@@ -218,7 +218,8 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
         baseline = _anchored_squares(state,image)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Wheel recovery trying {word} ({state.attempts[word]}/2).",flush=True)
-        native.swipe_points(before,build_path(word,state.wheel),guard=guard)
+        preview = native.swipe_points(before,build_path(word,state.wheel),guard=guard,
+                                      target=word,wheel=state.wheel)
         deadline = time.monotonic()+1.5
         latest = before
         previous = None
@@ -240,7 +241,8 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
                     finished = completion_level(fresh,tesseract_cmd)
                     if finished is not None and (state.level is None or state.level == finished):
                         state.level,state.completed = finished,True
-                        state.confirmed.add(word)
+                        if preview != "mismatch":
+                            state.confirmed.add(word)
                         print(f"Wheel recovery: Level {finished} complete.",flush=True)
                         return True,True,fresh
                     next_completion_probe = time.monotonic()+.25
@@ -250,11 +252,14 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
                 accepted = True
                 break
             previous = squares
+        if preview == "mismatch":
+            state.consecutive_misses += 1
+            return True,progress,latest
         if accepted:
             state.confirmed.add(word)
             state.consecutive_misses = 0
             progress = True
-            reference = to_bgr(latest)
+            reference = current
             state.reference = reference
             print(f"Wheel recovery confirmed {word}; new green grid cells.",flush=True)
         else:

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import math
+import pytest
 import cv2
 import numpy as np
 from wordscaper.device.bank_first import (
@@ -264,7 +265,8 @@ def test_physical_board_anchor_accepts_filled_tiles_but_rejects_dim_overlay():
     assert not same_board(reference,reference//3,anchors)
 
 
-def test_headerless_catalog_recovery_plays_nine_words_without_csp(monkeypatch):
+@pytest.mark.parametrize("conflict", [False, True])
+def test_headerless_catalog_recovery_plays_nine_words_without_csp(monkeypatch, conflict):
     from unittest.mock import Mock
     from wordscaper.device import bank_first
     layout, glyphs = _level43_live_scan()
@@ -274,11 +276,17 @@ def test_headerless_catalog_recovery_plays_nine_words_without_csp(monkeypatch):
         current[tile.y:tile.y+tile.height,tile.x:tile.x+tile.width] = 235
     tiles = list(layout.tiles.values())
     submitted = []
+    speeds = []
 
     def swipe(frame, word, **kwargs):
         t = tiles[len(submitted)]
+        speeds.append(kwargs["accelerate"])
         submitted.append(word)
         current[t.y:t.y+t.height,t.x:t.x+t.width] = (20,210,20)
+
+        if conflict:
+            return "mismatch"
+        return "unknown" if len(submitted)==3 else "match"
 
     def squares(image):
         return [(*t.center,t.width) for t in tiles
@@ -299,7 +307,12 @@ def test_headerless_catalog_recovery_plays_nine_words_without_csp(monkeypatch):
         to_bgr=lambda x:x,same_surface=lambda *a:True,
         build_path=lambda word,wheel:word,completion_level=lambda *a:None,
     )
+    if conflict:
+        assert not state.confirmed and len(submitted) == 1
+        assert state.fallback_reason and not handled and not progressed
+        return
     assert handled and progressed and state.level == 43
+    assert speeds == [False,False,True,False,False,True,True,True,True]
     assert state.anchors and not state.fallback_reason
     assert len(submitted) == len(set(submitted)) == 9
     assert state.confirmed == set(submitted) == set(state.entry["answers"])

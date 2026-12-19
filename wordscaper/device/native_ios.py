@@ -41,6 +41,7 @@ class NativeIOS(_TransportNativeIOS):
         duration=None,
         start_hold=0.14,
         fast=False,
+        target=None, wheel=None, accelerate=False,
     ):
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
@@ -58,11 +59,16 @@ class NativeIOS(_TransportNativeIOS):
         # first attempt uses a shorter drag and overlaps settling with capture.
         fast = fast and duration is None and os.getenv("WORDSCAPER_CLASSIC") != "1"
         if fast:
-            total_duration *= .80
+            total_duration *= .65 if accelerate else .80
         delay = max(0.015, total_duration / max(1, total_steps))
+        preview = None
+        if target and wheel and os.getenv("WORDSCAPER_PREVIEW") != "0":
+            from wordscaper.vision.preview import SelectionPreview
+            preview = SelectionPreview(frame, wheel, target)
+        verdict = "unknown"
         current = normalized[0]
         started = False
-        mode = "fast" if fast else "classic"
+        mode = ("accelerated" if accelerate else "fast") if fast else "classic"
         print(f"Native word swipe ({mode}): " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
         try:
             guard()
@@ -90,7 +96,22 @@ class NativeIOS(_TransportNativeIOS):
                     time.sleep(delay)
             # Hold the final wheel glyph briefly before lifting so the game has
             # time to register the complete path rather than a truncated drag.
-            time.sleep(0.10)
+            if preview is None or frame.info.get("native_frame_id") is None:
+                time.sleep(.10)
+            else:
+                # Spend the existing endpoint hold observing two distinct
+                # frames. No blocking camera or external OCR while touching.
+                held = time.monotonic()
+                latest = frame
+                for offset in (.038, .085):
+                    time.sleep(max(0, held+offset-time.monotonic()))
+                    guard()
+                    fresh = self.capture_fresh(latest, timeout=0)
+                    if fresh is not None:
+                        latest = fresh
+                        preview.observe(fresh)
+                verdict = preview.verdict()
+                time.sleep(max(0, held+.10-time.monotonic()))
             guard()
         except BaseException:
             if started:
@@ -100,7 +121,18 @@ class NativeIOS(_TransportNativeIOS):
         else:
             if started:
                 self.send(current, self.end_event)
-            time.sleep(.08 if fast else .18)
+            released = time.monotonic()
+            if preview is not None:
+                text = preview.history[-1] if preview.history else None
+                print(f"Preview {verdict}: {text or '?'} / {target}", flush=True)
+                if verdict != "match" and preview.history and os.getenv("WORDSCAPER_PREVIEW_DEBUG") == "1":
+                    with suppress(OSError):
+                        Path("diagnostics").mkdir(exist_ok=True)
+                        latest.crop(preview.box).save("diagnostics/last_preview.png")
+            # Begin polling sooner only with a readable full selection.
+            settle = (.025 if verdict == "match" else .08) if fast else .18
+            time.sleep(max(0, settle-(time.monotonic()-released)) if preview else settle)
+            return verdict
 
 
 class Hotkeys:
