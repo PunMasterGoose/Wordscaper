@@ -223,3 +223,15 @@ def test_single_glyph_stops_after_two_strong_independent_votes(monkeypatch):
     read.side_effect = [{"text":[c],"conf":["90"]} for c in "EFEE"]
     assert wheel._read_single_glyph(image,box)[0] == "E"
     assert read.call_count == 4
+
+
+def test_compact_wind_wheel_keeps_both_vertical_letters():
+    from wordscaper.vision.wheel import _letter_components, valid_wheel_ring
+    frame = np.full((1561,720,3), 215, np.uint8)
+    expected = [(360,1058),(256,1121),(466,1121),(256,1241),(466,1241),(360,1301)]
+    for x,y in expected:
+        cv2.rectangle(frame,(x-15,y-27),(x+15,y+27),(20,20,20),-1)
+    boxes = _letter_components(frame, center_y_ratio=.755)
+    centers = [(x+w//2,y+h//2) for x,y,w,h in boxes]
+    assert len(centers) == 6 and valid_wheel_ring(centers, frame.shape)
+    assert all(any(abs(x-a)<=2 and abs(y-b)<=2 for a,b in centers) for x,y in expected)

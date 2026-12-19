@@ -19,13 +19,21 @@ def _runs(mask):
     return list(zip(np.flatnonzero(edges==1), np.flatnonzero(edges==-1)))
 
 
-def _red(a):
+def _red(a, *, overlay=False):
     r,g,b = a.astype(np.int16).transpose(2,0,1)
     # Crimson tiles have a blue component. Some timed boards use
     # near-pure red (RGB 195, 1, 3). Keep the latter tightly saturated
     # so that warm scenery does not qualify as a filled tile.
     hue=(b-g>=24) | ((g<=25) & (r>=155) & ((b-g>=10) | (b<=30)))
-    return (r>=130)&(g<=85)&(r-g>=100)&hue&(r-b>=65)
+    crimson=(r>=130)&(g<=85)&(r-g>=100)&hue&(r-b>=65)
+    # Wind event tiles have a saturated vermilion face (240, 77, 27).
+    # Restrict both channel differences to exclude sunsets and gold coins.
+    vermilion=(r>=210)&(g>=53)&(g<=100)&(b<=50)&(g-b>=30)&(r-g>=130)
+    if overlay:
+        # Only sample this range inside a measured cell. Reward overlays
+        # darken the orange tile under the floating +1.
+        vermilion |= (r>=175)&(g>=48)&(g<=100)&(b<=57)&(g-b>=24)&(r-g>=105)
+    return crimson | vermilion
 
 
 def _square_boxes(mask,w,top):
@@ -148,7 +156,7 @@ def _red_face(a,x,y,size):
     for dx in (-1,1):
         for dy in (-1,1):
             q=a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
-            corners.append(q.size and _red(q).mean()>=.55)
+            corners.append(q.size and _red(q, overlay=True).mean()>=.55)
     return sum(corners)>=3 or (center_fraction>=.48 and sum(corners)>=2)
 
 

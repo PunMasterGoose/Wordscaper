@@ -206,3 +206,27 @@ def test_recovery_hands_off_on_two_red_frames_without_word_credit(monkeypatch):
     assert handled and progressed and not state.confirmed and not state.completed
     assert native.capture_fresh.call_count == 4
     native.swipe_points.assert_called_once()
+
+
+def test_level_170_partial_ring_and_shifted_anchors_keep_attempts_only():
+    layout, _, image = logged_level45()
+    wheel = [SimpleNamespace(letter=c, center=pt) for c,pt in zip(
+        "EDFLID", [(360,1018),(222,1101),(500,1101),(360,1341),(222,1261),(500,1261)])]
+    partial = [wheel[i] for i in (1,2,3,4)]
+    state = recovery.WheelRecoveryState()
+    bank = bank_first.BankFirstState(level=170, reference=image, wheel=wheel,
+                                    attempts={"FILED":1}, confirmed={"DIED"})
+    lex = Lexicon(["FILED","DIED","FIELD","LID"])
+    assert state.prepare(image, partial, layout, [], lex, {}, level=170,
+                         bank=bank, same_surface=lambda *args: True)
+    assert state.letters == "DDEFIL" and state.attempts == {"FILED":1}
+    assert not state.confirmed
+    state.anchors = [(0,0,10)]*10
+    state.attempts["FIELD"] = 1
+    state.confirmed.add("LID")
+    assert state.prepare(image, wheel, layout, [], lex, {}, level=170,
+                         same_surface=lambda *args: True)
+    assert state.attempts == {"FILED":1,"FIELD":1} and not state.confirmed
+    assert state.prepare(image, wheel, layout, [], lex, {}, level=171,
+                         bank=bank, same_surface=lambda *args: True)
+    assert not state.attempts

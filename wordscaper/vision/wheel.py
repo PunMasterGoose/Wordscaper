@@ -244,7 +244,9 @@ def _letter_components(
             ((center_x - width * 0.50) / (width * 0.29)) ** 2
             + ((center_y - height * center_y_ratio) / (height * 0.145)) ** 2
         )
-        if not (0.30 <= ellipse <= 0.72):
+        # During the compact wheel animation, the top and bottom glyphs
+        # sit just inside the normal ellipse. Keep the color pass strict.
+        if not (0.24 <= ellipse <= 0.72):
             continue
         box = (int(x), int(y), int(box_width), int(box_height))
         if any(_intersection_over_union(box, kept) >= 0.50 for kept in boxes):

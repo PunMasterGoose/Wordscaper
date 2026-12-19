@@ -94,7 +94,27 @@ class WheelRecoveryState:
                 and bool(self.anchors) and same_identity(
                     self,self.reference,image,same_surface))
 
-    def prepare(self,image,wheel,layout,entries,lexicon,frequencies,level=None):
+    def prepare(self,image,wheel,layout,entries,lexicon,frequencies,level=None,
+                *, bank=None, same_surface=None):
+        # Four of six evenly spaced letters can pass the loose ring check.
+        # Only restore omitted glyphs if every original position still
+        # matches on this live frame and the numbered level agrees.
+        prior_attempts = {}
+        for source in (self, bank):
+            if (not wheel or source is None or level is None or source.level != level
+                    or source.reference is None or not source.wheel
+                    or same_surface is None or len(wheel) > len(source.wheel)
+                    or changed_wheel_labels(wheel, source.wheel)
+                    or not same_surface(source.reference, image, source.wheel, None)):
+                continue
+            if len(wheel) < len(source.wheel):
+                print(f"Wheel recovery: verified all {len(source.wheel)} glyphs "
+                      f"after partial read of {len(wheel)}.", flush=True)
+                wheel = list(source.wheel)
+            # Carry attempt counts across shifting grid anchors. Only the
+            # stricter geometry check below can retain confirmed words.
+            for word, count in source.attempts.items():
+                prior_attempts[word] = max(prior_attempts.get(word, 0), count)
         if not complete_wheel(wheel,image) or len(layout.slots) < 2:
             return False
         anchors = board_anchors(layout)
@@ -115,6 +135,8 @@ class WheelRecoveryState:
             self.attempts = {w:c for w,c in self.attempts.items() if not set(w) & changed}
             if changed:
                 self.consecutive_misses = 0
+        for word, count in prior_attempts.items():
+            self.attempts[word] = max(self.attempts.get(word, 0), count)
         self.level = level if level is not None else self.level
         self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
         self.layout = layout

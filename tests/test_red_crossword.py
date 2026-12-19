@@ -430,3 +430,30 @@ def test_level_152_rebuild_drops_stale_slots_without_losing_attempts():
     assert state.confirmed == {"RESIDE"} and state.attempts == {"EIDERS":1}
     open_slots = [s for s in rebuilt.slots if any(not rebuilt.tiles[c].filled for c in s.cells)]
     assert [s.length for s in open_slots] == [4]
+
+
+def test_wind_170_first_word_and_filled_board():
+    from wordscaper.device.bank_first import _event_boxes, _event_ready
+    rows = (".F.LED.....", ".I.I.E..F.D", "FLED.L..I.I", ".E..FIELD.E",
+            ".D..E...DID", "...IDLE.L..", "......LIE..", ".LIFE.F....")
+    for stage in ("sunset", "first", "filled"):
+        frame = Image.new("RGB",(720,1561),(245,174,134))
+        draw = ImageDraw.Draw(frame)
+        for i,row in enumerate(rows):
+            for j,ch in enumerate(row):
+                if ch == ".":
+                    continue
+                x,y = 21+j*62,286+i*62
+                color = (240,77,27) if stage=="filled" or (stage=="first" and i==3 and 4<=j<=8) else (243,237,228)
+                draw.rounded_rectangle((x,y,x+57,y+57),radius=5,fill=color)
+                if stage=="filled" and (i,j)==(2,8):
+                    draw.rectangle((x,y,x+57,y+34),fill=(195,74,30))
+        boxes = _event_boxes(frame, np.asarray(frame)[:,:,::-1])
+        if stage=="sunset":
+            assert not boxes
+            continue
+        assert not _event_ready(frame, [], boxes)
+        assert _event_ready(frame, boxes, boxes)
+        layout = red.red_layout(frame,boxes,timed=False)
+        assert len(layout.tiles)==41
+        assert sum(t.filled for t in layout.tiles.values()) == (5 if stage=="first" else 41)

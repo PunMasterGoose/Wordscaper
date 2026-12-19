@@ -1425,7 +1425,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             or recovery_streak >= 2)
                             and wheel_recovery_state.prepare(
                                 observation.image,wheel,layout,entries,lexicon,
-                                drop_frequencies,level=opened_level_hint or report.get("level"))):
+                                drop_frequencies,level=opened_level_hint or report.get("level"),
+                                bank=bank_first_state, same_surface=_same_play_surface)):
+                        wheel = wheel_recovery_state.wheel
                         board_image = observation.image
                         wheel_recovery_state.confirmed.update(
                             geometry_history.matching(board_image,_same_play_surface,wheel))
