@@ -698,6 +698,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         args._perpetual_active = perpetual
         made_progress = False
         drop_candidate_sent = False
+        red_candidate_sent = False
         try:
             if not automatic_rescan:
                 expected_next = None
@@ -778,6 +779,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 red = (observation.read("red",lambda: red_layout(
                            frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))
                        if red_hint or (not drop_session.active and not verified_regular) else None)
+                if red_state.layout is not None:
+                    red = red_state.stabilize(frame,red,observation.image,_same_play_surface)
                 if red is not None or red_hint:
                     # A positive event signal beats stale regular and Word
                     # Drop latches. An incomplete lattice is not a green grid.
@@ -806,6 +809,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 build_path=build_wheel_path,lexicon=lexicon,entries=entries,
                                 wheel_cache=wheel_cache,
                             )
+                            red_candidate_sent = red_state.last_candidate_sent
                             made_progress = made_progress or progressed
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                             if not progressed:
@@ -1844,7 +1848,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 recovery_streak = 0 if made_progress or expected_next is not None else recovery_streak + 1
                 if not made_progress:
                     navigating = expected_next is not None
-                    delay = .12 if navigating or drop_candidate_sent else recovery_delay(recovery_streak)
+                    delay = .12 if navigating or drop_candidate_sent or red_candidate_sent else recovery_delay(recovery_streak)
                     if not navigating:
                         print(f"Recovery: fresh scan in {delay:g}s (F12 pauses; Esc exits).", flush=True)
                     try:

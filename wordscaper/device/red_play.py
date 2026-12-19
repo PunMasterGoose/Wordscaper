@@ -1,8 +1,8 @@
 """Play event crosswords with independent crimson-tile verification."""
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 import time
 import numpy as np
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 
 
@@ -17,6 +17,8 @@ class RedPlayState:
     scan: object = None
     rechecked: bool = False
     exhaustion_logged: bool = False
+    layout: object = None
+    last_candidate_sent: bool = False
 
     def reset(self):
         self.attempts.clear()
@@ -28,6 +30,17 @@ class RedPlayState:
         self.scan=None
         self.rechecked=False
         self.exhaustion_logged=False
+        self.layout=None
+        self.last_candidate_sent=False
+
+    def stabilize(self,frame,detected,image,same_surface):
+        if self.layout is not None and self.reference is not None and same_surface(
+                self.reference,image,self.wheel,None):
+            tracked,_=refresh_red_layout(frame,self.layout,detected)
+            if tracked is not None:
+                self.layout=tracked
+                return tracked
+        return detected
 
     def observe(self,layout,letters):
         identity=(letters,tuple(sorted((t.center,t.width) for t in layout.tiles.values())))
@@ -37,9 +50,18 @@ class RedPlayState:
             overlap=sum(any(abs(x-a)<=5 and abs(y-b)<=5 and abs(s-r)<=5
                             for (a,b),r in old_tiles) for (x,y),s in new_tiles)
             same=(old_letters==letters and overlap>=.70*max(len(old_tiles),len(new_tiles)))
+            if self.layout is layout and old_letters==letters:
+                # stabilize() already proved the retained topology on fresh pixels.
+                same=True
+            if self.layout is not None and self.layout is not layout:
+                if any(t.filled and any(not q.filled and
+                        max(abs(a-b) for a,b in zip(t.center,q.center))<=5
+                        for q in layout.tiles.values()) for t in self.layout.tiles.values()):
+                    same=False
             if not same:
                 self.reset()
         self.identity=identity
+        self.layout=layout
 
     def diagnostics(self):
         return {
@@ -50,6 +72,7 @@ class RedPlayState:
             "attempts":dict(self.attempts),
             "confirmed":sorted(self.confirmed),
             "independent_wheel_recheck":self.rechecked,
+            "retained_tiles":len(self.layout.tiles) if self.layout is not None else 0,
         }
 
 
@@ -69,9 +92,15 @@ def _pending(state):
     # Complete the first pass before repeating any word; a legal fallback
     # can make progress even when the fixture's OCR pattern was incorrect.
     choices=state.scan.primary+state.scan.recovery
+    def rank(c):
+        # Trust strong slot or catalog matches; a full-wheel recovery
+        # precedes weak short-word guesses and one-letter-mismatch words.
+        bucket=0 if c.preferred and not c.recovery else (
+            1 if c.pattern=="full-wheel" else (2 if not c.recovery else 3))
+        return state.attempts.get(c.word,0),bucket
     return sorted((c for c in choices if c.word not in state.confirmed
                    and state.attempts.get(c.word,0)<(1 if c.recovery else 2)),
-                  key=lambda c:(state.attempts.get(c.word,0),c.recovery))
+                  key=rank)
 
 
 def _wheel_order(wheel):
@@ -82,6 +111,7 @@ def _wheel_order(wheel):
 def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                        to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None):
     """Try constrained or catalog/dictionary recovery words, verify real progress."""
+    state.last_candidate_sent=False
     if all(t.filled for t in layout.tiles.values()):
         return False,frame
     image=to_bgr(frame)
@@ -112,8 +142,10 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         state.rechecked=True
         guard()
         fresh=native.capture()
-        current=red_layout(fresh,tesseract_cmd=tesseract_cmd)
-        if current is None or not same_surface(image,to_bgr(fresh),wheel,None):
+        if not same_surface(image,to_bgr(fresh),wheel,None):
+            return False,fresh
+        current,_=refresh_red_layout(fresh,layout)
+        if current is None:
             return False,fresh
         revised=detect_wheel_letters(to_bgr(fresh),tesseract_cmd=tesseract_cmd,
                                      force_individual=True,require_ring=True)
@@ -129,6 +161,8 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                 return False,fresh
         # A new tile observation can recover a transient OCR miss without
         # clearing the per-board word attempt history.
+        layout=current
+        state.layout=current
         state.scan=scan_red_candidates(fresh,current,wheel,lexicon,entries,tesseract_cmd)
         pending=_pending(state)
     if not pending:
@@ -142,23 +176,25 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     fresh=native.capture()
     if not same_surface(image,to_bgr(fresh),wheel,None):
         return False,fresh
-    # Verify the actual grid is still present and its physical cells haven't
-    # changed. Recovery is never allowed behind a dialog or on scenery.
-    current=red_layout(fresh,tesseract_cmd=tesseract_cmd)
+    # Recheck directly at the retained physical tile centers. A lost
+    # unrelated rectangle must not cancel a valid six-letter swipe.
+    current,faces=refresh_red_layout(fresh,layout)
     if current is None:
         return False,fresh
-    original_blanks=[t for t in layout.tiles.values() if not t.filled]
-    blanks=[t for t in original_blanks if not red_filled(fresh,t) and any(not q.filled and
-              max(abs(a-b) for a,b in zip(t.center,q.center))<=5
-              for q in current.tiles.values())]
-    if len(blanks)!=len(original_blanks):
+    state.layout=current
+    if any(not t.filled and current.tiles.get(c,t).filled for c,t in layout.tiles.items()):
+        state.last_signature=None
         return False,fresh
-    if not all(any(max(abs(a-b) for a,b in zip(t.center,q.center))<=5
-                   for q in blanks) for t in candidate.blanks):
+    blanks=[t for c,t in layout.tiles.items() if not t.filled and faces.get(c) is False]
+    # At least one target blank must still actually be visible. Verify
+    # changes only at observed pale faces, never at scenery or missing tiles.
+    if not any(max(abs(a-b) for a,b in zip(t.center,q.center))<=6
+               for t in candidate.blanks for q in blanks):
         return False,fresh
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}.",flush=True)
+    state.last_candidate_sent=True
     native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard)
     deadline=time.monotonic()+1.6
     latest=fresh
@@ -174,6 +210,11 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         changed={t.center for t in blanks if red_filled(latest,t)}
         if changed & previous:
             state.confirmed.add(candidate.word)
+            # Remember confirmed faces immediately; later animations can no
+            # longer temporarily turn them into fake unfilled slots.
+            stable=changed & previous
+            state.layout.tiles={c:replace(t,filled=True) if t.center in stable else t
+                                for c,t in state.layout.tiles.items()}
             state.last_signature=None
             state.rechecked=False
             print(f"Red crossword confirmed {candidate.word}; "

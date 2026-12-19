@@ -231,3 +231,80 @@ def test_blue_timer_requires_actual_digits():
     with patch.object(red,"resolve_tesseract_cmd",return_value="tesseract"), \
          patch.object(red,"_ocr",return_value="LEVEL"):
         assert not red.red_timer(im)
+
+
+def test_retained_layout_survives_missing_cells_and_recovers_larger_slot():
+    im,boxes=distant_columns_sample()
+    layout=red.red_layout(im,boxes=boxes)
+    longest=next(slot for slot in layout.slots if slot.length==6)
+    damaged=im.copy()
+    draw=ImageDraw.Draw(damaged)
+    missing=set(longest.cells[:2])
+    for c in missing:
+        t=layout.tiles[c]
+        draw.rectangle((t.x,t.y,t.x+t.width,t.y+t.height),fill=(175,76,54))
+    partial_tiles={c:t for c,t in layout.tiles.items() if c not in missing}
+    partial=red.GridLayout(layout.rows,layout.cols,partial_tiles,red.build_slots(partial_tiles))
+    retained,faces=red.refresh_red_layout(damaged,layout,partial)
+    assert len(retained.tiles)==26
+    assert longest in retained.slots
+    assert not missing & faces.keys()
+    expanded,faces=red.refresh_red_layout(im,partial,layout)
+    assert len(expanded.tiles)==26
+    assert sorted(s.length for s in expanded.slots)==[3,3,3,4,5,5,5,6]
+    # Neither same wheel nor remembered coordinates alone authorize a swipe.
+    blank=Image.new("RGB",im.size,(175,76,54))
+    assert red.refresh_red_layout(blank,layout)==(None,{})
+
+
+def test_benign_full_wheel_recovery_without_catalog_or_six_letter_slot():
+    from wordscaper.device.red_play import RedPlayState,_pending
+    im,boxes=distant_columns_sample()
+    layout=red.red_layout(im,boxes=boxes)
+    layout.slots=[s for s in layout.slots if s.length==3 and not any(layout.tiles[c].filled for c in s.cells)][:1]
+    assert layout.slots
+    lexicon=Lexicon(["BENIGN","GIN","INN","GEN","BIG"])
+    entries=[{"wheel":"BEGINN","answers":["BEGIN","BEING","INN","BINGE","NINE","BIN","BEG"]}]
+    last=layout.slots[0].cells[-1]
+    def read(frame,tile,cmd):
+        return "N" if tile.cell==last else None
+    with patch.object(red,"read_letter",side_effect=read):
+        scan=red.scan_red_candidates(im,layout,[SimpleNamespace(letter=c) for c in "BEGINN"],lexicon,entries,"tesseract")
+    assert scan.patterns==("__N",)
+    assert any(c.word=="BENIGN" and c.pattern=="full-wheel" for c in scan.recovery)
+    state=RedPlayState(scan=scan,attempts={"INN":1},confirmed={"BIN"})
+    assert _pending(state)[0].word=="BENIGN"
+
+
+def test_red_preflight_uses_visible_faces_not_perfect_rectangle_rescan():
+    from wordscaper.device import red_play
+    from wordscaper.vision.wheel import WheelLetter
+    import math
+    im,boxes=distant_columns_sample()
+    layout=red.red_layout(im,boxes=boxes)
+    target=next(s for s in layout.slots if s.length==6)
+    blanks=tuple(layout.tiles[c] for c in target.cells if not layout.tiles[c].filled)
+    fresh=im.copy()
+    draw=ImageDraw.Draw(fresh)
+    hidden=blanks[0]
+    draw.rectangle((hidden.x,hidden.y,hidden.x+hidden.width,hidden.y+hidden.height),fill=(175,76,54))
+    completed=im.copy()
+    draw=ImageDraw.Draw(completed)
+    for t in blanks:
+        draw.rectangle((t.x,t.y,t.x+t.width-1,t.y+t.height-1),fill=(201,2,61))
+    wheel=[WheelLetter(c,round(360+150*math.cos(i*math.tau/6))-20,
+                       round(1150+150*math.sin(i*math.tau/6))-40,40,80)
+           for i,c in enumerate("BEGINN")]
+    native=Mock()
+    native.capture.return_value=fresh
+    native.capture_fresh.side_effect=[completed,completed.copy()]
+    scan=red.RedScan("BEGINN",("__N_G_",),[red.RedCandidate("BENIGN",blanks,"__N_G_")],[])
+    state=red_play.RedPlayState()
+    with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
+         patch.object(red_play,"scan_red_candidates",return_value=scan):
+        progressed,_=red_play.play_red_crossword(native,im,layout,state,guard=lambda:None,
+            tesseract_cmd="tesseract",to_bgr=np.asarray,same_surface=lambda *a:True,
+            build_path=lambda w,wh:w,lexicon=Lexicon(["BENIGN"]),entries=[])
+    assert progressed and state.last_candidate_sent
+    assert "BENIGN" in state.confirmed
+    native.swipe_points.assert_called_once()

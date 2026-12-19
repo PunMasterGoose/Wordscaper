@@ -4,7 +4,7 @@ Completed tiles are red with white letters, hints are black on pale tiles.
 Disconnected completed words are legitimate in this mode.
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import numpy as np
 from PIL import Image
@@ -245,6 +245,81 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     return GridLayout(len(rows),len(cols),tiles,slots)
 
 
+def red_tile_faces(frame,layout):
+    """Independently sample the actual faces at a previously measured grid.
+
+    A missing/occluded tile is unknown, not a deleted cell or a blank.
+    """
+    a=np.asarray(frame.convert("RGB"))
+    faces={}
+    for cell,t in layout.tiles.items():
+        x,y=t.center
+        if _red_face(a,x,y,t.width):
+            faces[cell]=True
+        elif _pale(a,x,y,t.width):
+            faces[cell]=False
+    return faces
+
+
+def refresh_red_layout(frame,known,detected=None):
+    """Retain measured topology only with substantial live face evidence.
+
+    The caller separately validates the wheel. Missing cells stay in the
+    geometry through a reward animation; a new board cannot inherit old
+    filled cells. Newly detected aligned cells may extend the lattice.
+    Return (layout, directly visible faces), or (None,{}) on lost identity.
+    """
+    faces=red_tile_faces(frame,known)
+    if len(faces)<max(4,int(np.ceil(.65*len(known.tiles)))):
+        return None,{}
+    if any(known.tiles[c].filled and not value for c,value in faces.items()):
+        return None,{}
+    tiles={c:replace(t,filled=t.filled or faces.get(c,False))
+           for c,t in known.tiles.items()}
+    if detected is not None:
+        # Measured rows/columns may have different numerical origins
+        # after a crop. Align by physical centers and fitted tile pitch.
+        old=list(tiles.values())
+        new=list(detected.tiles.values())
+        overlap=sum(any(max(abs(t.center[0]-q.center[0]),abs(t.center[1]-q.center[1]))<=6
+                        and abs(t.width-q.width)<=max(6,t.width*.12) for q in old)
+                    for t in new)
+        if overlap>=max(3,int(np.ceil(.75*min(len(old),len(new))))):
+            ax=np.array([t.cell.col for t in old],dtype=float)
+            ay=np.array([t.cell.row for t in old],dtype=float)
+            xs=np.array([t.center[0] for t in old],dtype=float)
+            ys=np.array([t.center[1] for t in old],dtype=float)
+            def axis(indices,coords):
+                if np.ptp(indices)==0:
+                    return None
+                pitch,origin=np.linalg.lstsq(
+                    np.column_stack((indices,np.ones(len(indices)))),coords,rcond=None)[0]
+                return float(pitch),float(origin)
+            gx,gy=axis(ax,xs),axis(ay,ys)
+            if gx is None and gy is not None:
+                gx=(gy[0],float(xs[0]-ax[0]*gy[0]))
+            if gy is None and gx is not None:
+                gy=(gx[0],float(ys[0]-ay[0]*gx[0]))
+            if gx is not None and gy is not None and min(gx[0],gy[0])>0:
+                px,ox=gx;py,oy=gy
+                for t in new:
+                    x,y=t.center
+                    col,row=round((x-ox)/px),round((y-oy)/py)
+                    if not (0<=row<known.rows and 0<=col<known.cols
+                            and abs(x-ox-col*px)<=6 and abs(y-oy-row*py)<=6
+                            and abs(t.width-old[0].width)<=max(6,old[0].width*.12)):
+                        continue
+                    c=Cell(row,col)
+                    if c not in tiles:
+                        tiles[c]=replace(t,cell=c)
+                        faces[c]=t.filled
+    slots=[slot for slot in build_slots(tiles) if slot.length>=3]
+    used={c for slot in slots for c in slot.cells}
+    tiles={c:t for c,t in tiles.items() if c in used}
+    return GridLayout(known.rows,known.cols,tiles,slots),{c:v for c,v in faces.items() if c in tiles}
+
+
+
 def _glyph_image(ink):
     yy,xx=np.nonzero(ink)
     if not len(yy):
@@ -332,6 +407,7 @@ class RedCandidate:
     blanks: tuple
     pattern: str
     recovery: bool = False
+    preferred: bool = False
 
 
 @dataclass
@@ -402,7 +478,7 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
         for word in matches:
             priority=(not (known and len(matches)==1), word not in exact, -known, len(matches),
                       -n, -frequency[word], word)
-            candidate=RedCandidate(word,blanks,pattern)
+            candidate=RedCandidate(word,blanks,pattern,preferred=bool((known and len(matches)==1) or word in exact))
             if word not in primary or priority<primary[word][0]:
                 primary[word]=(priority,candidate)
         for word in near:
@@ -420,6 +496,15 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
             priority=(False,0,-frequency[word],-len(word),word)
             if word not in recovery:
                 recovery[word]=(priority,RedCandidate(word,all_blanks,"?",True))
+    # Event variants may have an extra anagram absent from the regular
+    # catalog. A fragmented long slot can masquerade as a short one.
+    # Try a bounded set of actual full-wheel dictionary words ahead of
+    # arbitrary one-letter-mismatch guesses, on the same verified board.
+    if all_blanks and len(letters)>=5:
+        anagrams=set(lexicon.candidates(letters,len(letters)))-completed-set(primary)
+        for word in sorted(anagrams,key=lambda w:(-frequency[w],w))[:8]:
+            recovery[word]=((-1,0,-frequency[word],-len(word),word),
+                           RedCandidate(word,all_blanks,"full-wheel",True))
     # Limit speculative near-pattern trials; a persistent failed list
     # should not turn into an unbounded dictionary sweep.
     ranked_primary=[c for _,c in sorted(primary.values(),key=lambda p:p[0])]
