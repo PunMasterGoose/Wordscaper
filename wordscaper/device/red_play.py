@@ -51,6 +51,24 @@ class RedPlayState:
                 self.reference,image,self.wheel,None):
             tracked,_=refresh_red_layout(frame,self.layout,detected)
             if tracked is not None:
+                # Early scans can lock onto scenery. The incremental tracker
+                # only adds cells, so a phantom slot can otherwise live forever.
+                # After a blocked preflight, prefer an independently measured
+                # grid if it preserves the real red crossings. Swipe preflight
+                # still rechecks wheel and target faces on a separate capture.
+                if (detected is not None and (self.wait_reason or
+                        all(t.filled for t in tracked.tiles.values()))
+                        and any(not t.filled for t in detected.tiles.values())):
+                    old = [t for t in tracked.tiles.values() if t.filled]
+                    new = [t for t in detected.tiles.values() if t.filled]
+                    overlap = sum(any(max(abs(x-a), abs(y-b)) <= 6
+                                      for a,b in (t.center for t in new))
+                                  for x,y in (t.center for t in old))
+                    if overlap >= max(3, .8*len(old)):
+                        tracked = detected
+                        self.last_signature = None
+                        self.wait_reason = None
+                        print("Red crossword: rebuilt grid from visible crossings.", flush=True)
                 self.layout=tracked
                 return tracked
         return detected

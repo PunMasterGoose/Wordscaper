@@ -396,3 +396,37 @@ def test_red_cache_tracks_physical_centers_even_with_identical_pixels():
     moved, same_pixels = _signature(frame, layout)
     assert np.array_equal(pixels, same_pixels)
     assert moved != original
+
+
+def test_level_152_rebuild_drops_stale_slots_without_losing_attempts():
+    from wordscaper.device.red_play import RedPlayState
+    from wordscaper.models import Cell, Tile, build_slots
+    im = Image.new("RGB", (720, 1561), (45, 70, 92))
+    draw = ImageDraw.Draw(im)
+    rows = ("....._.REDS...", "....RIDE..E...", "....._.E.DEER.",
+            "....REEDS...E.", "........E.RIDS", "...DESIRE.I..E",
+            "...R....D.DIRE", "...I.........R", "RIDES.RESIDE..", "...S..........")
+    for i,row in enumerate(rows):
+        for j,ch in enumerate(row):
+            if ch == ".":
+                continue
+            x,y = 21+49*j,291+49*i
+            draw.rounded_rectangle((x,y,x+44,y+44), 4,
+                fill="white" if ch=="_" else (195,1,3),
+                outline="black" if ch=="_" else None, width=2)
+    fresh = red.red_layout(im, timed=False)
+    assert sum(not t.filled for t in fresh.tiles.values()) == 2
+    tiles = dict(fresh.tiles)
+    for col in range(3):
+        c = Cell(0,col)
+        tiles[c] = Tile(c,21+49*col,242,44,44)
+    stale = replace(fresh, tiles=tiles, slots=build_slots(tiles))
+    state = RedPlayState(reference=np.asarray(im), confirmed={"RESIDE"}, attempts={"EIDERS":1})
+    state.observe(stale, "DEEIRS")
+    state.wait(im, "no visible target")
+    rebuilt = state.stabilize(im,fresh,np.asarray(im),lambda *a:True)
+    state.observe(rebuilt, "DEEIRS")
+    assert rebuilt is fresh
+    assert state.confirmed == {"RESIDE"} and state.attempts == {"EIDERS":1}
+    open_slots = [s for s in rebuilt.slots if any(not rebuilt.tiles[c].filled for c in s.cells)]
+    assert [s.length for s in open_slots] == [4]
