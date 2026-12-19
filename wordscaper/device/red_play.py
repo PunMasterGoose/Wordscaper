@@ -195,7 +195,8 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}.",flush=True)
     state.last_candidate_sent=True
-    native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard)
+    native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
+                        fast=not candidate.recovery and state.attempts[candidate.word] == 1)
     deadline=time.monotonic()+1.6
     latest=fresh
     previous=set()

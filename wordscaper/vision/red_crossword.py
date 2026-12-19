@@ -3,7 +3,7 @@
 Completed tiles are red with white letters, hints are black on pale tiles.
 Disconnected completed words are legitimate in this mode.
 """
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, replace
 import re
 import numpy as np
@@ -387,6 +387,10 @@ def _template_letter(frame,tile,templates):
     return None
 
 
+# Exact binary masks only. Never reuse a failed read or a changed hint.
+_ink_cache = OrderedDict()
+
+
 def read_letter(frame,tile,cmd):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
@@ -399,8 +403,15 @@ def read_letter(frame,tile,cmd):
     yy,xx=np.nonzero(ink)
     if xx.max()-xx.min() < .24*(yy.max()-yy.min()):
         return "I"
+    key=(cmd,ink.shape,np.packbits(ink).tobytes())
+    if key in _ink_cache:
+        _ink_cache.move_to_end(key)
+        return _ink_cache[key]
     value=_ocr(ink,cmd,psm=10)
     if len(value)==1 and value.isascii() and value.isalpha():
+        _ink_cache[key]=value
+        if len(_ink_cache)>256:
+            _ink_cache.popitem(last=False)
         return value
     return None
 

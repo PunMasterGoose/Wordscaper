@@ -1710,7 +1710,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     attempted_words[word] = attempted_words.get(word, 0) + 1
                     geometry_history.merge(before_bgr,wheel,board_anchors(layout),
                                            verified_words,attempted_words,_same_play_surface)
-                native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop))
+                native.swipe_points(before, path, guard=lambda: hotkeys.guard(stop),
+                                    fast=perpetual and attempted_words.get(word) == 1)
 
                 after, verification = wait_for_any_slot_confirmation(
                     native,

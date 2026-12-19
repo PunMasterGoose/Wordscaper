@@ -443,7 +443,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.attempted.add(word)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
-        native.swipe_points(before,build_path(word,wheel),guard=guard)
+        native.swipe_points(before,build_path(word,wheel),guard=guard,
+                            fast=state.attempts[word] == 1)
         deadline = time.monotonic()+(2.0 if len(words-state.confirmed) == 1 else 1.4)
         latest = before
         previous = None

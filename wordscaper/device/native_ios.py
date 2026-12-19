@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import os
 import socket
 import threading
 import time
@@ -39,6 +40,7 @@ class NativeIOS(_TransportNativeIOS):
         guard=lambda: None,
         duration=None,
         start_hold=0.14,
+        fast=False,
     ):
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
@@ -52,10 +54,16 @@ class NativeIOS(_TransportNativeIOS):
         steps_per_segment = [max(2, min(5, round(distance / 48))) for distance in distances]
         total_steps = sum(steps_per_segment)
         total_duration = duration if duration is not None else max(0.42, min(0.70, 0.14 * (len(points) - 1)))
+        # Keep every movement sample and both endpoint holds. Only the
+        # first attempt uses a shorter drag and overlaps settling with capture.
+        fast = fast and duration is None and os.getenv("WORDSCAPER_CLASSIC") != "1"
+        if fast:
+            total_duration *= .80
         delay = max(0.015, total_duration / max(1, total_steps))
         current = normalized[0]
         started = False
-        print("Native word swipe: " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
+        mode = "fast" if fast else "classic"
+        print(f"Native word swipe ({mode}): " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
         try:
             guard()
             self.send(current, self.start_event)
@@ -92,7 +100,7 @@ class NativeIOS(_TransportNativeIOS):
         else:
             if started:
                 self.send(current, self.end_event)
-            time.sleep(0.18)
+            time.sleep(.08 if fast else .18)
 
 
 class Hotkeys:
