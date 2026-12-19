@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import re
 import numpy as np
 from PIL import Image
+from wordscaper.solver.answer_bank import catalog_frequencies, entries_for_wheel
 from wordscaper.models import Cell, Tile, GridLayout, build_slots
 from wordscaper.vision.results import _ocr
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
@@ -428,14 +429,9 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
     cmd=resolve_tesseract_cmd(cmd,required=False)
     letters="".join(sorted(g.letter.upper() for g in wheel))
     inventory=Counter(letters)
-    exact=set()
-    frequency=Counter()
-    for e in entries:
-        words=[w.upper() for w in e.get("answers",[])
-               if not (Counter(w.upper())-inventory)]
-        frequency.update(words)
-        if "".join(sorted(str(e.get("wheel","")).upper()))==letters:
-            exact.update(words)
+    frequency=catalog_frequencies(entries, letters)
+    exact={w.upper() for e in entries_for_wheel(entries, letters)
+           for w in e.get("answers",[]) if not (Counter(w.upper())-inventory)}
     observed={}
     templates=_wheel_templates(frame,wheel)
     completed=set()

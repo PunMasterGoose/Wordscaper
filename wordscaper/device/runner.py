@@ -15,7 +15,7 @@ import pytesseract
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.observation import FrameObservation
 from wordscaper.vision.grid import detect_grid
@@ -680,7 +680,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     # Do not re-enter the same daily special after it has been completed.
     drop_entry_blocked = getattr(args, "_drop_entry_blocked", False)
     first_scan = True
-    drop_frequencies = Counter(w.upper() for entry in entries for w in entry["answers"])
+    drop_frequencies = catalog_frequencies(entries)
     recovery_streak = 0
     attempted_words = {}
 
@@ -1517,7 +1517,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             if report.get("answer_bank_match"):
                 matched = report["answer_bank_match"]
                 print(
-                    f"Matched verified answer set: Level {matched.get('level')} "
+                    f"Matched verified answer set: "
+                    f"{'Level '+str(matched['level']) if matched.get('level') is not None else 'levels '+str(matched.get('possible_levels', []))} "
                     f"({matched.get('pack')}).",
                     flush=True,
                 )
@@ -1630,8 +1631,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 if unresolved:
                     if matched_bank is None:
                         candidates = [
-                            entry.get("level") for entry in load_answer_bank(bank_path)
-                            if sorted(entry.get("wheel", "").upper()) == sorted(report["letters"])
+                            entry.get("level") for entry in entries_for_wheel(entries, report["letters"])
                         ]
                         reason = (f"Wheel found for levels {candidates}, but layout or letters differ."
                                   if candidates else "No entry for this wheel in the loaded file.")
@@ -1768,7 +1768,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     solutions = _record_fill(
                         layout, solutions, word, verification["matched_slot_ids"]
                     )
-                    time.sleep(.45)
+                    time.sleep(.30)
                     hotkeys.guard(stop)
                     if solutions:
                         filled_words = completed_slot_words(layout)

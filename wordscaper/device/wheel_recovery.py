@@ -11,7 +11,7 @@ from wordscaper.device.bank_first import (
     board_anchors, complete_wheel, same_identity, changed_wheel_labels,
     stable_new_squares, visible_green_squares,
 )
-from wordscaper.solver.answer_bank import completed_slot_words
+from wordscaper.solver.answer_bank import completed_slot_words, entries_for_wheel, entries_for_level
 from wordscaper.vision.wheel import detect_wheel_letters
 
 
@@ -19,8 +19,7 @@ def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies):
     """Use catalog/patterns as ordering hints, never as proof of completion."""
     letters = "".join(sorted(letters.upper()))
     available = Counter(letters)
-    known = {word.upper() for entry in entries
-             if "".join(sorted(str(entry.get("wheel","")).upper())) == letters
+    known = {word.upper() for entry in entries_for_wheel(entries, letters)
              for word in entry.get("answers",[])
              if 2 <= len(word) <= len(letters) and not (Counter(word.upper())-available)}
     # Include two-letter words only when the actual scan/catalog suggests them.
@@ -158,7 +157,7 @@ def recheck_recovery_wheel(state,image,entries,lexicon,frequencies,*,tesseract_c
     new_letters = "".join(sorted(g.letter for g in aligned))
     if not all((g.confidence or 0) >= 55 for g in aligned):
         return False
-    known = any(e.get("level") == state.level and e.get("wheel") == new_letters for e in entries)
+    known = any(e.get("wheel") == new_letters for e in entries_for_level(entries, state.level))
     if not known:
         try:
             normal = detect_wheel_letters(image,tesseract_cmd=tesseract_cmd)

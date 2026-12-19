@@ -11,16 +11,15 @@ import numpy as np
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.grid import detect_grid
-from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words
+from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words, entries_for_level
 
 
 def exact_catalog_entry(entries, level, wheel):
     if level is None or not wheel:
         return None
     letters = Counter(g.letter for g in wheel)
-    matches = [entry for entry in entries
-               if entry.get("level") == level
-               and Counter(str(entry.get("wheel", "")).upper()) == letters
+    matches = [entry for entry in entries_for_level(entries, level)
+               if Counter(str(entry.get("wheel", "")).upper()) == letters
                and entry.get("answers")
                and all(len(w) >= 3 and not (Counter(w.upper())-letters)
                        for w in entry["answers"])]
@@ -335,7 +334,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         # must still independently agree with the catalog.
         level = opened_level if opened_level is not None else heading_level
         layout = observed_layout
-        if level is not None and not any(e.get("level") == level for e in entries):
+        if level is not None and not entries_for_level(entries, level):
             return False,False,frame
         wheel = (observed_wheel if observed_wheel is not None else
                  observe("wheel.strict", lambda: detect_wheel_letters(
@@ -397,7 +396,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                     # Anchor-based green checks still prove each individual word.
                     state.anchors = anchors
                     if not header_good:
-                        count = entry.get("tile_count", "?")
+                        count = entry.get("tile_count") or "?"
                         print(f"Bank-first: Level {level} exact wheel {letters} and "
                               f"{layout.occupied_count}/{count} visible tiles; "
                               "using physical board anchors.",flush=True)

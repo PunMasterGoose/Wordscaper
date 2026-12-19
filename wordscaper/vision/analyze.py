@@ -17,7 +17,7 @@ from wordscaper.vision.filled import read_filled_tile_letters
 from wordscaper.vision.annotate import save_debug_image
 from wordscaper.solver.csp import SolveResult, solve_crossword, solve_with_ocr_recovery
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, match_answer_bank, near_catalog_entry
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, match_answer_bank, near_catalog_entry, entries_for_wheel, entries_for_level
 
 
 def _restore_left_column(layout, expected):
@@ -85,9 +85,7 @@ def _recover_extra_tile(layout, letters, level, bank_path, active, max_solutions
                         *, image=None, verified=()):
     """Repair an exact known board after ordinary solving fails."""
     repairs = []
-    for puzzle in load_answer_bank(bank_path):
-        if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
-            continue
+    for puzzle in entries_for_wheel(load_answer_bank(bank_path), letters):
         # Level OCR can read 18 as 10. Require independent completed words
         # and a measured missing column before overriding a bad number.
         anchored = len(completed_slot_words(layout) & set(puzzle["answers"])) >= 2
@@ -232,9 +230,7 @@ def _project_known_slots(layout, letters, level, path, active, limit, *, image=N
         all(layout.tiles[c].filled for c in slot.cells) for slot in layout.slots
     ) >= 2
     matches = []
-    for puzzle in load_answer_bank(path):
-        if "".join(sorted(puzzle.get("wheel", "").upper())) != letters:
-            continue
+    for puzzle in entries_for_wheel(load_answer_bank(path), letters):
         same_active = active and active.get("id") == puzzle.get("id")
         cells = {Cell(*rc) for rc in puzzle.get("occupied_cells", [])}
         if len(cells) <= len(layout.tiles):
@@ -371,8 +367,13 @@ def _repair_catalog_scan(layout, wheel, level, path, limit, *, image=None):
                 and c in (owners[0].cells[0], owners[0].cells[-1])):
             spurs.append(c)
     repairs = []
-    for entry in load_answer_bank(path):
-        if not entry.get("catalog"):
+    entries = load_answer_bank(path)
+    # A wrong wheel can only be corrected when the observed level agrees.
+    candidates = list(entries_for_wheel(entries, letters))
+    if level is not None:
+        candidates.extend(e for e in entries_for_level(entries, level) if e.get("wheel") != letters)
+    for entry in candidates:
+        if not entry.get("catalog") or entry.get("tile_count") is None:
             continue
         surplus = layout.occupied_count - entry["tile_count"]
         if surplus not in (0, 1, 2) or surplus > len(spurs):
@@ -437,8 +438,8 @@ def _catalog_wheel_mismatch(layout, letters, level, path):
         return None
     observed = Counter(letters)
     candidates = []
-    for entry in load_answer_bank(path):
-        if (not entry.get("catalog") or entry.get("level") != level
+    for entry in entries_for_level(load_answer_bank(path), level):
+        if (not entry.get("catalog") or entry.get("tile_count") is None
                 or abs(layout.occupied_count - entry["tile_count"]) > 2
                 or abs(len(layout.slots) - len(entry["answers"])) > 1):
             continue

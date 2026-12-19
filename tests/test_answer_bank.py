@@ -476,7 +476,7 @@ def test_catalog_levels_and_letter_multiplicities():
     from wordscaper.solver.answer_bank import load_answer_bank
 
     entries = load_answer_bank(Path("data/wordscapes_answers.json"))
-    assert set(range(1, 2017)) <= {entry["level"] for entry in entries}
+    assert set(range(1, 5001)) <= {entry["level"] for entry in entries}
     assert len({entry["id"] for entry in entries}) == len(entries)
     for entry in entries:
         words = entry["answers"]
@@ -485,8 +485,11 @@ def test_catalog_levels_and_letter_multiplicities():
         for word in words:
             assert word.isalpha() and word.isupper()
             assert not (Counter(word) - Counter(entry["wheel"]))
-        if entry.get("catalog"):
+        if entry.get("catalog") and entry.get("tile_count") is not None:
             assert max(map(len, words)) <= entry["tile_count"] <= sum(map(len, words))
+        elif entry.get("catalog"):
+            # Bulk word lists do not provide a verified occupied tile count.
+            assert "puzzlegamemaster.com" in entry["source"]
 
 
 def test_level_20_catalog_requires_consistent_crossings():
@@ -692,3 +695,4 @@ def test_level_25_a_for_w_repaired_by_exact_catalog_crossings():
     cropped = GridLayout(7,6,tiles,build_slots(tiles))
     assert _catalog_wheel_mismatch(cropped,"AEEKS",25,path) is not None
     assert _repair_catalog_wheel(cropped,wheel,hint,path,100) is None
+

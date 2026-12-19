@@ -211,3 +211,41 @@ Generate synthetic examples with Pillow 10.1+ using
 generic mock screens, pixel annotations and YOLO labels. Negative examples
 have empty label files. The detector uses OCR and contrast checks directly.
 It does not require a model download or training.
+
+### Offline answer catalog and perpetual play
+
+The catalog covers numbered levels 1–5000. Run continuously with:
+
+```powershell
+py -m wordscaper.cli ios --dictionary data/enable1.txt --max-words 0
+```
+
+F12 pauses/resumes; Esc exits. Existing hand-verified entries and measured
+catalog tile counts are retained. Newly sourced rows may have a null tile
+count: those rows provide answer words, not evidence for repairing grid
+geometry. Exact level + wheel matches still require fresh visual confirmation
+for each word. An independent full crossword match requires every slot and
+crossing to agree. Actual game variants, removed words and optional words can
+vary; the live board and bounded recovery remain authoritative.
+
+Source notes: individual tile counts and wheel letters are from
+[Wordscapes Answer](https://wordscapesanswer.com/). Word-list-only rows use
+[Puzzle Game Master's public level lists](https://www.puzzlegamemaster.com/wordscapes-answers-all-levels/),
+with wheel multiplicities and word-length counts checked against the
+[Pop / SolvingWordscapes level metrics dataset](https://www.solvingwordscapes.com/wordscapes-level-dataset/)
+(CC BY 4.0). Only factual answer words and numeric identifiers/counts are stored;
+no game artwork or grid layouts are copied. Individual reference variants may
+still differ from your version of the game.
+
+To fetch any missing rows or refresh a specific word-list-only range with
+individual published pages, stop the bot first, then use:
+
+```powershell
+py scripts/import_answer_bank.py --from-level 2017 --through 5000 --verify-counts
+```
+
+This is optional and may take a while. The importer rate-limits public page
+requests, rejects invalid wheel multiplicities, checkpoints progress, and
+never replaces an existing counted or hand-verified entry. A direct
+per-level lookup and a wheel index keep catalog lookup times independent of
+total database size. Swipe hold times and confirmation requirements are unchanged.

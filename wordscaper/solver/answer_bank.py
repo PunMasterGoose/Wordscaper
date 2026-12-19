@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from functools import lru_cache
 
@@ -20,6 +20,61 @@ def completed_slot_words(layout: GridLayout) -> set[str]:
     return completed
 
 
+def wheel_key(letters):
+    return "".join(sorted(str(letters).upper()))
+
+
+class IndexedAnswerBank(list):
+    """Read-only catalog snapshot with indexed wheels, levels and vocabulary.
+
+    The loader caches the snapshot by file timestamp/size. Keep normal list
+    iteration and concatenation for diagnostics/tests, but do not mutate it.
+    """
+
+    def __init__(self, entries):
+        super().__init__(entries)
+        by_wheel, by_level = defaultdict(list), defaultdict(list)
+        for entry in self:
+            by_wheel[wheel_key(entry.get("wheel", ""))].append(entry)
+            by_level[entry.get("level")].append(entry)
+        self.by_wheel = {w: tuple(items) for w, items in by_wheel.items()}
+        self.by_level = {n: tuple(items) for n, items in by_level.items()}
+        self.frequencies = Counter(w.upper() for e in self for w in e.get("answers", ()))
+        self.vocabulary = Lexicon(list(self.frequencies))
+
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("Answer bank is a read-only snapshot")
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _immutable
+    append = extend = insert = pop = clear = remove = reverse = sort = _immutable
+
+
+def entries_for_wheel(entries, letters):
+    key = wheel_key(letters)
+    if isinstance(entries, IndexedAnswerBank):
+        return entries.by_wheel.get(key, ())
+    return tuple(e for e in entries if wheel_key(e.get("wheel", "")) == key)
+
+
+def entries_for_level(entries, level):
+    if isinstance(entries, IndexedAnswerBank):
+        return entries.by_level.get(level, ())
+    return tuple(e for e in entries if e.get("level") == level)
+
+
+def catalog_frequencies(entries, letters=None):
+    """Count answer occurrences, optionally restricting to a usable wheel."""
+    if isinstance(entries, IndexedAnswerBank):
+        if letters is None:
+            return entries.frequencies.copy()
+        return Counter({word: entries.frequencies[word]
+                        for n in range(2, len(letters)+1)
+                        for word in entries.vocabulary.candidates(letters, n)})
+    available = Counter(letters.upper()) if letters is not None else None
+    return Counter(w.upper() for e in entries for w in e.get("answers", ())
+                   if available is None or not (Counter(w.upper()) - available))
+
+
 def load_answer_bank(path: str | Path | None) -> list[dict]:
     if path is None:
         return []
@@ -27,7 +82,7 @@ def load_answer_bank(path: str | Path | None) -> list[dict]:
     if not file_path.exists():
         return []
     stat = file_path.stat()
-    return list(_read_bank(file_path.resolve(), stat.st_mtime_ns, stat.st_size))
+    return _read_bank(file_path.resolve(), stat.st_mtime_ns, stat.st_size)
 
 
 @lru_cache(maxsize=4)
@@ -45,10 +100,11 @@ def _read_bank(file_path, modified, size):
             "level": level, "pack": pack, "wheel": wheel,
             "tile_count": count, "answers": answers,
             "slot_lengths": sorted(map(len, answers)),
-            "source": f"https://wordscapesanswer.com/level-{level}/",
+            "source": (f"https://wordscapesanswer.com/level-{level}/" if count is not None
+                       else f"https://www.puzzlegamemaster.com/wordscapes-answers-level-{(level-1)//1000*1000+1}/"),
             "catalog": True,
         })
-    return tuple(entries)
+    return IndexedAnswerBank(entries)
 
 
 def near_catalog_entry(entries, letters, layout, level=None):
@@ -59,13 +115,14 @@ def near_catalog_entry(entries, letters, layout, level=None):
     This is a hint for verified recovery, never proof of a completed word.
     """
     wheel = "".join(sorted(letters.upper()))
-    matches = [entry for entry in entries
-               if entry.get("catalog") and entry.get("wheel") == wheel
+    matches = [entry for entry in entries_for_wheel(entries, wheel)
+               if entry.get("catalog")
                and (level is None or entry.get("level") == level)]
     if len(matches) != 1:
         return None
     entry = matches[0]
-    if (abs(layout.occupied_count - entry["tile_count"]) > 2
+    if (entry.get("tile_count") is None
+            or abs(layout.occupied_count - entry["tile_count"]) > 2
             or abs(len(layout.slots) - len(entry["answers"])) > 1):
         return None
     if level is None:
@@ -116,11 +173,7 @@ def match_answer_bank(
     matches = []
     alternatives = []
 
-    for puzzle in load_answer_bank(path):
-        puzzle_wheel = "".join(sorted(str(puzzle.get("wheel", "")).upper()))
-        if puzzle_wheel != wheel:
-            continue
-
+    for puzzle in entries_for_wheel(load_answer_bank(path), wheel):
         answers = [str(word).upper() for word in puzzle.get("answers", [])]
         if not answers:
             continue
@@ -128,8 +181,13 @@ def match_answer_bank(
         if puzzle.get("catalog"):
             # Numbers can be misread and level orders vary across versions.
             # Require a complete assignment using every listed answer once.
+            # Bulk answer references without a published occupied count may
+            # guide strict full-board solving, but never infer missing/extra
+            # tiles or become a near match based on an invented count.
+            count = puzzle.get("tile_count")
             if (puzzle["slot_lengths"] != slot_lengths
-                    or puzzle["tile_count"] != layout.occupied_count
+                    or (count is not None and count != layout.occupied_count)
+                    or (count is None and {c for slot in layout.slots for c in slot.cells} != set(layout.tiles))
                     or not filled_words <= set(answers)):
                 continue
             trial = solve_crossword(layout, wheel, Lexicon(answers), max_solutions=1)
@@ -194,5 +252,14 @@ def match_answer_bank(
     if len(answer_sets) != 1:
         return None
     _, puzzle, answers, remaining = best[0]
-    return _match_payload(puzzle, answers, remaining)
+    payload = _match_payload(puzzle, answers, remaining)
+    # Repeated puzzles exist at different level numbers. The words can be
+    # proved by the board, but the number cannot; don't predict the wrong
+    # next level solely from an otherwise identical answer set.
+    levels = {item[1].get("level") for item in best}
+    if len(levels) > 1:
+        payload["level"] = None
+        payload["pack"] = None
+        payload["possible_levels"] = sorted(n for n in levels if isinstance(n,int))
+    return payload
 
