@@ -9,9 +9,28 @@ import cv2
 import numpy as np
 
 from wordscaper.vision.level import detect_level
+from wordscaper.vision.red_crossword import red_boxes, red_layout, _red
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.grid import detect_grid
 from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words, entries_for_level
+
+
+def _event_boxes(frame, bgr):
+    """Cheap color prefilter followed by the router's square detector."""
+    h,w = bgr.shape[:2]
+    sample = bgr[round(.13*h):round(.60*h):5, ::5, ::-1]
+    if not sample.size or _red(sample).mean() < .002:
+        return []
+    return red_boxes(frame)
+
+
+def _event_ready(frame, previous, boxes):
+    if len(previous) < 3 or len(boxes) < 3:
+        return False
+    stable = sum(any(abs(x-a) <= size*.14 and abs(y-b) <= size*.14
+                     and abs(size-side) <= size*.18 for a,b,side,_ in previous)
+                 for x,y,size,_ in boxes)
+    return stable >= 3 and red_layout(frame, boxes, timed=False) is not None
 
 
 def exact_catalog_entry(entries, level, wheel):
@@ -433,6 +452,11 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         while True:
             guard()
             image = to_bgr(before)
+            # A delayed event animation may finish between submissions.
+            boxes = _event_boxes(before,image)
+            if len(boxes) >= 3 and red_layout(before,boxes,timed=False) is not None:
+                print("Bank-first: red board visible before swipe; returning to event detection.",flush=True)
+                return True,progress,before
             before_green = visible_green_squares(state,image) if state.anchors else None
             if same_identity(state,reference,image,same_surface,squares=before_green):
                 break
@@ -455,6 +479,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         previous = None
         accepted = False
         next_completion_probe = 0.0
+        prior_boxes = []
         while time.monotonic() < deadline:
             guard()
             fresh = native.capture_fresh(latest,timeout=.30)
@@ -463,6 +488,15 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 continue
             latest = fresh
             current = to_bgr(fresh)
+            # Blank event boards can enter catalog play. Stop the green
+            # queue immediately once two frames prove a red grid. The
+            # board advanced, but the submitted word is still unverified.
+            boxes = _event_boxes(fresh,current)
+            if _event_ready(fresh,prior_boxes,boxes):
+                print(f"Bank-first: red board after {word} in "
+                      f"{time.perf_counter()-verify_start:.2f}s; switching to event solver.",flush=True)
+                return True,True,fresh
+            prior_boxes = boxes
             squares = visible_green_squares(state,current)
             if not same_identity(state,reference,current,same_surface,squares=squares,verifying=True):
                 if time.monotonic() >= next_completion_probe:

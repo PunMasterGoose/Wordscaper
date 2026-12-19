@@ -516,6 +516,19 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     return None
 
 
+def _entrance_stable(first,second):
+    if first.size != second.size:
+        return False
+    w,h = first.size
+    for top,bottom in ((.14,.57),(.62,.89)):
+        rect = (round(.15*w),round(top*h),round(.85*w),round(bottom*h))
+        a,b = (np.asarray(f.crop(rect).convert("L").resize((96,80)),dtype=np.int16)
+               for f in (first,second))
+        if np.mean(np.abs(a-b)>22) > .025:
+            return False
+    return True
+
+
 def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None,
                           already_scanned=False):
     """Tap a recognized level button once and wait for its label to vanish."""
@@ -558,10 +571,23 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         if np.mean(cv2.absdiff(original, patch)) < 8:
             continue
         if detect_level_button(image, tesseract_cmd=tesseract_cmd) is None:
-            # Give the crossword entrance animation time to settle.
-            time.sleep(0.22)
+            # Avoid building anchors mid-animation. Compare only the grid
+            # and wheel, ignoring timer changes and moving header artwork.
+            time.sleep(.22)
             guard()
-            return native.capture(), current.level
+            last = native.capture()
+            until = time.monotonic()+.50
+            while time.monotonic() < until:
+                guard()
+                newer = native.capture_fresh(last,timeout=.09)
+                if newer is None:
+                    break
+                stable = _entrance_stable(last,newer)
+                last = newer
+                if stable:
+                    break
+                time.sleep(.045)
+            return last, current.level
     raise ValueError(f"LEVEL {current.level} did not open after one tap; not tapping again.")
 
 
