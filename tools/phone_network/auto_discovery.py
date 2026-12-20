@@ -4,7 +4,8 @@ Never installs software, creates pairing records, changes network settings,
 scans IP ranges, or grants access to an entire subnet.
 """
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import ipaddress
 import json
 import os
@@ -23,6 +24,14 @@ class Candidate:
     name: str
     pc_ip: str
     phone_ip: str
+    identity: str | None = field(default=None, compare=False, repr=False)
+
+
+def device_key(kind, identifier):
+    """Local pseudonymous stable identifier; never store trust records or raw UDIDs."""
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    return hashlib.sha256(f"{kind}:{identifier}".encode()).hexdigest()
 
 
 def private_address(value, networks=RFC1918):
@@ -81,11 +90,11 @@ def _iphone_info(lockdown):
             info.get("UniqueDeviceID") or lockdown.udid)
 
 
-def _candidate(name, address, source_lookup):
+def _candidate(name, address, source_lookup, identity=None):
     phone = private_address(address)
     pc = source_lookup(phone) if phone else None
     pc = private_address(pc) if pc else None
-    return Candidate(name, pc, phone) if pc and phone and pc != phone else None
+    return Candidate(name, pc, phone, identity) if pc and phone and pc != phone else None
 
 
 async def discover_mobdev2(get_lockdowns, browse, create_lockdown, source_lookup):
@@ -98,7 +107,7 @@ async def discover_mobdev2(get_lockdowns, browse, create_lockdown, source_lookup
             if not info:
                 continue
             name, identifier = info
-            candidate = _candidate(name, address, source_lookup)
+            candidate = _candidate(name, address, source_lookup, device_key("lockdown", identifier))
             if candidate:
                 found.append(candidate)
             elif identifier and ":" in address:
@@ -115,7 +124,7 @@ async def discover_mobdev2(get_lockdowns, browse, create_lockdown, source_lookup
                          if any(a.ip.split("%", 1)[0] == ipv6 for a in service.addresses)
                          for a in service.addresses if private_address(a.ip)}
             for address in sorted(addresses)[:8]:
-                candidate = _candidate(name, address, source_lookup)
+                candidate = _candidate(name, address, source_lookup, device_key("lockdown", identifier))
                 if not candidate:
                     continue
                 try:
@@ -143,7 +152,8 @@ async def discover_remote(get_services, source_lookup):
                 continue
             info = (service.handshake_info or {}).get("peerDeviceInfo", {})
             name = str(info.get("name") or info.get("deviceName") or "Remote-paired iPhone")
-            candidate = _candidate(name, service.hostname, source_lookup)
+            candidate = _candidate(name, service.hostname, source_lookup,
+                                   device_key("remote", getattr(service, "remote_identifier", None)))
             if candidate:
                 found.append(candidate)
     finally:
@@ -218,7 +228,7 @@ def tailnet_candidates_from_status(status):
             phone = private_address(value, (TAILNET_RANGE,))
             if phone and phone != local[0]:
                 found.append(Candidate(str(peer.get("HostName") or peer.get("DNSName") or "iOS device"),
-                                       local[0], phone))
+                                       local[0], phone, device_key("tailnet", peer.get("ID"))))
     if not found:
         raise ValueError("No online iOS device belonging to your Tailscale login was found.")
     return found
@@ -256,6 +266,24 @@ def choose_candidate(candidates, input_fn=input, output=print):
     return choices[choice - 1]
 
 
-def discover(tailnet=False):
-    candidates = tailnet_candidates() if tailnet else asyncio.run(lan_candidates())
+def discover_candidates(tailnet=False):
+    return tailnet_candidates() if tailnet else asyncio.run(lan_candidates())
+
+
+def match_device(candidates, identity, expected_bind=None):
+    if not identity:
+        raise ValueError("No verified device identity was saved.")
+    found = [c for c in candidates if c.identity == identity]
+    if expected_bind is not None:
+        found = [c for c in found if c.pc_ip == expected_bind]
+    unique = {(c.pc_ip, c.phone_ip): c for c in found}
+    if len(unique) != 1:
+        raise ValueError("Saved phone/address not uniquely reachable; rediscover manually.")
+    return next(iter(unique.values()))
+
+
+def discover(tailnet=False, expected=None, expected_bind=None):
+    candidates = discover_candidates(tailnet)
+    if expected is not None:
+        return match_device(candidates, expected, expected_bind)
     return choose_candidate(candidates)

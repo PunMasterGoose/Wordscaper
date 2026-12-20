@@ -146,6 +146,84 @@ responses. `--cache-size 0` disables it. Status may be up to one second behind. 
 to on unless `--start-off` is supplied. Run one server at a time; separate instances
 require separate `--state-dir` values specified before the subcommand.
 
+## Windows dashboard and system tray (optional)
+
+The dashboard uses the same listener and local status/control files as the CLI.
+It does not install a service, change DNS/firewall rules, install VPNs, or modify
+the Wordscaper gameplay process. Install the optional UI dependencies yourself
+if you want the tray:
+
+```powershell
+py -m pip install -r tools/phone_network/requirements-gui.txt
+py tools/phone_network/dashboard.py
+```
+
+After the first launch you can double-click `tools\phone_network\PhoneNetwork.bat`.
+The Tk dashboard works without the tray dependency, although the window then
+cannot hide to the tray. If the batch launcher opens nothing, use the PowerShell
+command to see the error.
+
+- If a compatible CLI listener is already running, the dashboard attaches to
+  its status; no restart is necessary to see counters or toggle filtering.
+  An older listener cannot be stopped by the dashboard; restore phone DNS and
+  use Ctrl+C in the original terminal instead.
+- Start a new listener by choosing LAN or Tailscale, selecting the managed list,
+  and clicking Start listener. The selected device must be discovered and
+  reauthenticated against its stable local identity before binding. If the
+  managed list has not been downloaded yet, use Update list first.
+- The dashboard shows live aggregate counts for the phone, the PC test traffic,
+  active rule count, refresh status and the DNS address. No query log is stored.
+  Test DNS checks UDP and TCP; Pause 2 min and Turn filtering on/off leave
+  normal forwarding available.
+- Close the window to hide it in the Windows notification area. Even Close
+  dashboard only leaves the independent DNS listener running. Stop listener
+  explicitly requests confirmation that all dependent devices' prior DNS
+  settings have been restored. A CLI equivalent is
+  `py tools/phone_network/adblock.py stop --dns-restored`. The listener uses
+  a per-state-directory lock and an instance-specific stop request to avoid
+  stopping a replacement server or opening duplicate listeners.
+- Launch dashboard at sign-in is an explicit current-user Windows Run registry
+  entry, not a service or an administrator task. You can uncheck it to remove
+  the entry. Start last verified listener at sign-in is a separate opt-in;
+  it only starts the previously selected paired device at the same PC address.
+  No discovery result can silently select a different device. Leave both
+  boxes unchecked until the on-demand listener is reliable.
+
+### Automatic reconnection
+
+The dashboard can enable `--reconnect` for a new auto-discovered listener.
+Every two minutes, the server re-verifies the selected device using existing
+trust records (or stable Tailscale identity), without starting a screen stream.
+If the **phone** address changes but the PC address stays the same, it replaces
+the old authorized IP on both DNS protocols. It never adds a subnet-wide rule.
+If discovery is temporarily unavailable, it retains the previous IP permission
+and reports the problem rather than dropping phone connectivity. If the
+**PC** address changes, the dashboard warns and reports the new address; the
+phone still needs its DNS setting updated manually. The listener cannot
+automatically change iOS DNS settings or Windows firewall rules. If a firewall
+rule was limited to the old phone address, update it manually after confirming
+the new one.
+
+While the dashboard is running and auto-reconnect is enabled, an unexpectedly
+exiting dashboard-owned listener is retried at most twice (after 30 and 60
+seconds), using the same saved device and PC address. A deliberate clean stop
+is not restarted. Closing the dashboard ends dashboard-owned restart monitoring
+but not the listener's own phone re-verification or list refresh.
+
+The address-based authorization is not per-query authentication; DHCP
+reservations are still recommended for a trusted LAN. The Windows tray,
+sign-in behavior, network address changes and cellular transport require
+physical-device testing. Headless automated tests cover the core command,
+locking, lifecycle, startup command and reconnection logic.
+
+### Cellular connection
+
+Choose Tailscale in the dashboard instead of LAN when Tailscale is already
+installed and connected on both devices. Start and test the DNS listener first.
+Follow the private VPN setup section below for any Tailscale DNS changes.
+The application will not log you in, install Tailscale, change the tailnet's
+DNS or start a VPN session by itself.
+
 ## Optional: maintained ad-and-tracker blocklist
 
 The default seven built-in rules remain unchanged. To opt into

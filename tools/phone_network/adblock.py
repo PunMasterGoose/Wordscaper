@@ -24,8 +24,9 @@ import dns.query
 import dns.rcode
 import dns.rdataclass
 import dns.rdatatype
-from auto_discovery import (discover, tailscale_executable, RFC1918,
-                            TAILNET_RANGE)
+from auto_discovery import (discover, discover_candidates, match_device,
+                            tailscale_executable, RFC1918, TAILNET_RANGE)
+from local_control import exclusive_lock, live_status
 import managed_list
 
 DEFAULT_STATE = Path.home() / ".phone-network"
@@ -331,6 +332,8 @@ class TCPServer(RestrictedServer, socketserver.TCPServer):
 
 class UDPHandler(socketserver.BaseRequestHandler):
     def handle(self):
+        if not self.server.verify_request(self.request, self.client_address):
+            return
         wire, sock = self.request
         result = self.server.engine.answer(wire, source=self.server.source_group(self.client_address))
         if result is not None:
@@ -351,6 +354,8 @@ class TCPHandler(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(5)
         for _ in range(20):
+            if not self.server.verify_request(self.request, self.client_address):
+                return
             prefix = read_exact(self.request, 2)
             if prefix is None:
                 return
@@ -359,6 +364,8 @@ class TCPHandler(socketserver.BaseRequestHandler):
                 return
             wire = read_exact(self.request, length)
             if wire is None:
+                return
+            if not self.server.verify_request(self.request, self.client_address):
                 return
             reply = self.server.engine.answer(wire, tcp=True,
                                               source=self.server.source_group(self.client_address))
@@ -376,7 +383,13 @@ def prepare_serve_args(args):
         print("Discovering your existing trusted " +
               ("Tailscale iOS devices..." if args.tailnet else "Wi-Fi iPhone pairing..."),
               flush=True)
-        candidate = discover(tailnet=args.tailnet)
+        key = getattr(args, "device_key", None)
+        expected_bind = getattr(args, "expect_bind", None)
+        if expected_bind and not key:
+            raise ValueError("--expect-bind requires --device-key")
+        candidate = (discover(tailnet=args.tailnet, expected=key, expected_bind=expected_bind)
+                     if key else discover(tailnet=args.tailnet))
+        args.selected_identity = candidate.identity
         args.bind = candidate.pc_ip
         args.client = [candidate.phone_ip, candidate.pc_ip]
         args.port = 53 if args.port is None else args.port
@@ -384,6 +397,8 @@ def prepare_serve_args(args):
         if args.port != 53:
             print("Nonstandard test port: do not configure the iPhone to use this DNS listener.")
     else:
+        if getattr(args, "reconnect", False) or getattr(args, "device_key", None) or getattr(args, "expect_bind", None):
+            raise ValueError("Device selection and reconnection require --auto")
         args.bind = args.bind or "127.0.0.1"
         args.port = DEFAULT_PORT if args.port is None else args.port
     return args
@@ -447,7 +462,50 @@ def managed_refresh_worker(state, hours, stop, results):
             results.put(result)
 
 
+def reconnect_worker(identity, bind, tailnet, interval, stop, results):
+    """Rediscover only the selected previously authenticated identity."""
+    while not stop.wait(interval):
+        try:
+            candidate = match_device(discover_candidates(tailnet), identity)
+            if candidate.pc_ip != bind:
+                result = {"state": "pc_address_changed", "new_bind": candidate.pc_ip}
+            else:
+                result = {"state": "verified", "phone": candidate.phone_ip}
+        except Exception:
+            result = {"state": "discovery_unavailable"}
+        if not stop.is_set():
+            results.put(result)
+
+
+def apply_reconnection(result, bind, clients, servers, tailnet):
+    """Replace, never extend, the previous permitted phone address."""
+    if result.get("state") != "verified":
+        return clients
+    phone = local_ip(result["phone"], tailnet)
+    if phone == bind:
+        raise ValueError("Discovered phone address equals PC listener.")
+    updated = [phone, bind]
+    for server in servers:
+        server.clients = frozenset(updated)
+    return updated
+
+
+def request_shutdown(state):
+    status = read_json(state / "status.json", {})
+    if not live_status(status) or not status.get("instance_id"):
+        raise ValueError("No compatible live listener; stop the original terminal manually if needed.")
+    atomic_json(state / "stop.json", {"instance_id": status["instance_id"]})
+
+
 def serve(args):
+    # A second process must not overwrite controls/heartbeat for the first.
+    with exclusive_lock(args.state_dir / "listener.lock"):
+        if live_status(read_json(args.state_dir / "status.json", {})):
+            raise ValueError("A listener is already running in this state directory.")
+        return _serve(args)
+
+
+def _serve(args):
     args = prepare_serve_args(args)
     bind = local_ip(args.bind, args.tailnet)
     clients = [local_ip(s, args.tailnet) for s in args.client]
@@ -460,6 +518,8 @@ def serve(args):
     if args.tailnet:
         verify_tailnet_bind(bind)
     clients = clients or [bind]
+    if args.reconnect and not getattr(args, "selected_identity", None):
+        raise ValueError("Automatic reconnection requires a stable verified device identity.")
     if args.refresh_hours is not None and not args.managed_list:
         raise ValueError("--refresh-hours requires --managed-list")
     hours = (24 if args.managed_list else 0) if args.refresh_hours is None else args.refresh_hours
@@ -476,6 +536,7 @@ def serve(args):
                     managed_metadata=metadata)
     # Both sockets must be available before publishing service state.
     with UDPServer((bind, args.port), UDPHandler) as udp, TCPServer((bind, args.port), TCPHandler) as tcp:
+        instance_id = uuid.uuid4().hex
         for server in (udp, tcp):
             server.configure(engine, clients, auto=args.auto)
         atomic_json(args.state_dir / "control.json",
@@ -493,14 +554,32 @@ def serve(args):
               flush=True)
         stop_refresh = threading.Event()
         refresh_results = queue.Queue()
+        reconnect_results = queue.Queue()
+        connection = {"state": "monitoring" if args.reconnect else "not_monitored"}
         last_refresh = None
         if hours:
             threading.Thread(target=managed_refresh_worker,
                              args=(args.state_dir, hours, stop_refresh, refresh_results),
                              daemon=True).start()
+        if args.reconnect:
+            threading.Thread(target=reconnect_worker,
+                             args=(args.selected_identity, bind, args.tailnet, 120,
+                                   stop_refresh, reconnect_results), daemon=True).start()
         try:
             status_error = False
             while True:
+                if read_json(args.state_dir / "stop.json", {}).get("instance_id") == instance_id:
+                    break
+                try:
+                    result = reconnect_results.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    try:
+                        clients = apply_reconnection(result, bind, clients, (udp, tcp), args.tailnet)
+                        connection = result
+                    except ValueError:
+                        connection = {"state": "discovery_unavailable"}
                 requested = read_json(args.state_dir / "reload.json", {}).get("id")
                 if requested and requested != reload_id:
                     reload_id = requested
@@ -520,6 +599,7 @@ def serve(args):
                 try:
                     atomic_json(args.state_dir / "status.json",
                                 {**engine.snapshot(), "running": True, "updated_unix": time.time(),
+                                 "instance_id": instance_id, "connection": connection,
                                  "bind": bind, "port": args.port, "clients": clients,
                                  "refresh_hours": hours, "last_managed_refresh": last_refresh,
                                  "transport": "tailnet" if args.tailnet else "local"})
@@ -548,6 +628,10 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("serve")
     run.add_argument("--auto", action="store_true", help="Discover an already trusted phone; use port 53 by default")
+    run.add_argument("--reconnect", action="store_true",
+                     help="Periodically reverify the same phone and update its allowed IP")
+    run.add_argument("--device-key", help=argparse.SUPPRESS)
+    run.add_argument("--expect-bind", help=argparse.SUPPRESS)
     run.add_argument("--bind", help="Manual local bind (default: 127.0.0.1)")
     run.add_argument("--port", type=int, help="DNS port (default: 10553; auto: 53)")
     run.add_argument("--client", action="append", default=[])
@@ -567,6 +651,8 @@ def main():
     sub.add_parser("status")
     sub.add_parser("reload", help="Reload the configured rule files without stopping DNS")
     sub.add_parser("update-list", help="Download and validate HaGeZi LIGHT; reload a running managed listener")
+    stop = sub.add_parser("stop", help="Stop the listener only after restoring dependent devices' DNS")
+    stop.add_argument("--dns-restored", action="store_true", required=True)
     check = sub.add_parser("check", help="Check ordinary and filtered DNS over UDP and TCP")
     check.add_argument("--auto", action="store_true", help="Check the current listener without entering its address")
     check.add_argument("--server", help="Manual DNS address (default: 127.0.0.1)")
@@ -601,6 +687,9 @@ def main():
             print(json.dumps(data, indent=2))
         elif args.command == "reload":
             request_rule_reload(args.state_dir)
+        elif args.command == "stop":
+            request_shutdown(args.state_dir)
+            print("Listener shutdown requested.")
         elif args.command == "update-list":
             print("Downloading HaGeZi Multi LIGHT over HTTPS...", flush=True)
             metadata = managed_list.refresh(args.state_dir)
