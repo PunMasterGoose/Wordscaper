@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
     ios = sub.add_parser("ios", help="connect to an iPhone over USB or paired Wi-Fi and play the live puzzle")
+    ios.add_argument("--no-phone-network", action="store_true",
+                     help="skip the optional shared Phone Network DNS preflight")
     ios.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
     ios.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     ios.add_argument("--max-solutions", type=int, default=100)
@@ -44,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ios":
+        from wordscaper.phone_network_bridge import preflight
+        if not preflight(skip=args.no_phone_network):
+            return 2
         from wordscaper.device.native_ios import run_native
         run_native(args)
         return 0

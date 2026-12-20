@@ -458,3 +458,39 @@ DNS tests use a mocked external upstream and real local UDP/TCP sockets. Auto
 discovery tests use simulated pairings, network routes and Tailscale status.
 The wireless option tests exercise explicit transport selection and compatibility
 checks. A live iPhone/Windows test is still required.
+
+## Share DNS with puzzle bots (opt-in)
+
+Open the Phone Network dashboard in the updated Wordscaper checkout:
+
+```powershell
+py tools/phone_network/dashboard.py
+```
+
+For a separate Tailscale configuration, open the dashboard using its existing
+`--state-dir "$HOME/.phone-network-tailnet"`. Select the desired trusted
+transport, start the listener once, and use **Test DNS**. Set the phone's DNS
+using the existing setup instructions, then verify that the phone request
+counters increase. Only after that, enable **Start DNS with puzzle bots**.
+
+The checkbox registers one shared configuration for your Windows user.
+Launch Wordscaper, Word Search Explorer, or Word Association Assistant
+normally. When integration is enabled, their live entry points reuse a
+matching listener or start the saved listener if it is offline. They test
+UDP/TCP DNS, and refuse to proceed on a failed preflight. Concurrent bot
+startups serialize; the existing listener lock also prevents duplicate servers.
+An already-running paused/off filter is not silently re-enabled. Starting a
+new listener uses its normal saved startup configuration (filter enabled).
+Stopping a bot never stops DNS. No phone DNS, firewall, VPN, or pairing
+settings are changed by the integration.
+
+A successful PC check confirms local resolver reachability, not that the phone
+is currently routing DNS through it. Recheck the **iPhone DNS requests**
+counters in the dashboard. Tailscale/remote connectivity still requires an
+independent phone-side test. An offline PC cannot serve DNS.
+
+Uncheck **Start DNS with puzzle bots** to disable only the integration.
+Use `--no-phone-network` on the live bot command to bypass its preflight for a
+single launch, only after verifying the phone has working DNS independently.
+If the Wordscaper checkout is moved, reopen its dashboard and enable the
+checkbox again. Restore previous phone DNS before stopping the listener.

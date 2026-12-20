@@ -14,6 +14,7 @@ import webbrowser
 
 from adblock import DEFAULT_STATE, atomic_json, read_json
 from auto_discovery import discover_candidates
+from bot_config import bot_start_enabled, set_bot_start
 from dashboard_core import (confirmed_stop, listener_status, log_tail, run_cli, saved_setup,
                             set_mode, spawn_listener)
 from local_control import exclusive_lock, startup_command, startup_enabled, set_startup
@@ -34,8 +35,8 @@ class Dashboard:
         self.tray_title = None
         self.status = {}
         self.root.title("Phone Network")
-        self.root.geometry("720x660")
-        self.root.minsize(620, 590)
+        self.root.geometry("720x710")
+        self.root.minsize(620, 640)
         self.root.configure(bg="#f0f3f7")
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
         self.build()
@@ -132,6 +133,12 @@ class Dashboard:
         if not self.startup_value or os.name != "nt":
             self.launch_box.state(["disabled"])
             self.auto_box.state(["disabled"])
+
+        bots = ttk.LabelFrame(body, text="Puzzle bot integration")
+        bots.pack(fill="x", pady=(10, 0))
+        self.start_with_bots = tk.BooleanVar(value=bot_start_enabled(self.state))
+        ttk.Checkbutton(bots, text="Start DNS with puzzle bots",
+                        variable=self.start_with_bots, command=self.change_bot_start).pack(anchor="w")
 
         self.notice = tk.StringVar(value="")
         ttk.Label(body, textvariable=self.notice, wraplength=650).pack(anchor="w", pady=10)
@@ -412,6 +419,23 @@ class Dashboard:
         except OSError as exc:
             self.start_at_login.set(not enabled)
             self.prefs["start_listener_at_login"] = not enabled
+            self.notice.set(str(exc))
+
+    def change_bot_start(self):
+        enabled = self.start_with_bots.get()
+        if enabled and not messagebox.askyesno("Share Phone Network with bots",
+                "Let puzzle bots reuse or start the saved DNS listener and test it before play? "
+                "This replaces any previous bot integration configuration. "
+                "Phone DNS settings are not changed. Restore DNS before stopping the listener.",
+                parent=self.root):
+            self.start_with_bots.set(bot_start_enabled(self.state))
+            return
+        try:
+            set_bot_start(self.state, enabled, self.prefs.get("last_setup"))
+            self.notice.set("Puzzle bot integration enabled." if enabled else
+                            "Puzzle bot integration disabled; listener unchanged.")
+        except (OSError, ValueError) as exc:
+            self.start_with_bots.set(bot_start_enabled(self.state))
             self.notice.set(str(exc))
 
     def tailnet_help(self):
