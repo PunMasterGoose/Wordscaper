@@ -23,6 +23,8 @@ import dns.query
 import dns.rcode
 import dns.rdataclass
 import dns.rdatatype
+from auto_discovery import (discover, tailscale_executable, RFC1918,
+                            TAILNET_RANGE)
 
 DEFAULT_STATE = Path.home() / ".phone-network"
 # Avoid UDP 5353 (mDNS/Bonjour), which can be reserved on Windows.
@@ -30,9 +32,6 @@ DEFAULT_PORT = 10553
 DEFAULT_BLOCK = frozenset(("doubleclick.net", "googlesyndication.com",
                            "googleadservices.com", "adnxs.com", "adform.net",
                            "adsrvr.org", "advertising.com"))
-RFC1918 = tuple(ipaddress.ip_network(n) for n in
-                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-TAILNET_RANGE = ipaddress.ip_network("100.64.0.0/10")
 
 
 def local_ip(value, tailnet=False):
@@ -49,7 +48,7 @@ def local_ip(value, tailnet=False):
 def verify_tailnet_bind(bind):
     """Reject arbitrary carrier-grade NAT addresses; bind only our Tailscale IP."""
     try:
-        result = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+        result = subprocess.run([tailscale_executable(), "ip", "-4"], capture_output=True,
                                 text=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Cannot verify the Tailscale adapter. Install/connect Tailscale "
@@ -346,7 +345,49 @@ class TCPHandler(socketserver.BaseRequestHandler):
             self.request.sendall(struct.pack("!H", len(reply)) + reply)
 
 
+def prepare_serve_args(args):
+    if args.auto:
+        if args.bind is not None or args.client:
+            raise ValueError("--auto cannot be combined with --bind or --client")
+        if args.port is not None and not 1 <= args.port <= 65535:
+            raise ValueError("Invalid DNS port")
+        print("Discovering your existing trusted " +
+              ("Tailscale iOS devices..." if args.tailnet else "Wi-Fi iPhone pairing..."),
+              flush=True)
+        candidate = discover(tailnet=args.tailnet)
+        args.bind = candidate.pc_ip
+        args.client = [candidate.phone_ip, candidate.pc_ip]
+        args.port = 53 if args.port is None else args.port
+        print(f"Selected {candidate.name}; PC DNS address: {args.bind}")
+        if args.port != 53:
+            print("Nonstandard test port: do not configure the iPhone to use this DNS listener.")
+    else:
+        args.bind = args.bind or "127.0.0.1"
+        args.port = DEFAULT_PORT if args.port is None else args.port
+    return args
+
+
+def prepare_check_args(args):
+    if args.auto:
+        if args.server is not None or args.port is not None or args.tailnet:
+            raise ValueError("--auto uses the live listener status; omit --server, --port, and --tailnet")
+        data = read_json(args.state_dir / "status.json", {})
+        if (not data.get("running") or time.time() - data.get("updated_unix", 0) > 5
+                or data.get("transport") not in ("local", "tailnet")
+                or not data.get("bind") or not isinstance(data.get("port"), int)
+                or not 1 <= data["port"] <= 65535):
+            raise ValueError("No fresh DNS listener status; start serve and wait for it to listen.")
+        args.server = data["bind"]
+        args.port = data["port"]
+        args.tailnet = data["transport"] == "tailnet"
+    else:
+        args.server = args.server or "127.0.0.1"
+        args.port = DEFAULT_PORT if args.port is None else args.port
+    return args
+
+
 def serve(args):
+    args = prepare_serve_args(args)
     bind = local_ip(args.bind, args.tailnet)
     clients = [local_ip(s, args.tailnet) for s in args.client]
     if not clients and not ipaddress.ip_address(bind).is_loopback:
@@ -377,8 +418,9 @@ def serve(args):
         workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (udp, tcp)]
         for worker in workers:
             worker.start()
-        print(f"DNS filter listening on {bind}:{args.port}; allowed: {', '.join(clients)}")
-        print("Keep this running while your phone uses it. Restore the previous DNS before stopping.")
+        print(f"DNS filter listening on {bind}:{args.port}; allowed: {', '.join(clients)}", flush=True)
+        print("Keep this running while your phone uses it. Restore the previous DNS before stopping.",
+              flush=True)
         try:
             status_error = False
             while True:
@@ -390,7 +432,7 @@ def serve(args):
                 try:
                     atomic_json(args.state_dir / "status.json",
                                 {**engine.snapshot(), "running": True, "updated_unix": time.time(),
-                                 "bind": bind, "port": args.port,
+                                 "bind": bind, "port": args.port, "clients": clients,
                                  "transport": "tailnet" if args.tailnet else "local"})
                     status_error = False
                 except OSError as exc:
@@ -415,8 +457,9 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE)
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("serve")
-    run.add_argument("--bind", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=DEFAULT_PORT)
+    run.add_argument("--auto", action="store_true", help="Discover an already trusted phone; use port 53 by default")
+    run.add_argument("--bind", help="Manual local bind (default: 127.0.0.1)")
+    run.add_argument("--port", type=int, help="DNS port (default: 10553; auto: 53)")
     run.add_argument("--client", action="append", default=[])
     run.add_argument("--tailnet", action="store_true", help="Opt in to a verified Tailscale IPv4 listener")
     run.add_argument("--blocklist", type=Path)
@@ -430,8 +473,9 @@ def main():
     sub.add_parser("status")
     sub.add_parser("reload", help="Reload the configured rule files without stopping DNS")
     check = sub.add_parser("check", help="Check ordinary and filtered DNS over UDP and TCP")
-    check.add_argument("--server", default="127.0.0.1")
-    check.add_argument("--port", type=int, default=DEFAULT_PORT)
+    check.add_argument("--auto", action="store_true", help="Check the current listener without entering its address")
+    check.add_argument("--server", help="Manual DNS address (default: 127.0.0.1)")
+    check.add_argument("--port", type=int, help="Manual DNS port (default: 10553)")
     check.add_argument("--tailnet", action="store_true")
     check.add_argument("--blocked-domain", default="doubleclick.net")
     check.add_argument("--connectivity-only", action="store_true",
@@ -441,6 +485,7 @@ def main():
         if args.command == "serve":
             serve(args)
         elif args.command == "check":
+            args = prepare_check_args(args)
             server = local_ip(args.server, args.tailnet)
             success = True
             cases = [("example.com", dns.rcode.NOERROR)]

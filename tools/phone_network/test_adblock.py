@@ -157,7 +157,8 @@ class DNSFilterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 local_ip(bad, tailnet=True)
         self.assertEqual(local_ip("100.90.10.20", tailnet=True), "100.90.10.20")
-        with patch("adblock.subprocess.run") as run:
+        with patch("adblock.tailscale_executable", return_value="tailscale"), \
+                patch("adblock.subprocess.run") as run:
             run.return_value.stdout = "100.90.10.20\n"
             verify_tailnet_bind("100.90.10.20")
             run.assert_called_once_with(["tailscale", "ip", "-4"], capture_output=True,
@@ -220,6 +221,10 @@ adblock.main()
             deadline = time.monotonic() + 5
             while not (self.state / "status.json").exists() and time.monotonic() < deadline:
                 time.sleep(.05)
+            result = command("check", "--auto")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("UDP example.com: NOERROR", result.stdout)
+            self.assertIn("TCP doubleclick.net: NXDOMAIN", result.stdout)
             def query(name):
                 return dns.query.udp(dns.message.make_query(name, "A"), "127.0.0.1",
                                      port=port, timeout=2).rcode()

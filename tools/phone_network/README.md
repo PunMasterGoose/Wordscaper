@@ -29,12 +29,39 @@ its DNS server still requires the standard DNS port 53 (see below).
 
 ## 2. Optional: use the filter from your iPhone
 
-Only on a trusted home LAN. Find your PC's private IPv4 with `ipconfig`, and the
-iPhone's current IPv4 under Settings > Wi-Fi > your network's information button.
-The PC can be on Ethernet if it is on the same LAN. Keep your PC awake. Prefer DHCP
-reservations on the router for both devices so their addresses stay stable.
+Only on a trusted home LAN. The PC can be on Ethernet if it is on the same LAN.
+Keep your PC awake and the iPhone awake during discovery. Stop the loopback test.
+For a previously paired iPhone with Wi-Fi device discovery enabled, run:
 
-Stop the loopback test. Substitute **your addresses** in these example commands:
+```powershell
+py tools/phone_network/adblock.py serve --auto
+```
+
+The tool uses the existing pymobiledevice3 pairing records, discovers the phone
+over Wi-Fi, and selects the PC's actual on-link private IPv4 via its route table.
+It does not scan IP ranges or create new pairings, and rejects link-local
+169.254.* addresses. Multiple eligible devices require numbered selection.
+It listens on port 53, restricted to the selected phone and the PC itself.
+In a second terminal:
+
+```powershell
+py tools/phone_network/adblock.py check --auto
+py tools/phone_network/adblock.py status
+```
+
+The check uses the server's current local status; there is no address to type in
+PowerShell. Both protocols must pass before testing the phone. If discovery
+fails, check that both devices are on the same trusted LAN and that trusted Wi-Fi
+pairing is enabled (see wireless transport experiment below). Discovery is not
+guaranteed on every network. No firewall, DNS, pairing, or VPN settings are
+modified automatically. The PC address printed by the listener is still needed
+for the one-time manual Wi-Fi DNS configuration in iOS, below. If addresses
+change, rediscover and check/update the DNS setting as needed; prefer DHCP
+reservations on your own router.
+
+Manual fallback: find your PC's private IPv4 with `ipconfig`, and the
+iPhone's current IPv4 under Settings > Wi-Fi > your network's information button.
+Substitute **your addresses** in these example commands:
 
 ```powershell
 $pc = "192.168.1.20"
@@ -49,12 +76,28 @@ if you don't need it for local testing.
 
 Do not bind a public address or forward port 53 through your router. On Windows,
 if the firewall blocks inbound traffic, add narrow rules in an elevated PowerShell
-on the trusted Private network only (replace the addresses again there). Do not
-allow an entire application through the public firewall.
+on the trusted Private network only. Do not allow an entire application through
+the public firewall. With the automatic LAN listener already running, these
+commands obtain its two addresses locally from status instead of requiring typing
+them. Inspect the output before approving the firewall commands:
 
 ```powershell
-$pc = "192.168.1.20"
-$phone = "192.168.1.30"
+$s = py tools/phone_network/adblock.py status | ConvertFrom-Json
+if (-not $s.running -or $s.port -ne 53 -or $s.transport -ne "local") {
+    throw "Start the automatic LAN listener on port 53 first."
+}
+$pc = $s.bind
+$phones = @($s.clients | Where-Object { $_ -ne $pc })
+if ($phones.Count -ne 1) { throw "Expected exactly one selected phone." }
+$phone = $phones[0]
+Write-Host "PC: $pc  Selected phone: $phone"
+```
+
+Only if the addresses and network are correct and the firewall rule is needed,
+use the following two commands. For manual setup substitute the addresses
+instead.
+
+```powershell
 New-NetFirewallRule -DisplayName "Phone Network DNS UDP" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53 -LocalAddress $pc -RemoteAddress $phone -Profile Private
 New-NetFirewallRule -DisplayName "Phone Network DNS TCP" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 53 -LocalAddress $pc -RemoteAddress $phone -Profile Private
 ```
@@ -135,7 +178,14 @@ runs the same DNS policy. It requires an existing, trusted Tailscale network
 by the Python program. The iPhone generally cannot use Luna VPN and Tailscale
 simultaneously. Keep the working setup until you are ready to test.
 
-1. First pass the loopback checks above. If you opt in to Tailscale, find the PC
+1. First pass the loopback checks above. If you opt in to Tailscale and already
+   have both devices connected, use `py tools/phone_network/adblock.py serve --auto --tailnet`
+   and `py tools/phone_network/adblock.py check --auto` in a second terminal.
+   This uses the local Tailscale CLI's device inventory and selects online iOS
+   peers with the same authenticated account, excluding shared and tagged peers.
+   Tailscale reports iOS devices, not necessarily iPhones, so verify the selected
+   device. Multiple candidates require selection. The CLI must be installed.
+   Alternatively, for manual setup, find the PC
    IPv4 with `tailscale ip -4` and the phone's own Tailscale IPv4 in its app.
    Use only the addresses belonging to your two devices. No router port forwarding.
 2. Run the filter on the verified Tailscale adapter (examples, substitute yours):
@@ -274,6 +324,7 @@ py -m unittest discover -s tools/phone_network -v
 py -m pytest tests/test_wifi_transport.py -q
 ```
 
-DNS tests use a mocked external upstream and real local UDP/TCP sockets. The
-wireless option tests exercise explicit transport selection and compatibility
+DNS tests use a mocked external upstream and real local UDP/TCP sockets. Auto
+discovery tests use simulated pairings, network routes and Tailscale status.
+The wireless option tests exercise explicit transport selection and compatibility
 checks. A live iPhone/Windows test is still required.
