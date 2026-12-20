@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import socketserver
 import struct
 import subprocess
@@ -25,6 +26,7 @@ import dns.rdataclass
 import dns.rdatatype
 from auto_discovery import (discover, tailscale_executable, RFC1918,
                             TAILNET_RANGE)
+import managed_list
 
 DEFAULT_STATE = Path.home() / ".phone-network"
 # Avoid UDP 5353 (mDNS/Bonjour), which can be reserved on Windows.
@@ -122,47 +124,62 @@ def read_json(path, default):
         return default
 
 
+def load_rule_sets(blocklist, allowlist, state, managed=False):
+    managed_rules, metadata = managed_list.load(state) if managed else (frozenset(), None)
+    return DEFAULT_BLOCK | rules(blocklist) | managed_rules, rules(allowlist), metadata
+
+
 class Filter:
-    def __init__(self, block, allow, state, forward, cache_size=2048, clock=time.monotonic):
+    def __init__(self, block, allow, state, forward, cache_size=2048, clock=time.monotonic,
+                 managed_metadata=None):
         self.block, self.allow, self.state, self.forward = block, allow, state, forward
         self.lock = threading.Lock()
         self.counts = Counter()
+        self.counts_by_source = {"pc": Counter(), "phone": Counter(), "remote": Counter()}
         self.last_request = None
         self.cache_size = cache_size
         self.clock = clock
         self.cache = OrderedDict()
         self.reload_result = None
+        self.managed_metadata = managed_metadata
 
     def enabled(self):
         setting = read_json(self.state / "control.json", {"mode": "off"})
         return setting.get("mode") == "on" or (
             setting.get("mode") == "pause" and time.time() >= setting.get("until", float("inf")))
 
-    def count(self, key):
+    def count(self, key, source=None):
         with self.lock:
             self.counts[key] += 1
+            if source in self.counts_by_source:
+                self.counts_by_source[source][key] += 1
             self.last_request = time.time()
 
     def snapshot(self):
         with self.lock:
             return {"filter_enabled": self.enabled(), "counts": dict(self.counts),
+                    "counts_by_source": {source: dict(counts)
+                                         for source, counts in self.counts_by_source.items()},
                     "last_request_unix": self.last_request,
                     "cache_entries": len(self.cache), "cache_capacity": self.cache_size,
                     "block_rules": len(self.block), "allow_rules": len(self.allow),
-                    "last_reload": self.reload_result}
+                    "last_reload": self.reload_result, "managed_list": self.managed_metadata}
 
-    def reload_rules(self, blocklist, allowlist, request_id):
+    def reload_rules(self, blocklist, allowlist, request_id, managed=False, record=True):
         # Parse both lists before replacing either. A failed reload keeps the old rules.
         try:
-            block, allow = DEFAULT_BLOCK | rules(blocklist), rules(allowlist)
+            block, allow, metadata = load_rule_sets(blocklist, allowlist, self.state, managed)
         except (ValueError, OSError, dns.exception.DNSException) as exc:
-            with self.lock:
-                self.reload_result = {"id": request_id, "ok": False, "error": str(exc)}
+            if record:
+                with self.lock:
+                    self.reload_result = {"id": request_id, "ok": False, "error": str(exc)}
             return False
         with self.lock:
             self.block, self.allow = block, allow
+            self.managed_metadata = metadata
             self.cache.clear()
-            self.reload_result = {"id": request_id, "ok": True}
+            if record:
+                self.reload_result = {"id": request_id, "ok": True}
         return True
 
     def cached(self, key):
@@ -208,11 +225,11 @@ class Filter:
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
 
-    def answer(self, wire, tcp=False):
+    def answer(self, wire, tcp=False, source=None):
         try:
             query = dns.message.from_wire(wire)
         except Exception:
-            self.count("invalid")
+            self.count("invalid", source)
             return None
         if query.flags & dns.flags.QR:
             return None
@@ -223,7 +240,7 @@ class Filter:
         if (query.opcode() != dns.opcode.QUERY or len(query.question) != 1
                 or query.question[0].rdclass != dns.rdataclass.IN):
             response.set_rcode(dns.rcode.REFUSED)
-            self.count("invalid")
+            self.count("invalid", source)
             return finish(response)
         question = query.question[0]
         name = question.name.to_text(omit_final_dot=True)
@@ -233,7 +250,7 @@ class Filter:
             # NXDOMAIN blocks every record type, including HTTPS/SVCB.
             # No synthetic address, redirect, or long negative TTL.
             response.set_rcode(dns.rcode.NXDOMAIN)
-            self.count("blocked")
+            self.count("blocked", source)
             return finish(response)
         try:
             # Rebuild query to avoid forwarding client IP metadata (e.g. ECS).
@@ -251,9 +268,9 @@ class Filter:
                     raise ValueError("Unexpected upstream response")
                 if cacheable:
                     self.remember(key, reply)
-                self.count("forwarded")
+                self.count("forwarded", source)
             else:
-                self.count("cache_hits")
+                self.count("cache_hits", source)
             reply.id = query.id
             reply.question = query.question
             if query.edns < 0:
@@ -263,7 +280,7 @@ class Filter:
             return finish(reply)
         except Exception:
             response.set_rcode(dns.rcode.SERVFAIL)
-            self.count("upstream_errors")
+            self.count("upstream_errors", source)
             return finish(response)
 
 
@@ -271,13 +288,17 @@ class RestrictedServer(socketserver.ThreadingMixIn):
     daemon_threads = True
     allow_reuse_address = False
 
-    def configure(self, engine, clients):
+    def configure(self, engine, clients, auto=False):
         self.engine = engine
         self.clients = frozenset(clients)
+        self.auto = auto
         self.capacity = threading.BoundedSemaphore(32)
 
     def verify_request(self, request, address):
         return address[0] in self.clients
+
+    def source_group(self, address):
+        return "pc" if address[0] == self.server_address[0] else ("phone" if self.auto else "remote")
 
     def process_request(self, request, address):
         if not self.capacity.acquire(blocking=False):
@@ -297,7 +318,7 @@ class RestrictedServer(socketserver.ThreadingMixIn):
 
     def handle_error(self, request, address):
         # Do not log client queries or arbitrary network payloads.
-        self.engine.count("transport_errors")
+        self.engine.count("transport_errors", self.source_group(address))
 
 
 class UDPServer(RestrictedServer, socketserver.UDPServer):
@@ -311,7 +332,7 @@ class TCPServer(RestrictedServer, socketserver.TCPServer):
 class UDPHandler(socketserver.BaseRequestHandler):
     def handle(self):
         wire, sock = self.request
-        result = self.server.engine.answer(wire)
+        result = self.server.engine.answer(wire, source=self.server.source_group(self.client_address))
         if result is not None:
             sock.sendto(result, self.client_address)
 
@@ -339,7 +360,8 @@ class TCPHandler(socketserver.BaseRequestHandler):
             wire = read_exact(self.request, length)
             if wire is None:
                 return
-            reply = self.server.engine.answer(wire, tcp=True)
+            reply = self.server.engine.answer(wire, tcp=True,
+                                              source=self.server.source_group(self.client_address))
             if reply is None:
                 return
             self.request.sendall(struct.pack("!H", len(reply)) + reply)
@@ -386,6 +408,45 @@ def prepare_check_args(args):
     return args
 
 
+def request_rule_reload(state):
+    status = read_json(state / "status.json", {})
+    if not status.get("running") or time.time() - status.get("updated_unix", 0) > 5:
+        raise ValueError("DNS service is not running in this state directory")
+    request_id = uuid.uuid4().hex
+    atomic_json(state / "reload.json", {"id": request_id})
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status = read_json(state / "status.json", {})
+        result = status.get("last_reload") or {}
+        if result.get("id") == request_id:
+            if not result.get("ok"):
+                raise ValueError("Reload rejected; previous rules kept: " + result.get("error", "unknown error"))
+            print(f"Rules reloaded: {status['block_rules']} blocked, {status['allow_rules']} allowed.")
+            return
+        time.sleep(0.2)
+    raise ValueError("No reload acknowledgement yet; inspect status before retrying")
+
+
+def managed_refresh_worker(state, hours, stop, results):
+    """Keep HTTP fetches off the DNS and status threads; only publish complete lists."""
+    interval = hours * 3600
+    try:
+        age = max(0, time.time() - (state / managed_list.FILE_NAME).stat().st_mtime)
+    except OSError:
+        age = interval
+    delay = max(0, interval - age)
+    while not stop.wait(delay):
+        try:
+            metadata = managed_list.refresh(state)
+            result = {"ok": True, **metadata, "updated_unix": time.time()}
+            delay = interval
+        except (OSError, ValueError) as exc:
+            result = {"ok": False, "error": str(exc), "updated_unix": time.time()}
+            delay = min(interval, 3600)  # retry later, never spin
+        if not stop.is_set():
+            results.put(result)
+
+
 def serve(args):
     args = prepare_serve_args(args)
     bind = local_ip(args.bind, args.tailnet)
@@ -399,18 +460,24 @@ def serve(args):
     if args.tailnet:
         verify_tailnet_bind(bind)
     clients = clients or [bind]
-    block = DEFAULT_BLOCK | rules(args.blocklist)
-    allow = rules(args.allowlist)
+    if args.refresh_hours is not None and not args.managed_list:
+        raise ValueError("--refresh-hours requires --managed-list")
+    hours = (24 if args.managed_list else 0) if args.refresh_hours is None else args.refresh_hours
+    if not 0 <= hours <= 168:
+        raise ValueError("Refresh interval must be 0 (disabled) to 168 hours")
+    block, allow, metadata = load_rule_sets(args.blocklist, args.allowlist,
+                                           args.state_dir, args.managed_list)
     def upstream(query):
         # TLS certificate verification is on. No system DNS bootstrap required.
         # Explicit upstream: the PC sends unblocked domains to Cloudflare.
         return dns.query.https(query, "https://cloudflare-dns.com/dns-query",
                                bootstrap_address="1.1.1.1", timeout=4)
-    engine = Filter(block, allow, args.state_dir, upstream, cache_size=args.cache_size)
+    engine = Filter(block, allow, args.state_dir, upstream, cache_size=args.cache_size,
+                    managed_metadata=metadata)
     # Both sockets must be available before publishing service state.
     with UDPServer((bind, args.port), UDPHandler) as udp, TCPServer((bind, args.port), TCPHandler) as tcp:
         for server in (udp, tcp):
-            server.configure(engine, clients)
+            server.configure(engine, clients, auto=args.auto)
         atomic_json(args.state_dir / "control.json",
                     {"mode": "off" if args.start_off else "on"})
         # Ignore stale reload requests from a previous run; initial lists are already read.
@@ -419,20 +486,42 @@ def serve(args):
         for worker in workers:
             worker.start()
         print(f"DNS filter listening on {bind}:{args.port}; allowed: {', '.join(clients)}", flush=True)
+        if metadata:
+            print(f"Managed Light list: {metadata['entries']:,} domains; "
+                  f"refresh {'every ' + str(hours) + 'h' if hours else 'disabled'}.", flush=True)
         print("Keep this running while your phone uses it. Restore the previous DNS before stopping.",
               flush=True)
+        stop_refresh = threading.Event()
+        refresh_results = queue.Queue()
+        last_refresh = None
+        if hours:
+            threading.Thread(target=managed_refresh_worker,
+                             args=(args.state_dir, hours, stop_refresh, refresh_results),
+                             daemon=True).start()
         try:
             status_error = False
             while True:
                 requested = read_json(args.state_dir / "reload.json", {}).get("id")
                 if requested and requested != reload_id:
                     reload_id = requested
-                    result = engine.reload_rules(args.blocklist, args.allowlist, reload_id)
+                    result = engine.reload_rules(args.blocklist, args.allowlist, reload_id,
+                                                 managed=args.managed_list)
                     print("Rules reloaded." if result else "Rule reload failed; previous rules kept.", flush=True)
+                try:
+                    last_refresh = refresh_results.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    if last_refresh["ok"]:
+                        last_refresh["applied"] = engine.reload_rules(
+                            args.blocklist, args.allowlist, None, managed=True, record=False)
+                    print("Managed list refreshed." if last_refresh.get("applied") else
+                          "Managed list refresh not applied; previous active rules kept.", flush=True)
                 try:
                     atomic_json(args.state_dir / "status.json",
                                 {**engine.snapshot(), "running": True, "updated_unix": time.time(),
                                  "bind": bind, "port": args.port, "clients": clients,
+                                 "refresh_hours": hours, "last_managed_refresh": last_refresh,
                                  "transport": "tailnet" if args.tailnet else "local"})
                     status_error = False
                 except OSError as exc:
@@ -443,6 +532,7 @@ def serve(args):
         except KeyboardInterrupt:
             pass
         finally:
+            stop_refresh.set()
             for server in (udp, tcp):
                 server.shutdown()
             try:
@@ -464,6 +554,10 @@ def main():
     run.add_argument("--tailnet", action="store_true", help="Opt in to a verified Tailscale IPv4 listener")
     run.add_argument("--blocklist", type=Path)
     run.add_argument("--allowlist", type=Path)
+    run.add_argument("--managed-list", action="store_true",
+                     help="Use the locally downloaded HaGeZi Multi LIGHT list")
+    run.add_argument("--refresh-hours", type=int,
+                     help="Automatically refresh managed list (default 24h; 0 disables)")
     run.add_argument("--cache-size", type=int, default=2048, help="In-memory address cache entries; 0 disables")
     run.add_argument("--start-off", action="store_true")
     sub.add_parser("on")
@@ -472,6 +566,7 @@ def main():
     pause.add_argument("--seconds", type=int, default=120)
     sub.add_parser("status")
     sub.add_parser("reload", help="Reload the configured rule files without stopping DNS")
+    sub.add_parser("update-list", help="Download and validate HaGeZi LIGHT; reload a running managed listener")
     check = sub.add_parser("check", help="Check ordinary and filtered DNS over UDP and TCP")
     check.add_argument("--auto", action="store_true", help="Check the current listener without entering its address")
     check.add_argument("--server", help="Manual DNS address (default: 127.0.0.1)")
@@ -505,23 +600,17 @@ def main():
                 data["running"] = False
             print(json.dumps(data, indent=2))
         elif args.command == "reload":
+            request_rule_reload(args.state_dir)
+        elif args.command == "update-list":
+            print("Downloading HaGeZi Multi LIGHT over HTTPS...", flush=True)
+            metadata = managed_list.refresh(args.state_dir)
+            print(f"Validated {metadata['entries']:,} domains (version {metadata['version']}).")
             status = read_json(args.state_dir / "status.json", {})
-            if not status.get("running") or time.time() - status.get("updated_unix", 0) > 5:
-                raise ValueError("DNS service is not running in this state directory")
-            request_id = uuid.uuid4().hex
-            atomic_json(args.state_dir / "reload.json", {"id": request_id})
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                status = read_json(args.state_dir / "status.json", {})
-                result = status.get("last_reload") or {}
-                if result.get("id") == request_id:
-                    if not result.get("ok"):
-                        raise ValueError("Reload rejected; previous rules kept: " + result.get("error", "unknown error"))
-                    print(f"Rules reloaded: {status['block_rules']} blocked, {status['allow_rules']} allowed.")
-                    break
-                time.sleep(0.2)
+            if (status.get("managed_list") and status.get("running")
+                    and time.time() - status.get("updated_unix", 0) <= 5):
+                request_rule_reload(args.state_dir)
             else:
-                raise ValueError("No reload acknowledgement yet; inspect `status` before retrying")
+                print("List saved locally. Start serve with --managed-list to activate it.")
         else:
             setting = {"mode": args.command}
             if args.command == "pause":

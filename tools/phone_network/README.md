@@ -135,25 +135,77 @@ py tools/phone_network/adblock.py reload
 
 Off continues forwarding DNS so normal connectivity remains available. A temporary
 pause re-enables automatically after the requested duration. Counters are aggregate
-only, and reset on restart. `forwarded` counts upstream requests and `cache_hits`
+only, and reset on restart. `counts_by_source` separates traffic originating from
+the bound PC address (`pc`), the automatically selected iOS device (`phone`),
+and manually authorized other addresses (`remote`). These are source-address
+categories, not app identities. No domain or per-request history is recorded.
+`forwarded` counts upstream requests and `cache_hits`
 counts cached responses. A bounded, memory-only cache respects the upstream
 record TTL, expires after at most five minutes, and never caches blocked/error
 responses. `--cache-size 0` disables it. Status may be up to one second behind. Restart defaults
 to on unless `--start-off` is supplied. Run one server at a time; separate instances
 require separate `--state-dir` values specified before the subcommand.
 
-The small default blocklist is intentionally conservative. To improve coverage,
-provide a locally reviewed domain file or hosts file. HaGeZi Multi LIGHT publishes
-a domain-only format at
-https://github.com/hagezi/dns-blocklists-legacy (select the domain-only LIGHT list,
-not the Adblock version). Example rules are one domain per line, without a
-scheme or URL path. An allowlist uses the same format and overrides parent blocks.
+## Optional: maintained ad-and-tracker blocklist
+
+The default seven built-in rules remain unchanged. To opt into
+[HaGeZi Multi LIGHT](https://github.com/hagezi/dns-blocklists#light), a
+conservative list of ads, trackers, telemetry and some malicious domains, use:
 
 ```powershell
-py tools/phone_network/adblock.py serve --bind $pc --client $phone --port 53 --blocklist .\blocklist.txt --allowlist .\allowlist.txt
+py tools/phone_network/adblock.py update-list
 ```
 
-No list is downloaded automatically. Edit the configured local files, then run
+This downloads the provider's domain-only wildcard list from its fixed
+GitHub HTTPS URL into the selected state directory (`$HOME\.phone-network\hagezi-light.txt`
+by default). It rejects redirects, oversized, truncated and malformed files,
+unexpected list format/count, and entries blocking protected connectivity domains.
+The published count changes over time; on Dec 20, 2026 the verified file had
+92,088 domains. Download or validation failures retain the previous file.
+Only the list is downloaded; no browsing data is sent to its publisher.
+
+For the first activation, restore previous DNS on the phone, stop the old
+listener, then restart with the managed list explicitly enabled:
+
+```powershell
+py tools/phone_network/adblock.py serve --auto --managed-list
+```
+
+In another terminal:
+
+```powershell
+py tools/phone_network/adblock.py check --auto
+py tools/phone_network/adblock.py check --auto --blocked-domain applovin.com
+py tools/phone_network/adblock.py status
+```
+
+The second check exercises a mobile advertising domain present in the verified
+list version; future upstream list contents may differ. Check normal connectivity
+before reapplying the displayed DNS address on the phone. If the list causes
+problems, use `off` or `pause --seconds 120` to restore unfiltered forwarding,
+or restart without `--managed-list` after restoring phone DNS first.
+
+Managed mode refreshes the list every 24 hours while the listener runs, taking
+the age of the saved file into account on startup. Change the interval with
+`--refresh-hours 8` or disable automatic refresh with `--refresh-hours 0`.
+A failed automatic refresh keeps serving the active rules and retries later.
+Run `update-list` at any time for a manual refresh: when a managed listener is
+running, it reloads automatically without restarting DNS. Status shows the
+active provider version, count and last automatic refresh outcome. Unmanaged
+listeners are never silently switched to a managed list. Download and refresh
+are opt-in, and no lists, settings or scheduled tasks are installed by default.
+
+### Custom rules and allowlists
+
+Provide additional locally reviewed domain/hosts files if needed. Example rules
+are one domain per line, without a scheme or URL path. An allowlist uses the same
+format and overrides built-in, custom and managed parent blocks.
+
+```powershell
+py tools/phone_network/adblock.py serve --auto --managed-list --blocklist .\blocklist.txt --allowlist .\allowlist.txt
+```
+
+Custom lists are never downloaded automatically. Edit the configured local files, then run
 `reload` in a second terminal. Successful reloads replace both lists together
 and clear the cache; malformed or missing files leave the previous rules in
 place. Reload does not restart DNS or change its on/off/pause mode. If you need
