@@ -23,7 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--debug-image", type=Path, default=None, help="write an annotated screenshot")
     analyze.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
-    ios = sub.add_parser("ios", help="connect to an iPhone over USB and play the live puzzle")
+    ios = sub.add_parser("ios", help="connect to an iPhone over USB or paired Wi-Fi and play the live puzzle")
     ios.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
     ios.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     ios.add_argument("--max-solutions", type=int, default=100)
@@ -34,6 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--tesseract-cmd", type=str, default=None)
     ios.add_argument("--udid", dest="ios_udid", type=str, default=None,
                      help="paired iPhone UDID; omit when only one device is connected")
+    ios.add_argument("--transport", dest="ios_transport", choices=("usb", "wifi"), default="usb",
+                     help="experimental paired Wi-Fi; requires --udid and prior pairing")
     ios.add_argument("--port", dest="ios_port", type=int, default=8765)
     ios.add_argument("--width", dest="ios_width", type=int, default=720)
     return parser
@@ -90,3 +92,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
