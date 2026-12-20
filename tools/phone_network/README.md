@@ -1,0 +1,202 @@
+# Phone Network Tools (experimental)
+
+Independent, opt-in DNS filtering and a separate Wi-Fi transport experiment. The
+existing USB Wordscaper command still works without changing its options, dependencies,
+or network configuration. No phone settings, pairing records, or firewall rules are
+changed by the Python programs automatically.
+
+## 1. Test the DNS filter on the PC first
+
+From the repository directory, in PowerShell:
+
+```powershell
+py -m pip install -r tools/phone_network/requirements.txt
+py tools/phone_network/adblock.py serve
+```
+
+In a second terminal:
+
+```powershell
+py tools/phone_network/adblock.py check
+py tools/phone_network/adblock.py status
+```
+
+The check must show NOERROR for example.com and NXDOMAIN for doubleclick.net
+over both UDP and TCP. If this fails, leave your existing phone DNS/VPN untouched.
+The default listener is loopback:5353, so this test does not change your Wi-Fi network.
+
+## 2. Optional: use the filter from your iPhone
+
+Only on a trusted home LAN. Find your PC's private IPv4 with `ipconfig`, and the
+iPhone's current IPv4 under Settings > Wi-Fi > your network's information button.
+The PC can be on Ethernet if it is on the same LAN. Keep your PC awake. Prefer DHCP
+reservations on the router for both devices so their addresses stay stable.
+
+Stop the loopback test. Substitute **your addresses** in these example commands:
+
+```powershell
+$pc = "192.168.1.20"
+$phone = "192.168.1.30"
+py tools/phone_network/adblock.py serve --bind $pc --client $phone --port 53
+```
+
+Do not bind a public address or forward port 53 through your router. On Windows,
+if the firewall blocks inbound traffic, add narrow rules in an elevated PowerShell
+on the trusted Private network only (replace the addresses again there). Do not
+allow an entire application through the public firewall.
+
+```powershell
+$pc = "192.168.1.20"
+$phone = "192.168.1.30"
+New-NetFirewallRule -DisplayName "Phone Network DNS UDP" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53 -LocalAddress $pc -RemoteAddress $phone -Profile Private
+New-NetFirewallRule -DisplayName "Phone Network DNS TCP" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 53 -LocalAddress $pc -RemoteAddress $phone -Profile Private
+```
+
+Record your current iPhone DNS settings. For this test temporarily disconnect any
+other ad-blocking VPN/DNS profile (restore it afterward); overlapping VPNs or
+encrypted DNS settings may bypass the new resolver. Leave the Wi-Fi setting that
+fixed your existing blocker as it was. In Settings > Wi-Fi > information button
+next to the connected network > Configure DNS > Manual, enter **only** the PC IPv4
+as the DNS server, then Save. Do not enter a second public DNS resolver: the phone
+could use it and bypass the filter.
+
+Open a normal site and test actual apps. Run `status` on the PC to confirm counters
+are moving. A phone using a different resolver will not produce counters. DNS
+caching can delay observed changes; empty counts are not proof that an app has no ads.
+
+**Before stopping the PC service**, restore Configure DNS to Automatic (or restore
+your exact previous entries) and reconnect your previous VPN if desired. Otherwise
+your iPhone may lose name resolution. Remove firewall rules when no longer needed:
+
+```powershell
+Remove-NetFirewallRule -DisplayName "Phone Network DNS UDP"
+Remove-NetFirewallRule -DisplayName "Phone Network DNS TCP"
+```
+
+## Controls (in another terminal)
+
+```powershell
+py tools/phone_network/adblock.py status
+py tools/phone_network/adblock.py off
+py tools/phone_network/adblock.py on
+py tools/phone_network/adblock.py pause --seconds 120
+```
+
+Off continues forwarding DNS so normal connectivity remains available. A temporary
+pause re-enables automatically after the requested duration. Counters are aggregate
+only, and reset on restart. Status may be up to one second behind. Restart defaults
+to on unless `--start-off` is supplied. Run one server at a time; separate instances
+require separate `--state-dir` values specified before the subcommand.
+
+The small default blocklist is intentionally conservative. To improve coverage,
+provide a locally reviewed domain file or hosts file. HaGeZi Multi LIGHT publishes
+a domain-only format at
+https://github.com/hagezi/dns-blocklists#light (select the domain-only version, not
+the wildcard/Adblock version). Example rules are one domain per line, without a
+scheme or URL path. An allowlist uses the same format and overrides parent blocks.
+
+```powershell
+py tools/phone_network/adblock.py serve --bind $pc --client $phone --port 53 --blocklist .\blocklist.txt --allowlist .\allowlist.txt
+```
+
+No list is downloaded automatically. Changes to lists require a server restart
+(use the rollback instructions first). Start with a small list and allowlist any
+necessary legitimate domains. The tool does not break TLS, install root CAs,
+intercept HTTPS content or log queried names. It forwards allowed queries to
+Cloudflare's public DNS over verified HTTPS; that resolver receives those requests.
+The phone-to-PC DNS hop is unencrypted on the LAN. This is not a VPN, and does not
+filter cellular traffic or Wi-Fi networks other than the configured one. Apps that
+use hard-coded IPs or their own encrypted DNS can bypass it. Ads served from the
+same domain as gameplay cannot generally be separated by DNS. Rewarded ads might
+stop working. This is an early prototype, not guaranteed to block every app's ads.
+
+## 3. Read-only wireless transport experiment
+
+Do not change the known-working pymobiledevice3 installation just to test Wi-Fi.
+The confirmed current library source (11.78.1) accepts explicit
+`UserspaceRsdTunnel(remotepairing=True)`; older releases may not. Check your
+installed version with `py -m pip show pymobiledevice3`. For an incompatible
+version, create a separate Python environment before testing changes.
+
+Stop Wordscaper and any other native mirror. While your own iPhone is connected
+by USB, unlocked, trusted, and Developer Mode is enabled, check available commands:
+
+```powershell
+py -m pymobiledevice3 lockdown remotepairing --help
+py -m pymobiledevice3 lockdown wifi-connections --help
+```
+
+If supported, explicitly create the trusted RemotePairing record and enable
+network connections:
+
+```powershell
+py -m pymobiledevice3 lockdown remotepairing --pair
+py -m pymobiledevice3 lockdown wifi-connections on
+py -m pymobiledevice3 usbmux list
+```
+
+Use the identifier from your own phone locally; do not post pairing records or
+device IDs. Disconnect USB, leave the phone awake and unlocked with Wi-Fi on, and
+verify that the PC and phone are on the same private network.
+
+```powershell
+py -m pymobiledevice3 bonjour remotepairing
+py tools/phone_network/wifi_probe.py --udid YOUR_PAIRED_ID
+```
+
+If the probe succeeds, the trusted wireless tunnel is reachable without USB.
+It does not send input or capture the display. Only then test the experimental
+Wordscaper mode. Use an actual local dictionary path:
+
+```powershell
+py -m wordscaper.cli ios --transport wifi --udid YOUR_PAIRED_ID --dictionary data/enable1.txt --max-words 1
+```
+
+Observe the preview and swipe/verification timing before using `--max-words 0`.
+Wi-Fi loss may require reconnecting. If discovery fails, check client isolation
+and Bonjour/mDNS on the trusted LAN; some Windows Apple device services do not
+expose network devices. Don't disable the firewall, expose ports publicly, or
+remove the working USB pairing.
+
+The standard USB command remains the default and does not change its pairing
+behavior. The Wi-Fi mode explicitly selects an already-paired phone and does not
+automatically pair with new devices. To undo the classic lockdown Wi-Fi connection
+setting, reconnect USB and run `py -m pymobiledevice3 lockdown wifi-connections off`.
+That is separate from removing a RemotePairing record; manage trust through the
+normal device/tool settings.
+
+## 4. Multiple apps and separate instances
+
+The present iPhone transport streams the active display and delivers touches
+to the active UI. Wireless changes the connection, not iOS app lifecycle or
+the display that receives input. An app that is backgrounded is normally
+suspended. Its UI is not a second independent screen or touch target.
+Apple's Mac iPhone Mirroring also uses a locked iPhone, not a second
+independent user session.
+
+The practical next milestone is separate physical phones, one process and unique
+local video port per device. The DNS service already supports repeated `--client`
+arguments for individually selected devices. Independent hotkeys and diagnostic
+directories will be needed before calling multiple Wordscaper workers production-ready.
+The wireless transport and the DNS filter can run independently on the same PC.
+
+## References
+
+- https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/ios17-tunnels.md
+- https://github.com/doronz88/pymobiledevice3/blob/master/misc/RemoteXPC.md
+- https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background
+- https://support.apple.com/en-us/120421
+- https://support.apple.com/guide/iphone/manage-wi-fi-settings-iphw5gjwl8k2/ios
+- https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/
+- https://learn.microsoft.com/powershell/module/netsecurity/new-netfirewallrule
+
+## Local tests
+
+```powershell
+py -m unittest discover -s tools/phone_network -v
+py -m pytest tests/test_wifi_transport.py -q
+```
+
+DNS tests use a mocked external upstream and real local UDP/TCP sockets. The
+wireless option tests exercise explicit transport selection and compatibility
+checks. A live iPhone/Windows test is still required.
