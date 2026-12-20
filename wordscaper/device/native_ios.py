@@ -1,8 +1,9 @@
-"""Wordscaper's native USB session and wheel-swipe input."""
+"""Wordscaper's native iPhone session and wheel-swipe input."""
 from __future__ import annotations
 
 import asyncio
 import ctypes
+import inspect
 import os
 import socket
 import threading
@@ -235,6 +236,19 @@ class Hotkeys:
             raise PauseRequested
 
 
+def native_tunnel_options(args, tunnel_class):
+    """Keep USB defaults intact; Wi-Fi must be explicitly selected and paired."""
+    options = {"serial": args.ios_udid, "remotepairing_fallback": False}
+    if getattr(args, "ios_transport", "usb") == "wifi":
+        if not args.ios_udid:
+            raise ValueError("Wi-Fi requires --udid for the previously paired iPhone.")
+        if "remotepairing" not in inspect.signature(tunnel_class).parameters:
+            raise ValueError("Installed pymobiledevice3 does not support explicit RemotePairing; "
+                             "run the Wi-Fi probe before changing your working USB installation.")
+        options.update(remotepairing=True, autopair=False)
+    return options
+
+
 async def run_session(args):
     from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
     from pymobiledevice3.remote.core_device.screen_stream import ScreenStreamServer
@@ -252,7 +266,7 @@ async def run_session(args):
     reader = VideoReader(args.ios_port, args.ios_width, latest_only=True)
     stop = threading.Event()
     Path("diagnostics").mkdir(parents=True, exist_ok=True)
-    async with UserspaceRsdTunnel(serial=args.ios_udid, remotepairing_fallback=False) as rsd:
+    async with UserspaceRsdTunnel(**native_tunnel_options(args, UserspaceRsdTunnel)) as rsd:
         server = ScreenStreamServer(
             rsd, bind="127.0.0.1", http_port=args.ios_port, audio_default_on=False
         )
@@ -308,7 +322,11 @@ async def run_session(args):
 
 
 def run_native(args):
-    print("Connecting to iPhone over USB. Stop any other native mirror first.", flush=True)
+    transport = getattr(args, "ios_transport", "usb")
+    if transport == "wifi" and not args.ios_udid:
+        raise SystemExit("Wi-Fi requires --udid for the previously paired iPhone.")
+    print(f"Connecting to iPhone over {'paired Wi-Fi' if transport == 'wifi' else 'USB'}. "
+          "Stop any other native mirror first.", flush=True)
     reconnecting = False
     try:
         while True:
