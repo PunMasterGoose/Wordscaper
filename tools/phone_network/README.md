@@ -37,8 +37,13 @@ Stop the loopback test. Substitute **your addresses** in these example commands:
 ```powershell
 $pc = "192.168.1.20"
 $phone = "192.168.1.30"
-py tools/phone_network/adblock.py serve --bind $pc --client $phone --port 53
+py tools/phone_network/adblock.py serve --bind $pc --client $phone --client $pc --port 53
 ```
+
+The extra `--client $pc` permits a local self-check only. In a second terminal,
+run `py tools/phone_network/adblock.py check --server $pc --port 53` (set `$pc`
+there too). Do not proceed unless both protocols pass. Remove the PC client entry
+if you don't need it for local testing.
 
 Do not bind a public address or forward port 53 through your router. On Windows,
 if the firewall blocks inbound traffic, add narrow rules in an elevated PowerShell
@@ -80,35 +85,105 @@ py tools/phone_network/adblock.py status
 py tools/phone_network/adblock.py off
 py tools/phone_network/adblock.py on
 py tools/phone_network/adblock.py pause --seconds 120
+py tools/phone_network/adblock.py reload
 ```
 
 Off continues forwarding DNS so normal connectivity remains available. A temporary
 pause re-enables automatically after the requested duration. Counters are aggregate
-only, and reset on restart. Status may be up to one second behind. Restart defaults
+only, and reset on restart. `forwarded` counts upstream requests and `cache_hits`
+counts cached responses. A bounded, memory-only cache respects the upstream
+record TTL, expires after at most five minutes, and never caches blocked/error
+responses. `--cache-size 0` disables it. Status may be up to one second behind. Restart defaults
 to on unless `--start-off` is supplied. Run one server at a time; separate instances
 require separate `--state-dir` values specified before the subcommand.
 
 The small default blocklist is intentionally conservative. To improve coverage,
 provide a locally reviewed domain file or hosts file. HaGeZi Multi LIGHT publishes
 a domain-only format at
-https://github.com/hagezi/dns-blocklists#light (select the domain-only version, not
-the wildcard/Adblock version). Example rules are one domain per line, without a
+https://github.com/hagezi/dns-blocklists-legacy (select the domain-only LIGHT list,
+not the Adblock version). Example rules are one domain per line, without a
 scheme or URL path. An allowlist uses the same format and overrides parent blocks.
 
 ```powershell
 py tools/phone_network/adblock.py serve --bind $pc --client $phone --port 53 --blocklist .\blocklist.txt --allowlist .\allowlist.txt
 ```
 
-No list is downloaded automatically. Changes to lists require a server restart
-(use the rollback instructions first). Start with a small list and allowlist any
+No list is downloaded automatically. Edit the configured local files, then run
+`reload` in a second terminal. Successful reloads replace both lists together
+and clear the cache; malformed or missing files leave the previous rules in
+place. Reload does not restart DNS or change its on/off/pause mode. If you need
+to change which file paths the server uses, restart (use the rollback instructions
+first). Start with a small list and allowlist any
 necessary legitimate domains. The tool does not break TLS, install root CAs,
 intercept HTTPS content or log queried names. It forwards allowed queries to
 Cloudflare's public DNS over verified HTTPS; that resolver receives those requests.
 The phone-to-PC DNS hop is unencrypted on the LAN. This is not a VPN, and does not
-filter cellular traffic or Wi-Fi networks other than the configured one. Apps that
+filter cellular traffic or Wi-Fi networks other than the configured one unless
+you explicitly configure the private VPN transport described below. Apps that
 use hard-coded IPs or their own encrypted DNS can bypass it. Ads served from the
 same domain as gameplay cannot generally be separated by DNS. Rewarded ads might
 stop working. This is an early prototype, not guaranteed to block every app's ads.
+
+## Optional: private VPN access over Wi-Fi or cellular (experimental)
+
+This is a transport for **our own DNS filter**, not a new iOS VPN app. Tailscale
+provides the encrypted connection between your selected devices; the PC still
+runs the same DNS policy. It requires an existing, trusted Tailscale network
+(tailnet) and the Tailscale app on both devices. Nothing is installed or configured
+by the Python program. The iPhone generally cannot use Luna VPN and Tailscale
+simultaneously. Keep the working setup until you are ready to test.
+
+1. First pass the loopback checks above. If you opt in to Tailscale, find the PC
+   IPv4 with `tailscale ip -4` and the phone's own Tailscale IPv4 in its app.
+   Use only the addresses belonging to your two devices. No router port forwarding.
+2. Run the filter on the verified Tailscale adapter (examples, substitute yours):
+
+```powershell
+$pc = "100.90.10.20"
+$phone = "100.90.10.21"
+py tools/phone_network/adblock.py serve --tailnet --bind $pc --client $phone --client $pc --port 53
+```
+
+   If Windows blocks inbound DNS, add narrow port 53 UDP/TCP rules restricted to
+   those exact Tailscale IPs on the trusted network/adapter, only if needed. Do
+   not open public interfaces or broad inbound ports. The application also
+   restricts every query to the specified client IPs and rejects non-Tailscale
+   bind addresses in this mode. It verifies the local address using the read-only
+   `tailscale ip -4` command (CLI must be on PATH).
+3. In a second terminal, set `$pc` to the same address and run:
+
+```powershell
+py tools/phone_network/adblock.py check --tailnet --server $pc --port 53
+```
+
+4. Only after the local checks pass, validate remote DNS reachability with a
+   trusted test client on the tailnet. Use a dedicated test tailnet with only the
+   intended devices where possible. In Tailscale DNS settings, restricted
+   nameservers for `example.com` and `doubleclick.net` allow a small test before
+   routing all DNS. Keep a record of the previous DNS settings. Confirm that
+   normal queries work and the filter counters change from the phone while on
+   Wi-Fi, then with Wi-Fi off. Don't change the iPhone's Wi-Fi DNS for this route.
+5. For device-wide DNS filtering, the Tailscale admin can set the PC's tailnet
+   IPv4 as a global nameserver and enable Override DNS servers. **This is a
+   tailnet-wide setting**, not just an iPhone switch. Do not enable it on a
+   shared tailnet without checking every affected device and its access grants.
+   Any device that uses it must be authorized by network policy, the Windows
+   firewall and our explicit client list. No exit node is needed. A sleeping PC,
+   disconnected VPN or unavailable resolver can break name resolution. The
+   server must stay awake while clients depend on it.
+6. Roll back the restricted/global nameserver and override changes in the
+   Tailscale admin console **before** stopping the filter; then reconnect your
+   previous VPN if desired. Remove any firewall rules added for this experiment.
+
+This is not verified on a physical Windows/iPhone pair yet. The DNS cache and
+filter remain independent of Wordscaper. DNS-level blocking cannot separate ads
+served by the same hostname as legitimate content, and applications with their
+own encrypted DNS can bypass it. Do not use ad blocking to claim rewards for ads
+that weren't viewed.
+
+Transport references:
+- https://tailscale.com/docs/reference/dns-in-tailscale
+- https://tailscale.com/docs/reference/faq/other-vpns
 
 ## 3. Read-only wireless transport experiment
 
