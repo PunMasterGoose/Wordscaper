@@ -23,7 +23,9 @@ py tools/phone_network/adblock.py status
 
 The check must show NOERROR for example.com and NXDOMAIN for doubleclick.net
 over both UDP and TCP. If this fails, leave your existing phone DNS/VPN untouched.
-The default listener is loopback:5353, so this test does not change your Wi-Fi network.
+The default listener is loopback:10553, avoiding the mDNS/Bonjour port 5353.
+This test does not change your Wi-Fi network. A phone configured to use the PC as
+its DNS server still requires the standard DNS port 53 (see below).
 
 ## 2. Optional: use the filter from your iPhone
 

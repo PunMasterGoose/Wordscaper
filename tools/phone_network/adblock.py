@@ -25,6 +25,8 @@ import dns.rdataclass
 import dns.rdatatype
 
 DEFAULT_STATE = Path.home() / ".phone-network"
+# Avoid UDP 5353 (mDNS/Bonjour), which can be reserved on Windows.
+DEFAULT_PORT = 10553
 DEFAULT_BLOCK = frozenset(("doubleclick.net", "googlesyndication.com",
                            "googleadservices.com", "adnxs.com", "adform.net",
                            "adsrvr.org", "advertising.com"))
@@ -414,7 +416,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("serve")
     run.add_argument("--bind", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=5353)
+    run.add_argument("--port", type=int, default=DEFAULT_PORT)
     run.add_argument("--client", action="append", default=[])
     run.add_argument("--tailnet", action="store_true", help="Opt in to a verified Tailscale IPv4 listener")
     run.add_argument("--blocklist", type=Path)
@@ -429,7 +431,7 @@ def main():
     sub.add_parser("reload", help="Reload the configured rule files without stopping DNS")
     check = sub.add_parser("check", help="Check ordinary and filtered DNS over UDP and TCP")
     check.add_argument("--server", default="127.0.0.1")
-    check.add_argument("--port", type=int, default=5353)
+    check.add_argument("--port", type=int, default=DEFAULT_PORT)
     check.add_argument("--tailnet", action="store_true")
     check.add_argument("--blocked-domain", default="doubleclick.net")
     check.add_argument("--connectivity-only", action="store_true",
