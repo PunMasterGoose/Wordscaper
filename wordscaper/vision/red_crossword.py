@@ -431,6 +431,43 @@ def read_letter(frame,tile,cmd):
     return None
 
 
+def _cached_tile_letter(frame,tile,templates,cmd,letter_cache):
+    """Reuse only a positive glyph at the same measured tile and fill state.
+
+    Minor video compression changes should not launch another OCR process
+    for an otherwise unchanged crossing. New/changed glyphs are read again.
+    The owning board clears this cache on changes of identity or a deliberate
+    independent recovery read.
+    """
+    def read():
+        return _template_letter(frame,tile,templates) or (read_letter(frame,tile,cmd) if cmd else None)
+    if letter_cache is None:
+        return read()
+    x,y=tile.center;r=round(tile.width*.36)
+    patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
+    if _decorated(patch,tile):
+        return None
+    ink=patch.min(axis=2)>=180 if tile.filled else patch.max(axis=2)<=85
+    if not .04<=ink.mean()<=.65:
+        return None
+    glyph=_glyph_image(ink)
+    if glyph is None:
+        return None
+    key=(tile.center,tile.width,tile.height,tile.filled)
+    previous=letter_cache.get(key)
+    if previous is not None:
+        old,value=previous
+        overlap=np.count_nonzero(old&glyph)/max(1,np.count_nonzero(old|glyph))
+        if overlap>=.97:
+            return value
+    value=read()
+    if value:
+        letter_cache[key]=(glyph,value)
+    else:
+        letter_cache.pop(key,None)
+    return value
+
+
 @dataclass(frozen=True)
 class RedCandidate:
     word: str
@@ -448,7 +485,7 @@ class RedScan:
     recovery: list
 
 
-def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
+def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cache=None):
     """Rank actually constrained words first, then bounded wheel recovery.
 
     A timer board may have no word containing every wheel letter. Missing or
@@ -471,7 +508,7 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
             continue
         for t in tiles:
             if t.cell not in observed:
-                value=_template_letter(frame,t,templates) or (read_letter(frame,t,cmd) if cmd else None)
+                value=_cached_tile_letter(frame,t,templates,cmd,letter_cache)
                 # Blank/unread/foreign glyphs are unconstrained, not evidence
                 # that all otherwise valid dictionary words are impossible.
                 observed[t.cell]=value if value in inventory else None

@@ -23,6 +23,7 @@ class RedPlayState:
     clean_streak: int = 0
     board_advanced: bool = False
     wait_reason: str | None = None
+    letter_cache: dict = field(default_factory=dict,repr=False)
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -35,6 +36,7 @@ class RedPlayState:
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
+        self.letter_cache.clear()
         self.confirmed.clear()
         self.identity=None
         self.wheel=[]
@@ -145,9 +147,10 @@ def _wheel_order(wheel):
                  sorted(wheel,key=lambda g:(round(g.center[1]/8),round(g.center[0]/8))))
 
 
-def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
-                       to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None):
-    """Try constrained or catalog/dictionary recovery words, verify real progress."""
+def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
+                   to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None):
+    """Submit at most one candidate and verify the actual new colored faces."""
+    word_start=time.perf_counter()
     state.last_candidate_sent=False
     state.board_advanced=False
     if all(t.filled for t in layout.tiles.values()):
@@ -162,12 +165,13 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     state.observe(layout,letters)
     if state.wheel and _wheel_order(wheel)!=_wheel_order(state.wheel):
         state.last_signature=None
+        state.letter_cache.clear()
     state.wheel,state.reference=list(wheel),image
     # Cache OCR/candidate ranking while physical tiles and glyphs are stable.
     shape,patches=_signature(frame,layout)
     previous=state.last_signature
     if previous is None or previous[0]!=shape or np.mean(np.abs(previous[1]-patches))>5:
-        state.scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,tesseract_cmd)
+        state.scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,tesseract_cmd,letter_cache=state.letter_cache)
         state.last_signature=(shape,patches)
         state.exhaustion_logged=False
         print(f"Red crossword scan: wheel {letters}; "
@@ -178,6 +182,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         # A stalled screen needs independent evidence, not another cached OCR
         # pass. Re-read the wheel once, even when the screenshot is unchanged.
         state.rechecked=True
+        state.letter_cache.clear()
         guard()
         fresh=native.capture()
         if not same_surface(image,to_bgr(fresh),wheel,None):
@@ -201,7 +206,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         # clearing the per-board word attempt history.
         layout=current
         state.layout=current
-        state.scan=scan_red_candidates(fresh,current,wheel,lexicon,entries,tesseract_cmd)
+        state.scan=scan_red_candidates(fresh,current,wheel,lexicon,entries,tesseract_cmd,letter_cache=state.letter_cache)
         pending=_pending(state)
     if not pending:
         state.wait_reason = "candidate recovery exhausted"
@@ -239,10 +244,15 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
           f"{candidate.pattern} -> {candidate.word}.",flush=True)
     state.last_candidate_sent=True
     streak,state.clean_streak=state.clean_streak,0
+    swipe_start=time.perf_counter()
     preview=native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
                         target=candidate.word,wheel=wheel,accelerate=streak>=2,
                         fast=not candidate.recovery and state.attempts[candidate.word] == 1)
     selection = PreviewCheck(native, candidate.word, preview)
+    verify_start=time.perf_counter()
+    def timing():
+        print(f"Red word timing {candidate.word}: ready {swipe_start-word_start:.2f}s | "
+              f"swipe {verify_start-swipe_start:.2f}s | verify {time.perf_counter()-verify_start:.2f}s",flush=True)
     deadline=time.monotonic()+1.6
     latest=fresh
     previous=set()
@@ -259,6 +269,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         if changed & previous:
             if preview == "mismatch":
                 state.last_signature=None
+                timing()
                 return False,latest
             if selection.verdict=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
                 state.clean_streak=streak+1
@@ -270,9 +281,49 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                                 for c,t in state.layout.tiles.items()}
             state.last_signature=None
             state.rechecked=False
+            timing()
             print(f"Red crossword confirmed {candidate.word}; "
                   f"{len(changed & previous)} newly red tiles.",flush=True)
             return True,latest
         previous=changed
+    timing()
     print(f"Red crossword: {candidate.word} not visually confirmed; rescanning.",flush=True)
     return False,latest
+
+
+def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
+                       to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None,
+                       batch_limit=1):
+    """Keep confirmed words on the live board rather than rerouting each time.
+
+    Each submission still has the original fresh wheel/face preflight and two
+    frame acceptance check. A changed board, missing visible targets, failed
+    selection or fully filled layout immediately returns to the screen router.
+    The bounded batch also allows periodic discovery of omitted/decorated cells.
+    """
+    any_progress=any_sent=any_advanced=False
+    limit=max(1,min(int(batch_limit),12))
+    for index in range(limit):
+        progressed,frame=_play_red_word(native,frame,layout,state,guard=guard,
+            tesseract_cmd=tesseract_cmd,to_bgr=to_bgr,same_surface=same_surface,
+            build_path=build_path,lexicon=lexicon,entries=entries,wheel_cache=wheel_cache)
+        any_progress |= progressed
+        any_sent |= state.last_candidate_sent
+        any_advanced |= state.board_advanced
+        if not progressed or index+1>=limit or state.layout is None:
+            break
+        if all(t.filled for t in state.layout.tiles.values()):
+            break
+        # Only the last independently confirmed frame may seed the next word.
+        # Never start wheel OCR against a changed home/reward/next-puzzle screen.
+        guard()
+        if state.reference is None or not same_surface(state.reference,to_bgr(frame),state.wheel,None):
+            break
+        current,faces=refresh_red_layout(frame,state.layout)
+        if current is None or not any(not t.filled and faces.get(c) is False
+                                     for c,t in current.tiles.items()):
+            break
+        layout=state.layout=current
+    state.last_candidate_sent=any_sent
+    state.board_advanced=any_advanced
+    return any_progress,frame

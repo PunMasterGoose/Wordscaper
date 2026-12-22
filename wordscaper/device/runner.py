@@ -937,7 +937,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 guard=lambda:hotkeys.guard(stop),tesseract_cmd=args.tesseract_cmd,
                                 to_bgr=pil_to_bgr,same_surface=_same_play_surface,
                                 build_path=build_wheel_path,lexicon=lexicon,entries=entries,
-                                wheel_cache=wheel_cache,
+                                wheel_cache=wheel_cache,batch_limit=8 if perpetual else 1,
                             )
                             red_candidate_sent = red_state.last_candidate_sent
                             # Late tiles from the previous swipe invalidate
