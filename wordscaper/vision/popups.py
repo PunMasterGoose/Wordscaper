@@ -254,7 +254,105 @@ def detect_prize_dash(frame,tesseract_cmd=None,*,panel=None):
     return None
 
 
+def star_rush_buttons(frame):
+    """Find the paired red/green capsules on a dimmed portrait screen.
+
+    Colors and layout only schedule OCR; neither color nor left position
+    alone authorizes losing a bonus or tapping a spending control.
+    """
+    w,h=frame.size
+    if w>=h or w<160:
+        return None
+    sw=240; sh=round(sw*h/w)
+    rgb=np.asarray(frame.convert("RGB").resize((sw,sh)),dtype=np.int16)
+    if np.median(rgb[round(.76*sh):round(.96*sh)].max(axis=2))>75:
+        return None
+    r,g,b=rgb.transpose(2,0,1)
+    red=(r>=145)&(r-g>=65)&(r-b>=40)
+    green=(g>=135)&(g-r>=65)&(g-b>=30)
+    red[:,round(.50*sw):]=False
+    green[:,:round(.50*sw)]=False
+    rows=np.flatnonzero((red.sum(axis=1)>=.18*sw)&(green.sum(axis=1)>=.18*sw)
+                        &(np.arange(sh)>=.42*sh)&(np.arange(sh)<=.78*sh))
+    if not len(rows):
+        return None
+    starts=np.r_[0,np.flatnonzero(np.diff(rows)>max(2,round(.009*sh)))+1]
+    ends=np.r_[starts[1:],len(rows)]
+    pairs=[]
+    for i,j in zip(starts,ends):
+        top,bottom=int(rows[i]),int(rows[j-1])+1
+        bh=bottom-top
+        if not .025*sh<=bh<=.066*sh:
+            continue
+        boxes=[]
+        for mask in (red,green):
+            strip=mask[top:bottom]
+            cols=np.flatnonzero(strip.sum(axis=0)>=.30*bh)
+            if not len(cols):
+                break
+            l,r=int(cols[0]),int(cols[-1])+1
+            if not .28*sw<=r-l<=.43*sw or strip[:,l:r].mean()<.48:
+                break
+            boxes.append((l,top,r,bottom))
+        if len(boxes)!=2:
+            continue
+        a,c=boxes
+        if not (.008*sw<=c[0]-a[2]<=.065*sw
+                and abs(a[0]+c[2]-sw)<=.07*sw
+                and abs((a[2]-a[0])-(c[2]-c[0]))<=.055*sw):
+            continue
+        pairs.append(tuple((round(x*w/sw),round(y*h/sh),round(rr*w/sw),round(bb*h/sh))
+                           for x,y,rr,bb in boxes))
+    return pairs[0] if len(pairs)==1 else None
+
+
+def detect_star_rush_timeout(frame,tesseract_cmd=None,*,buttons=None):
+    """Select only the explicitly labeled, non-spending Star Rush option."""
+    buttons=buttons or star_rush_buttons(frame)
+    if buttons is None:
+        return None
+    cmd=resolve_tesseract_cmd(tesseract_cmd,required=False)
+    if not cmd:
+        return None
+    w,h=frame.size
+    left,right=buttons
+    cy=(left[1]+left[3])/2
+    # Measure the gold title above the button pair. Isolate yellow glyphs
+    # from the red banner, excluding the decorative rim and corner X.
+    top=max(0,round(cy-.395*h))
+    bottom=round(cy-.326*h)
+    if bottom<=top:
+        return None
+    heading=np.asarray(frame.crop((round(.18*w),top,round(.82*w),bottom))
+                       .convert("RGB"),dtype=np.int16)
+    r,g,b=heading.transpose(2,0,1)
+    yellow=(r>=185)&(g>=133)&(r-b>=35)&(g-b>=25)
+    def read(mask):
+        # Ignore only incidental boundary punctuation from the animated rim.
+        return re.sub(r"^[^A-Z0-9]+|[^A-Z0-9]+$","",_ocr(mask,cmd,psm=7))
+    if read(yellow)!="TIMERANOUT":
+        return None
+
+    def label(box,a,b):
+        x,y,rr,bb=box
+        bw,bh=rr-x,bb-y
+        crop=np.asarray(frame.crop((round(x+a*bw),round(y+.13*bh),
+                                    round(x+b*bw),round(bb-.13*bh))).convert("RGB"))
+        return read(crop.min(axis=2)>=205)
+    # Check the exact decline label, and the other button's save label
+    # without its trailing coin icon/price. Never target the green button.
+    if label(left,.045,.955)!="LOSEBONUS":
+        return None
+    if label(right,.025,.72)!="SAVEBONUS":
+        return None
+    x,y,rr,bb=left
+    return Target("STAR RUSH LOSE BONUS",((x+rr)//2,(y+bb)//2))
+
+
 def detect_popup(frame, tesseract_cmd=None):
+    star = detect_star_rush_timeout(frame,tesseract_cmd)
+    if star is not None:
+        return star
     prize=detect_prize_dash(frame,tesseract_cmd)
     if prize is not None:
         return prize

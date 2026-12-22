@@ -5,7 +5,7 @@ from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import detect_level_button
 from wordscaper.vision.special import word_drop_entry, word_drop_count, read_drop_wheel, valid_drop_wheel
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
-from wordscaper.vision.popups import detect_prize_dash, prize_dash_panel
+from wordscaper.vision.popups import detect_prize_dash, prize_dash_panel, detect_star_rush_timeout
 from wordscaper.vision.red_crossword import red_layout
 
 
@@ -13,6 +13,8 @@ def game_screen_ready(frame, tesseract_cmd=None):
     """Require an existing, game-specific control or a numbered playable board."""
     if frame.width >= frame.height:
         return None
+    if detect_star_rush_timeout(frame,tesseract_cmd) is not None:
+        return "Star Rush timeout"
     # These exact labels work for either SPECIAL PUZZLE or BONUS LEVEL.
     if word_drop_entry(frame,tesseract_cmd) is not None:
         return "Word Drop entrance"

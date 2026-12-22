@@ -22,7 +22,9 @@ from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import (detect_level_button, LevelScreenProbe,
                                            level_screen_geometry_hint)
-from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState, prize_dash_panel, detect_prize_dash
+from wordscaper.vision.popups import (clear_popups, detect_circled_close, PopupRetryState,
+                                     prize_dash_panel, detect_prize_dash,
+                                     detect_star_rush_timeout)
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
@@ -463,6 +465,12 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     guard()
     current = native.capture()
     collected = False
+    if detect_star_rush_timeout(current,tesseract_cmd) is not None:
+        # Never tap an underlying reward or LEVEL control through this modal.
+        cleared=clear_popups(native,current,guard=guard,tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
+        if cleared is current:
+            return None
+        current=cleared
     close = detect_circled_close(current)
     if close is not None and not (popup_retry and popup_retry.ignore(current,close)):
         cleared = clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
@@ -488,6 +496,10 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
+        if detect_star_rush_timeout(current,tesseract_cmd) is not None:
+            clear_popups(native,current,guard=guard,tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
+            time.sleep(.12)
+            continue
         close = detect_circled_close(current)
         if close is not None and not (popup_retry and popup_retry.ignore(current,close)):
             # A popup can cover an otherwise recognizable next-level button.
@@ -802,6 +814,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame = native.capture()
                 observation = FrameObservation(frame,pil_to_bgr)
                 capture_seconds += time.perf_counter() - frame_started
+                # Star Rush expiry may obscure a valid board or home screen.
+                # Explicitly choose the verified free decline, before cached
+                # crossword recovery, generic close icons, or home buttons.
+                if detect_star_rush_timeout(frame,args.tesseract_cmd) is not None:
+                    cleared=clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                         tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                    made_progress=made_progress or cleared is not frame
+                    level_complete=True
+                    break
                 # Prize Dash can obscure a valid but non-interactive LEVEL
                 # button. Handle the positively identified modal first.
                 prize_panel=prize_dash_panel(frame) if perpetual else None
