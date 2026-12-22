@@ -3,7 +3,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 
 
@@ -24,6 +24,11 @@ class RedPlayState:
     board_advanced: bool = False
     wait_reason: str | None = None
     letter_cache: dict = field(default_factory=dict,repr=False)
+    level: int | None = None
+    level_checked: bool = False
+    heading_reference: object = None
+    require_level: bool = False
+    bank_log: tuple | None = None
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -33,6 +38,11 @@ class RedPlayState:
 
     def reset(self):
         self.wait_reason = None
+        self.level=None
+        self.level_checked=False
+        self.heading_reference=None
+        self.require_level=False
+        self.bank_log=None
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
@@ -98,6 +108,10 @@ class RedPlayState:
 
     def diagnostics(self):
         return {
+            "level":self.level,
+            "answer_bank_status":self.scan.bank_status if self.scan else None,
+            "bank_answers":list(self.scan.bank_answers) if self.scan else [],
+            "already_filled_words":list(self.scan.completed) if self.scan else [],
             "wheel":"".join(sorted(g.letter for g in self.wheel)),
             "wait_reason": self.wait_reason,
             "patterns":list(self.scan.patterns) if self.scan else [],
@@ -147,8 +161,43 @@ def _wheel_order(wheel):
                  sorted(wheel,key=lambda g:(round(g.center[1]/8),round(g.center[0]/8))))
 
 
+def _read_board_level(state,frame,layout,cmd,level_hint):
+    visible=red_numbered_level(frame,cmd)
+    if visible is not None:
+        # Prefer the live heading to a predicted/opened number.
+        state.level=visible
+        state.heading_reference=frame
+        state.require_level=True
+    elif state.level is None:
+        state.require_level=amber_board(frame,layout)
+        if state.require_level and level_hint is not None:
+            state.level=level_hint
+    state.level_checked=True
+
+
+def _bank_scan(state,frame,layout,wheel,lexicon,entries,cmd):
+    scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd,
+                             letter_cache=state.letter_cache,level=state.level,
+                             require_level=state.require_level)
+    status=(scan.level,scan.letters,scan.bank_status,scan.bank_answers)
+    if status!=state.bank_log:
+        if scan.bank_status=="matched":
+            print(f"Answer bank: LEVEL {scan.level} | wheel {scan.letters} | "
+                  f"{len(scan.bank_answers)} audited/catalog words. BANK ONLY: "
+                  f"{', '.join(scan.bank_answers)}.",flush=True)
+        elif scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
+            print(f"Answer bank: LEVEL {scan.level or '?'} | {scan.bank_status}; "
+                  "rechecking without dictionary guesses.",flush=True)
+        elif scan.bank_status=="level-not-in-bank":
+            print(f"Answer bank: LEVEL {scan.level} absent; using dictionary recovery.",flush=True)
+        else:
+            print("Answer bank: no numbered heading; using event/dictionary recovery.",flush=True)
+        state.bank_log=status
+    return scan
+
+
 def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
-                   to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None):
+                   to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None,level_hint=None):
     """Submit at most one candidate and verify the actual new colored faces."""
     word_start=time.perf_counter()
     state.last_candidate_sent=False
@@ -156,6 +205,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     if all(t.filled for t in layout.tiles.values()):
         return False,frame
     image=to_bgr(frame)
+    if state.heading_reference is not None and not numbered_header_matches(state.heading_reference,frame):
+        state.reset()
     wheel=state.wheel if state.reference is not None and same_surface(
         state.reference,image,state.wheel,None) else detect_wheel_letters(
         image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)
@@ -163,6 +214,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         return state.wait(frame, "wheel ring incomplete")
     letters="".join(sorted(g.letter for g in wheel))
     state.observe(layout,letters)
+    if not state.level_checked:
+        _read_board_level(state,frame,layout,tesseract_cmd,level_hint)
     if state.wheel and _wheel_order(wheel)!=_wheel_order(state.wheel):
         state.last_signature=None
         state.letter_cache.clear()
@@ -171,7 +224,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     shape,patches=_signature(frame,layout)
     previous=state.last_signature
     if previous is None or previous[0]!=shape or np.mean(np.abs(previous[1]-patches))>5:
-        state.scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,tesseract_cmd,letter_cache=state.letter_cache)
+        state.scan=_bank_scan(state,frame,layout,wheel,lexicon,entries,tesseract_cmd)
         state.last_signature=(shape,patches)
         state.exhaustion_logged=False
         print(f"Red crossword scan: wheel {letters}; "
@@ -206,9 +259,18 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         # clearing the per-board word attempt history.
         layout=current
         state.layout=current
-        state.scan=scan_red_candidates(fresh,current,wheel,lexicon,entries,tesseract_cmd,letter_cache=state.letter_cache)
+        if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
+            _read_board_level(state,fresh,current,tesseract_cmd,level_hint)
+        state.scan=_bank_scan(state,fresh,current,wheel,lexicon,entries,tesseract_cmd)
         pending=_pending(state)
     if not pending:
+        if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
+            if state.scan.bank_status=="unreadable-level":
+                state.level_checked=False
+                state.last_signature=None
+            return state.wait(frame,f"answer bank {state.scan.bank_status}; no unverified guesses")
+        if state.scan.bank_status=="matched":
+            return state.wait(frame,f"Level {state.level} bank exhausted; remaining tiles need a catalog/vision check")
         state.wait_reason = "candidate recovery exhausted"
         if not state.exhaustion_logged:
             print("Red crossword: candidate recovery exhausted on this board; "
@@ -217,8 +279,9 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         return False,frame
     guard()
     fresh=native.capture()
-    if not same_surface(image,to_bgr(fresh),wheel,None):
-        return state.wait(fresh, "wheel changed before swipe")
+    if (not same_surface(image,to_bgr(fresh),wheel,None) or
+            (state.heading_reference is not None and not numbered_header_matches(state.heading_reference,fresh))):
+        return state.wait(fresh, "wheel or numbered heading changed before swipe")
     # Recheck directly at the retained physical tile centers. A lost
     # unrelated rectangle must not cancel a valid six-letter swipe.
     current,faces=refresh_red_layout(fresh,layout)
@@ -241,7 +304,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     state.wait_reason = None
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
-          f"{candidate.pattern} -> {candidate.word}.",flush=True)
+          f"{candidate.pattern} -> {candidate.word}"
+          f"{f' [BANK L{state.level}]' if state.scan.bank_status=='matched' else ''}.",flush=True)
     state.last_candidate_sent=True
     streak,state.clean_streak=state.clean_streak,0
     swipe_start=time.perf_counter()
@@ -293,7 +357,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
 
 def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                        to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None,
-                       batch_limit=1):
+                       batch_limit=1,level_hint=None):
     """Keep confirmed words on the live board rather than rerouting each time.
 
     Each submission still has the original fresh wheel/face preflight and two
@@ -306,7 +370,7 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     for index in range(limit):
         progressed,frame=_play_red_word(native,frame,layout,state,guard=guard,
             tesseract_cmd=tesseract_cmd,to_bgr=to_bgr,same_surface=same_surface,
-            build_path=build_path,lexicon=lexicon,entries=entries,wheel_cache=wheel_cache)
+            build_path=build_path,lexicon=lexicon,entries=entries,wheel_cache=wheel_cache,level_hint=level_hint)
         any_progress |= progressed
         any_sent |= state.last_candidate_sent
         any_advanced |= state.board_advanced
@@ -317,7 +381,8 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
         # Only the last independently confirmed frame may seed the next word.
         # Never start wheel OCR against a changed home/reward/next-puzzle screen.
         guard()
-        if state.reference is None or not same_surface(state.reference,to_bgr(frame),state.wheel,None):
+        if (state.reference is None or not same_surface(state.reference,to_bgr(frame),state.wheel,None)
+                or (state.heading_reference is not None and not numbered_header_matches(state.heading_reference,frame))):
             break
         current,faces=refresh_red_layout(frame,state.layout)
         if current is None or not any(not t.filled and faces.get(c) is False

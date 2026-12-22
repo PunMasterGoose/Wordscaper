@@ -22,7 +22,7 @@ from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import (detect_level_button, LevelScreenProbe,
                                            level_screen_geometry_hint)
-from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState
+from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState, prize_dash_panel, detect_prize_dash
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
@@ -495,6 +495,9 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
             clear_popups(native, current, guard=guard, tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
             time.sleep(.12)
             continue
+        if prize_dash_panel(current) is not None and detect_prize_dash(current,tesseract_cmd) is not None:
+            current=clear_popups(native,current,guard=guard,tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
+            continue
         # Normal navigation takes priority over expensive full-screen popup OCR.
         button = detect_level_button(pil_to_bgr(current), tesseract_cmd=tesseract_cmd)
         if button is not None:
@@ -789,6 +792,17 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 frame = native.capture()
                 observation = FrameObservation(frame,pil_to_bgr)
                 capture_seconds += time.perf_counter() - frame_started
+                # Prize Dash can obscure a valid but non-interactive LEVEL
+                # button. Handle the positively identified modal first.
+                prize_panel=prize_dash_panel(frame) if perpetual else None
+                prize=(detect_prize_dash(frame,args.tesseract_cmd,panel=prize_panel)
+                       if prize_panel is not None else None)
+                if prize is not None:
+                    cleared=clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                         tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                    made_progress=made_progress or cleared is not frame
+                    level_complete=True
+                    break
                 # Check the exact circled close control before OCR of a
                 # dimmed level button, Word Drop, or bank-first wheel. This
                 # runs only on a fresh navigation/recovery scan, not a swipe.
@@ -921,10 +935,15 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         drop_reference,cached_drop_wheel = None,[]
                         drop_entry_blocked = args._drop_entry_blocked = True
                     if red_state.identity is None:
+                        # A numbered board can turn orange after a valid swipe.
+                        # Preserve its confirmed opening number across the
+                        # color-specific verifier handoff.
+                        if bank_first_state.level is not None and bank_first_state.reference is not None and _same_play_surface(
+                                bank_first_state.reference,observation.image,bank_first_state.wheel,None):
+                            opened_level_hint=bank_first_state.level
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
-                        opened_level_hint = None
                     if red is not None:
                         red_missing_scans = 0
                         expected_next = transition_since = None
@@ -938,6 +957,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                                 to_bgr=pil_to_bgr,same_surface=_same_play_surface,
                                 build_path=build_wheel_path,lexicon=lexicon,entries=entries,
                                 wheel_cache=wheel_cache,batch_limit=8 if perpetual else 1,
+                                level_hint=opened_level_hint,
                             )
                             red_candidate_sent = red_state.last_candidate_sent
                             # Late tiles from the previous swipe invalidate

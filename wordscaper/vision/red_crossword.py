@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 import re
 import numpy as np
 from PIL import Image
-from wordscaper.solver.answer_bank import catalog_frequencies, entries_for_wheel
+from wordscaper.solver.answer_bank import catalog_frequencies, entries_for_wheel, entries_for_level
 from wordscaper.models import Cell, Tile, GridLayout, build_slots
 from wordscaper.vision.results import _ocr
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
@@ -39,6 +39,47 @@ def _red(a, *, overlay=False):
         vermilion |= (r>=175)&(g>=48)&(g<=100)&(b<=57)&(g-b>=24)&(r-g>=105)
         amber |= (r>=180)&(g>=85)&(g<=145)&(b<=65)&(g-b>=40)&(r-g>=72)&(r-b>=125)
     return crimson | vermilion | amber
+
+
+def numbered_header_mask(frame):
+    w,h=frame.size
+    crop=np.asarray(frame.crop((round(.30*w),round(.065*h),
+                                round(.70*w),round(.105*h))).convert("RGB"))
+    return crop.min(axis=2)>=190
+
+
+def red_numbered_level(frame,cmd=None):
+    """Read just the numbered heading, not the pack name or event timer."""
+    cmd=resolve_tesseract_cmd(cmd,required=False)
+    if not cmd:
+        return None
+    mask=numbered_header_mask(frame)
+    if not .015<=mask.mean()<=.60:
+        return None
+    match=re.fullmatch(r"LEVEL([1-9]\d{0,5})",_ocr(mask,cmd,psm=7))
+    return int(match.group(1)) if match else None
+
+
+def numbered_header_matches(reference,frame):
+    a,b=numbered_header_mask(reference),numbered_header_mask(frame)
+    if a.shape!=b.shape:
+        return False
+    union=np.count_nonzero(a|b)
+    return bool(union>=60 and np.count_nonzero(a&b)/union>=.78)
+
+
+def amber_board(frame,layout):
+    """Amber numbered boards must not silently become dictionary events."""
+    for tile in layout.tiles.values():
+        if not tile.filled:
+            continue
+        x,y=tile.center
+        q=max(2,round(tile.width*.27))
+        patch=np.asarray(frame.crop((x-q,y-q,x+q,y+q)).convert("RGB")).astype(np.int16)
+        r,g,b=patch.transpose(2,0,1)
+        if ((r>=215)&(g>=103)&(g<=145)&(b<=65)&(g-b>=48)&(r-g>=85)).mean()>.35:
+            return True
+    return False
 
 
 def _square_boxes(mask,w,top):
@@ -483,9 +524,33 @@ class RedScan:
     patterns: tuple
     primary: list
     recovery: list
+    level: int | None = None
+    bank_status: str = "unidentified"
+    bank_answers: tuple = ()
+    completed: tuple = ()
 
 
-def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cache=None):
+def _numbered_bank(entries,level,letters,require_level):
+    if level is None:
+        return ("unreadable-level" if require_level and entries else "unidentified"),set()
+    rows=entries_for_level(entries,level)
+    if not rows:
+        return "level-not-in-bank",set()
+    inventory=Counter(letters)
+    matches=[]
+    for row in rows:
+        words={str(w).upper() for w in row.get("answers",())}
+        if (Counter(str(row.get("wheel","")).upper())==inventory and words
+                and all(len(w)>=3 and not Counter(w)-inventory for w in words)):
+            matches.append(frozenset(words))
+    if not matches:
+        return "wheel-mismatch",set()
+    if len(set(matches))!=1:
+        return "ambiguous-level",set()
+    return "matched",set(matches[0])
+
+
+def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cache=None,level=None,require_level=False):
     """Rank actually constrained words first, then bounded wheel recovery.
 
     A timer board may have no word containing every wheel letter. Missing or
@@ -495,9 +560,18 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
     cmd=resolve_tesseract_cmd(cmd,required=False)
     letters="".join(sorted(g.letter.upper() for g in wheel))
     inventory=Counter(letters)
-    frequency=catalog_frequencies(entries, letters)
-    exact={w.upper() for e in entries_for_wheel(entries, letters)
-           for w in e.get("answers",[]) if not (Counter(w.upper())-inventory)}
+    status,bank_answers=_numbered_bank(entries,level,letters,require_level)
+    if status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
+        # A numbered board with a catalog entry is not a guessing game.
+        # The player will independently reread the heading and wheel.
+        return RedScan(letters,(),[],[],level,status)
+    if status=="matched":
+        exact=bank_answers
+        frequency=Counter(bank_answers)
+    else:
+        frequency=catalog_frequencies(entries, letters)
+        exact={w.upper() for e in entries_for_wheel(entries, letters)
+               for w in e.get("answers",[]) if not (Counter(w.upper())-inventory)}
     observed={}
     templates=_wheel_templates(frame,wheel)
     completed=set()
@@ -520,9 +594,10 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
         pending.append((slot.length,pattern,tuple(t for t in tiles if not t.filled)))
     # Also keep actual word lengths for unconstrained or partially read slots.
     lengths={length for length,_,_ in pending}
-    words_by_length={n:set(lexicon.candidates(letters,n)) |
-                     {word for word in frequency if len(word)==n}
-                     for n in lengths}
+    words_by_length=({n:{word for word in bank_answers if len(word)==n} for n in lengths}
+                     if status=="matched" else
+                     {n:set(lexicon.candidates(letters,n)) |
+                      {word for word in frequency if len(word)==n} for n in lengths})
     primary={}
     recovery={}
     for n,pattern,blanks in pending:
@@ -562,7 +637,7 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
     # catalog. A fragmented long slot can masquerade as a short one.
     # Try a bounded set of actual full-wheel dictionary words ahead of
     # arbitrary one-letter-mismatch guesses, on the same verified board.
-    if all_blanks and len(letters)>=5:
+    if status!="matched" and all_blanks and len(letters)>=5:
         anagrams=set(lexicon.candidates(letters,len(letters)))-completed-set(primary)
         for word in sorted(anagrams,key=lambda w:(-frequency[w],w))[:8]:
             recovery[word]=((-1,0,-frequency[word],-len(word),word),
@@ -573,7 +648,8 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
     ranked_recovery=[c for _,c in sorted(recovery.values(),key=lambda p:p[0])
                      if c.word not in primary]
     return RedScan(letters,tuple(p for _,p,_ in pending),
-                   ranked_primary[:60],ranked_recovery[:24])
+                   ranked_primary[:60],ranked_recovery[:24],level,status,
+                   tuple(sorted(bank_answers)),tuple(sorted(completed)))
 
 
 def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):

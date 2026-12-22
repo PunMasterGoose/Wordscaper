@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.results import _capsule_candidates, _ocr
 
 
 @lru_cache(maxsize=1)
@@ -171,7 +172,92 @@ def detect_circled_close(frame):
     return Target("CIRCLED X", (round(x*w/width), round(y*h/height)))
 
 
+def prize_dash_panel(frame):
+    """Cheap geometry gate for a bright centered blue card over dimmed home."""
+    w,h=frame.size
+    if w>=h or w<160:
+        return None
+    sw=180; sh=round(sw*h/w)
+    rgb=np.asarray(frame.convert("RGB").resize((sw,sh))).astype(np.int16)
+    r,g,b=rgb.transpose(2,0,1)
+    if np.median(rgb[round(.65*sh):round(.95*sh)].max(axis=2))>65:
+        return None
+    blue=(b>=95)&(b-r>=40)&(b-g>=15)
+    band=blue[round(.25*sh):round(.51*sh)]
+    cols=np.flatnonzero(band.mean(axis=0)>=.58)
+    if not len(cols):
+        return None
+    left,right=int(cols[0]),int(cols[-1])+1
+    if not (.45*sw<=right-left<=.76*sw and abs((left+right)/2-sw/2)<.05*sw
+            and len(cols)>=.63*(right-left)):
+        return None
+    sides=rgb[round(.25*sh):round(.51*sh)].max(axis=2)
+    if max(np.median(sides[:,:round(.13*sw)]),np.median(sides[:,round(.87*sw):]))>75:
+        return None
+    rows=np.flatnonzero((blue[:,left:right].mean(axis=1)>=.35)
+                        & (np.arange(sh)>round(.45*sh)) & (np.arange(sh)<round(.70*sh)))
+    if not len(rows) or not .49*sh<=rows[-1]<=.65*sh:
+        return None
+    return round(left*w/sw),round(right*w/sw),round((rows[-1]+1)*h/sh)
+
+
+def detect_prize_dash(frame,tesseract_cmd=None,*,panel=None):
+    """Collect a verified Prize Dash reward or dismiss its PLAY follow-up.
+
+    Do not tap the generic warning, ad/bonus button, PLAY button, or dimmed
+    level button. The outside target is a measured dark area below the card.
+    """
+    panel=panel or prize_dash_panel(frame)
+    if panel is None:
+        return None
+    cmd=resolve_tesseract_cmd(tesseract_cmd,required=False)
+    if not cmd:
+        return None
+    w,h=frame.size
+    left,right,bottom=panel
+    heading=np.asarray(frame.crop((round(.20*w),round(.125*h),
+                                 round(.80*w),round(.18*h))).convert("RGB"))
+    if _ocr(heading.min(axis=2)>=190,cmd,psm=7)!="PRIZEDASH":
+        return None
+    options=[]
+    for x,y,r,b in _capsule_candidates(frame):
+        height=b-y
+        if not (left-.04*w<=x<r<=right+.04*w and .44*h<=y<b<=bottom+.025*h
+                and abs((x+r)/2-w/2)<.07*w):
+            continue
+        px,py=round(height*.46),round(height*.18)
+        if r-x<=2*px or b-y<=2*py:
+            continue
+        ink=np.asarray(frame.crop((x+px,y+py,r-px,b-py)).convert("RGB")).min(axis=2)>=205
+        label=_ocr(ink,cmd,psm=7)
+        if label in {"COLLECT","PLAY"}:
+            options.append((label,((x+r)//2,(y+b)//2)))
+    if len(options)!=1:
+        return None
+    label,center=options[0]
+    if label=="COLLECT":
+        text=np.asarray(frame.crop((round(.23*w),round(.37*h),round(.77*w),
+                                   round(.42*h))).convert("RGB"))
+        if _ocr(text.min(axis=2)>=190,cmd,psm=7).rstrip("!")=="COMPLETE":
+            return Target("PRIZE DASH COLLECT",center)
+        return None
+    # PLAY indicates a new reward tier, not a claim/purchase prompt.
+    # Verify an empty, dark patch below the panel and away from navigation.
+    for y in (bottom+round(.035*h),bottom+round(.055*h)):
+        if y>=.67*h:
+            continue
+        for x in (round(.12*w),round(.88*w)):
+            radius=round(.025*w)
+            dark=np.asarray(frame.crop((x-radius,y-radius,x+radius,y+radius)).convert("RGB"))
+            if np.percentile(dark.max(axis=2),95)<48 and dark.std()<18:
+                return Target("PRIZE DASH OUTSIDE",(x,y))
+    return None
+
+
 def detect_popup(frame, tesseract_cmd=None):
+    prize=detect_prize_dash(frame,tesseract_cmd)
+    if prize is not None:
+        return prize
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
         return None

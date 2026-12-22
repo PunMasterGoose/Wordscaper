@@ -9,13 +9,13 @@ import numpy as np
 
 from wordscaper.device.bank_first import (
     board_anchors, complete_wheel, same_identity, changed_wheel_labels,
-    stable_new_squares, visible_green_squares, _event_boxes, _event_ready,
+    stable_new_squares, visible_green_squares, _event_boxes, _event_ready, exact_catalog_entry,
 )
 from wordscaper.solver.answer_bank import completed_slot_words, entries_for_wheel, entries_for_level
 from wordscaper.vision.wheel import detect_wheel_letters
 
 
-def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies):
+def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies, *, bank_answers=None):
     """Use catalog/patterns as ordering hints, never as proof of completion."""
     letters = "".join(sorted(letters.upper()))
     available = Counter(letters)
@@ -25,8 +25,12 @@ def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies):
     # Include two-letter words only when the actual scan/catalog suggests them.
     min_length = 2 if (any(s.length == 2 for s in layout.slots)
                        or any(len(w) == 2 for w in known)) else 3
-    candidates = known | {word for length in range(min_length,len(letters)+1)
-                          for word in lexicon.candidates(letters,length)}
+    if bank_answers is not None:
+        known={str(word).upper() for word in bank_answers}
+        candidates=known
+    else:
+        candidates=known | {word for length in range(min_length,len(letters)+1)
+                            for word in lexicon.candidates(letters,length)}
     observed = completed_slot_words(layout)
     patterns = [tuple(layout.tiles[c].letter if layout.tiles[c].filled else None
                       for c in slot.cells)
@@ -140,13 +144,16 @@ class WheelRecoveryState:
         self.level = level if level is not None else self.level
         self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
         self.layout = layout
+        entry=exact_catalog_entry(entries,self.level,wheel)
         self.ranked,self.observed = rank_wheel_candidates(
-            letters,layout,entries,lexicon,frequencies)
+            letters,layout,entries,lexicon,frequencies,
+            bank_answers=entry["answers"] if entry is not None else None)
         if self.pending():
             self.exhausted_at = None
         if not same and self.ranked:
             print(f"Wheel recovery: {letters} | {len(self.ranked)} legal candidates | "
-                  f"{len(anchors)} observed tile anchors. Catalog is a hint, not the answer authority.",
+                  f"{len(anchors)} observed tile anchors. " + (f"BANK ONLY: Level {self.level}."
+                  if entry is not None else "No exact level/wheel match; dictionary recovery."),
                   flush=True)
         return bool(self.ranked)
 
@@ -197,7 +204,9 @@ def recheck_recovery_wheel(state,image,entries,lexicon,frequencies,*,tesseract_c
     confirmed = {w for w in state.confirmed if not set(w) & changed}
     previous = state.letters
     layout,level = state.layout,state.level
-    if not rank_wheel_candidates(new_letters,layout,entries,lexicon,frequencies)[0]:
+    entry=exact_catalog_entry(entries,level,aligned)
+    if not rank_wheel_candidates(new_letters,layout,entries,lexicon,frequencies,
+                                 bank_answers=entry["answers"] if entry is not None else None)[0]:
         return False
     state.reset()
     if state.prepare(image,aligned,layout,entries,lexicon,frequencies,level=level):
