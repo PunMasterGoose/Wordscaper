@@ -29,11 +29,16 @@ def _red(a, *, overlay=False):
     # Wind event tiles have a saturated vermilion face (240, 77, 27).
     # Restrict both channel differences to exclude sunsets and gold coins.
     vermilion=(r>=210)&(g>=53)&(g<=100)&(b<=50)&(g-b>=30)&(r-g>=130)
+    # Amber completed tiles on some numbered/seasonal boards have a
+    # distinct brighter orange face (242, 121, 37). Keep this separate
+    # from vermilion: yellow rewards have a much higher green channel.
+    amber=(r>=215)&(g>=103)&(g<=145)&(b<=65)&(g-b>=48)&(r-g>=85)&(r-b>=155)
     if overlay:
         # Only sample this range inside a measured cell. Reward overlays
         # darken the orange tile under the floating +1.
         vermilion |= (r>=175)&(g>=48)&(g<=100)&(b<=57)&(g-b>=24)&(r-g>=105)
-    return crimson | vermilion
+        amber |= (r>=180)&(g>=85)&(g<=145)&(b<=65)&(g-b>=40)&(r-g>=72)&(r-b>=125)
+    return crimson | vermilion | amber
 
 
 def _square_boxes(mask,w,top):

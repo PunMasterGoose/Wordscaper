@@ -457,3 +457,26 @@ def test_wind_170_first_word_and_filled_board():
         layout = red.red_layout(frame,boxes,timed=False)
         assert len(layout.tiles)==41
         assert sum(t.filled for t in layout.tiles.values()) == (5 if stage=="first" else 41)
+
+
+def test_amber_palette_preserves_solved_and_decorated_tiles():
+    im, _ = decorated_sample()
+    original = red.red_layout(im, timed=False)
+    a = np.array(im)
+    a[red._red(a)] = (242, 121, 37)
+    amber = Image.fromarray(a)
+    detected = red.red_layout(amber, timed=False)
+    assert original is not None and detected is not None
+    assert {(t.center, t.filled) for t in detected.tiles.values()} == {
+        (t.center, t.filled) for t in original.tiles.values()
+    }
+    assert all(red.red_filled(amber, t) == t.filled for t in detected.tiles.values())
+    assert sorted(s.length for s in detected.slots) == sorted(s.length for s in original.slots)
+
+
+def test_amber_palette_rejects_rewards_and_warm_background():
+    colors = np.array([[[242, 121, 37], [255, 196, 0], [175, 76, 54],
+                        [222, 149, 79], [214, 161, 78]]], dtype=np.uint8)
+    assert red._red(colors).tolist() == [[True, False, False, False, False]]
+    canvas = Image.new('RGB', (720, 1561), (242, 121, 37))
+    assert red.red_layout(canvas, timed=False) is None
