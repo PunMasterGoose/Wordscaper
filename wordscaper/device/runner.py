@@ -742,9 +742,18 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     while not stop.is_set():
         automatic_rescan = rescan_next
         rescan_next = False
-        if not automatic_rescan and not hotkeys.wait_to_start(stop):
-            args._perpetual_active = False
-            return
+        auto_initial = False
+        if not automatic_rescan:
+            startup = getattr(args, "startup", None)
+            auto_initial = bool(startup is not None and startup.consume_start())
+            if auto_initial:
+                if stop.is_set() or hotkeys.stopped():
+                    args._perpetual_active = False
+                    return
+                print("AutoLaunch: starting play automatically.", flush=True)
+            elif not hotkeys.wait_to_start(stop):
+                args._perpetual_active = False
+                return
         running = perpetual
         args._perpetual_active = perpetual
         made_progress = False
@@ -776,7 +785,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
             print(
                 ("Checking next-level screen..." if expected_next is not None or time.monotonic() < home_wait_until
                  else "Checking for navigation or an active puzzle...") if automatic_rescan
-                else "F12 received; capturing and analyzing the current board...",
+                else ("AutoLaunch: capturing and analyzing the current board..." if auto_initial
+                      else "F12 received; capturing and analyzing the current board..."),
                 flush=True,
             )
             capture_started = time.perf_counter()

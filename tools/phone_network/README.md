@@ -479,8 +479,14 @@ normally. When integration is enabled, their live entry points reuse a
 matching listener or start the saved listener if it is offline. They test
 UDP/TCP DNS, and refuse to proceed on a failed preflight. Concurrent bot
 startups serialize; the existing listener lock also prevents duplicate servers.
-An already-running paused/off filter is not silently re-enabled. Starting a
-new listener uses its normal saved startup configuration (filter enabled).
+An already-running paused/off filter is not silently re-enabled by ordinary
+bot startup. Wordscaper's explicit `--autolaunch` / `--autostart` / `--standby`
+mode instead sends `--enable-filter` to the registered `bot_start.py`. It enables
+filtering if necessary and waits for the live status to confirm the change,
+then checks DNS over UDP and TCP. Custom allow rules remain unchanged; their
+presence limits the check to connectivity. If filtering or the check fails,
+game launch is blocked. Starting a new listener uses its normal saved startup
+configuration (filter enabled).
 Stopping a bot never stops DNS. No phone DNS, firewall, VPN, or pairing
 settings are changed by the integration.
 

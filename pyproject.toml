@@ -22,4 +22,4 @@ dev = ["pytest>=8.0"]
 wordscaper = "wordscaper.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["wordscaper*"]
+include = ["wordscaper*", "phonebotcore*"]

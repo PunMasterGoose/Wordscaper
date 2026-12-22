@@ -39,7 +39,7 @@ def matching(status, setup):
             and bool(status.get("managed_list")) == bool(setup.get("managed")))
 
 
-def ensure_ready(state, wait_seconds=65):
+def ensure_ready(state, wait_seconds=65, *, enable_filter=False):
     state = Path(state)
     with serialized_start(state):
         setup = read_json(state / "dashboard.json", {}).get("last_setup")
@@ -72,11 +72,31 @@ def ensure_ready(state, wait_seconds=65):
             print("Phone Network: reusing existing listener.", flush=True)
         if not matching(status, setup):
             raise ValueError("Running listener does not match the saved configuration. Check the dashboard; no listener was stopped.")
+        if enable_filter and not status.get("filter_enabled"):
+            print("Phone Network: enabling filtering for AutoLaunch.", flush=True)
+            print(run_cli(state, "on", timeout=20), flush=True)
+            deadline = time.monotonic() + 6
+            while True:
+                status = listener_status(state)
+                if not status.get("running") or not matching(status, setup):
+                    raise ValueError("Listener changed while enabling filtering; aborting AutoLaunch.")
+                if status.get("filter_enabled") is True:
+                    break
+                if time.monotonic() >= deadline:
+                    raise ValueError("Filtering did not become active. Inspect Phone Network.")
+                time.sleep(.25)
         args = ["check", "--auto"]
         if not status.get("filter_enabled") or status.get("allow_rules"):
             args.append("--connectivity-only")
         print(run_cli(state, *args, timeout=20), flush=True)
-        print("Phone Network: PC DNS checks passed.", flush=True)
+        if enable_filter:
+            status = listener_status(state)
+            if (not status.get("running") or not matching(status, setup)
+                    or status.get("filter_enabled") is not True):
+                raise ValueError("Filtering changed during DNS verification; aborting AutoLaunch.")
+            print("Phone Network: filtering enabled and PC DNS checks passed.", flush=True)
+        else:
+            print("Phone Network: PC DNS checks passed.", flush=True)
         if not status.get("filter_enabled"):
             print("Phone Network: filtering is paused/off; left unchanged.", flush=True)
         elif status.get("allow_rules"):
@@ -90,9 +110,11 @@ def ensure_ready(state, wait_seconds=65):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--enable-filter", action="store_true",
+                        help="explicit AutoLaunch request to enable and verify DNS filtering")
     args = parser.parse_args()
     try:
-        ensure_ready(args.state_dir)
+        ensure_ready(args.state_dir, enable_filter=args.enable_filter)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Phone Network: {exc}", file=sys.stderr, flush=True)
         return 1

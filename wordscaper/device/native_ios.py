@@ -220,7 +220,7 @@ class Hotkeys:
         return pressed
 
     def wait_to_start(self, stop):
-        print("Wordscaper ready. Open Wordscapes; F12 starts/resumes, Esc exits.", flush=True)
+        print("Wordscaper ready. Keep Wordscapes open; F12 starts/resumes, Esc exits.", flush=True)
         while not stop.is_set():
             if self.stopped():
                 return False
@@ -267,6 +267,21 @@ async def run_session(args):
     stop = threading.Event()
     Path("diagnostics").mkdir(parents=True, exist_ok=True)
     async with UserspaceRsdTunnel(**native_tunnel_options(args, UserspaceRsdTunnel)) as rsd:
+        startup = getattr(args, "startup", None)
+        was_playing = getattr(args, "_perpetual_active", False)
+        launch_requested = startup is not None and startup.needs_launch(was_playing)
+        launch_ok = False
+        if launch_requested:
+            from phonebotcore import launch_game
+            print(f"AutoLaunch: opening {startup.target.name} without terminating it.", flush=True)
+            try:
+                await launch_game(rsd, startup.target)
+                launch_ok = True
+            except Exception as exc:
+                # Do not send touch input on a guessed foreground app. A
+                # manual fallback is still possible through the normal F12 gate.
+                print(f"AutoLaunch: application launch failed ({exc}). Open "
+                      f"{startup.target.name} manually; F12 starts play.", flush=True)
         server = ScreenStreamServer(
             rsd, bind="127.0.0.1", http_port=args.ios_port, audio_default_on=False
         )
@@ -294,6 +309,43 @@ async def run_session(args):
                     raise NativeConnectionLost(str(exc)) from exc
                 frame.save("diagnostics/last_native_frame.png")
                 print(f"Native video ready: {frame.width}x{frame.height}.", flush=True)
+
+                if launch_requested:
+                    recognized = None
+                    if launch_ok:
+                        from phonebotcore import wait_for_game
+                        from wordscaper.vision.startup import game_screen_ready
+                        startup_keys = Hotkeys()
+                        print("AutoLaunch: waiting for a verified game screen.", flush=True)
+                        verification = asyncio.create_task(asyncio.to_thread(
+                            wait_for_game, frame, native.capture_fresh,
+                            lambda image: game_screen_ready(image, args.tesseract_cmd),
+                            cancelled=lambda: stop.is_set() or startup_keys.stopped(),
+                        ))
+                        done, _ = await asyncio.wait({verification, service},
+                                                     return_when=asyncio.FIRST_COMPLETED)
+                        if service in done:
+                            stop.set()
+                            reader.stop.set()
+                            with suppress(NativeConnectionLost):
+                                await verification
+                            raise NativeConnectionLost("Native screen service stopped during AutoLaunch.")
+                        try:
+                            recognized = await verification
+                        except NativeConnectionLost:
+                            raise
+                        except Exception as exc:
+                            print(f"AutoLaunch: screen verification failed ({exc}); "
+                                  "automatic play disabled.", flush=True)
+                        if startup_keys.stopped():
+                            args._perpetual_active = False
+                            return
+                        if recognized:
+                            print(f"AutoLaunch: verified {recognized}.", flush=True)
+                        else:
+                            print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
+                                  "open Wordscapes and press F12 when ready.", flush=True)
+                    args._perpetual_active = startup.finish_launch(bool(recognized), was_playing)
 
                 from .runner import run_interactive
                 worker = asyncio.create_task(asyncio.to_thread(run_interactive, native, args, stop))

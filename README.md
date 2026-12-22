@@ -130,6 +130,52 @@ py -m pymobiledevice3 mounter auto-mount
 py scripts/get_dictionary.py
 ```
 
+### AutoLaunch (optional)
+
+AutoLaunch is the first integration of the reusable `phonebotcore` startup
+package. It uses the existing **Phone Network** DNS service, then opens the
+installed Wordscapes app through the already paired native device connection.
+
+One-time setup: verify Phone Network is configured for your iPhone, with working
+phone DNS and **Start DNS with puzzle bots** enabled in its dashboard. If the
+dashboard points to an older checkout, enable this setting again from the
+updated checkout. AutoLaunch will explicitly turn filtering on if it was paused
+or off, check the registered listener, launch Wordscapes without killing any
+existing game process, and wait for positive game-screen evidence.
+
+To start playing perpetually:
+
+```powershell
+py -m wordscaper.cli ios --autolaunch --autostart --max-words 0
+```
+
+To open the game but wait for F12:
+
+```powershell
+py -m wordscaper.cli ios --autolaunch --standby --max-words 0
+```
+
+`--autolaunch` alone uses standby; `--autostart` and `--standby` also imply it.
+Without these flags, the existing manual workflow is unchanged. F12 pauses or
+resumes play and Esc exits. Autostart is consumed once; a deliberate pause
+does not trigger another automatic start. An active perpetual AutoLaunch run
+reopens and rechecks the game after reconnecting, while a paused bot does not
+pull it to the foreground on reconnect. Unknown/unsupported launch or screen
+states fall back to manual F12 standby, never an automatic touch.
+
+A failed or missing Phone Network registration blocks AutoLaunch. Explicit
+`--no-phone-network` permits launching without its DNS check, only if your phone
+has working DNS independently. No DNS, VPN, firewall, or pairing settings are
+changed on the phone. The DNS check is from the PC; verify iPhone query counters
+in Phone Network. The shared listener stays on after a bot exits.
+
+Future bots can reuse `phonebotcore.GameTarget`, `phonebotcore.AutoLaunch`,
+`phonebotcore.launch_game`, `phonebotcore.wait_for_game`, and
+`phonebotcore.network.preflight`, setting their own bundle ID and providing
+a game-specific positive-screen recognizer. The package is included in this
+repository; cross-project packaging and live app-launch testing remain a next
+step. No OS service or permanent sign-in launch is installed.
+
 ### Start Wordscaper
 
 Open Wordscapes on the iPhone and leave it on a normal unsolved puzzle. Keep the phone

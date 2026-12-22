@@ -76,3 +76,37 @@ class BotStartTest(unittest.TestCase):
         spawn.return_value.terminate.assert_not_called()
         spawn.return_value.kill.assert_not_called()
         check.assert_not_called()
+
+    @patch("bot_start.run_cli", return_value="DNS OK")
+    @patch("bot_start.spawn_listener")
+    @patch("bot_start.listener_status")
+    def test_autolaunch_enables_paused_listener_and_checks_dns(self, status, spawn, run):
+        off = {**LIVE, "filter_enabled": False}
+        status.side_effect = [off, LIVE, LIVE]
+        bot_start.ensure_ready(self.state, enable_filter=True)
+        spawn.assert_not_called()
+        self.assertEqual([c.args for c in run.call_args_list],
+                         [(self.state,"on"),(self.state,"check","--auto")])
+
+    @patch("bot_start.run_cli", return_value="DNS OK")
+    @patch("bot_start.listener_status", return_value=LIVE)
+    def test_autolaunch_reuses_enabled_listener(self, status, run):
+        bot_start.ensure_ready(self.state, enable_filter=True)
+        run.assert_called_once_with(self.state,"check","--auto",timeout=20)
+
+    @patch("bot_start.run_cli", return_value="DNS OK")
+    @patch("bot_start.listener_status")
+    def test_autolaunch_rejects_listener_change(self, status, run):
+        status.side_effect = [{**LIVE, "filter_enabled": False},
+                              {**LIVE, "transport": "tailnet"}]
+        with self.assertRaises(ValueError):
+            bot_start.ensure_ready(self.state, enable_filter=True)
+        run.assert_called_once_with(self.state,"on",timeout=20)
+
+    @patch("bot_start.run_cli", return_value="DNS OK")
+    @patch("bot_start.listener_status")
+    def test_autolaunch_rejects_filter_off_after_check(self, status, run):
+        status.side_effect = [LIVE, {**LIVE, "filter_enabled": False}]
+        with self.assertRaises(ValueError):
+            bot_start.ensure_ready(self.state, enable_filter=True)
+        run.assert_called_once_with(self.state,"check","--auto",timeout=20)

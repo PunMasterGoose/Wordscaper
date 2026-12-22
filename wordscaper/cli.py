@@ -26,6 +26,13 @@ def build_parser() -> argparse.ArgumentParser:
     ios = sub.add_parser("ios", help="connect to an iPhone over USB or paired Wi-Fi and play the live puzzle")
     ios.add_argument("--no-phone-network", action="store_true",
                      help="skip the optional shared Phone Network DNS preflight")
+    ios.add_argument("--autolaunch", action="store_true",
+                     help="enable Phone Network filtering, open Wordscapes, then wait for F12")
+    startup = ios.add_mutually_exclusive_group()
+    startup.add_argument("--autostart", dest="startup_mode", action="store_const", const="auto",
+                         help="AutoLaunch and begin play after Wordscapes is recognized")
+    startup.add_argument("--standby", dest="startup_mode", action="store_const", const="standby",
+                         help="AutoLaunch and wait for F12 (default with --autolaunch)")
     ios.add_argument("--dictionary", type=Path, default=Path("data/enable1.txt"))
     ios.add_argument("--answer-bank", type=Path, default=Path("data/wordscapes_answers.json"))
     ios.add_argument("--max-solutions", type=int, default=100)
@@ -46,8 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ios":
+        from phonebotcore import AutoLaunch, GameTarget
         from wordscaper.phone_network_bridge import preflight
-        if not preflight(skip=args.no_phone_network):
+        wants_launch = args.autolaunch or args.startup_mode is not None
+        args.startup = (AutoLaunch(GameTarget("Wordscapes", "com.peoplefun.wordcross"),
+                                   autostart=args.startup_mode == "auto") if wants_launch else None)
+        if not preflight(skip=args.no_phone_network, enable_filter=wants_launch):
             return 2
         from wordscaper.device.native_ios import run_native
         run_native(args)

@@ -55,3 +55,19 @@ class BridgeTest(unittest.TestCase):
     def test_timeout(self, run):
         self.write(self.cfg)
         self.assertFalse(preflight(registration=self.registration))
+
+    @patch("wordscaper.phone_network_bridge.subprocess.run")
+    def test_autolaunch_explicitly_enables_registered_filter(self, run):
+        self.write(self.cfg)
+        run.return_value.returncode = 0
+        self.assertTrue(preflight(registration=self.registration, enable_filter=True))
+        run.assert_called_once_with([sys.executable, str(self.launcher), "--state-dir", str(self.directory),
+                                     "--enable-filter"], stdin=subprocess.DEVNULL, timeout=180, check=False)
+
+    @patch("wordscaper.phone_network_bridge.subprocess.run")
+    def test_autolaunch_requires_registration_unless_skipped(self, run):
+        self.assertFalse(preflight(registration=self.registration, enable_filter=True))
+        self.write({"schema": 1, "enabled": False})
+        self.assertFalse(preflight(registration=self.registration, enable_filter=True))
+        self.assertTrue(preflight(registration=self.registration, enable_filter=True, skip=True))
+        run.assert_not_called()
