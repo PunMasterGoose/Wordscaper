@@ -67,6 +67,72 @@ class LevelButtonTests(TestCase):
             self.assertIsNone(home.detect_level_button(im))
 
 
+def difficulty_capsule(label='LEVEL 204', y=1090, rim=(238,34,42)):
+    frame=Image.new('RGB',(720,1561),(240,230,135))
+    draw=ImageDraw.Draw(frame)
+    # The footer is joined to the main control. It is not a separate
+    # candidate and the tap must remain in the upper label capsule.
+    draw.rounded_rectangle((232,y+17,488,y+97),radius=18,fill=rim)
+    draw.rounded_rectangle((190,y-42,530,y+42),radius=42,fill=rim)
+    draw.rounded_rectangle((201,y-32,519,y+32),radius=32,fill=(120,120,68))
+    try:
+        font=ImageFont.truetype('DejaVuSans-Bold.ttf',42)
+    except OSError:
+        font=ImageFont.load_default()
+    draw.text((360,y),label,font=font,fill='white',anchor='mm')
+    draw.text((360,y+65),'HARD',font=font,fill='white',anchor='mm')
+    # Outer sparkles should not be treated as digits or punctuation.
+    draw.ellipse((487,y+13,495,y+19),fill='white')
+    draw.line((191,y-10,203,y-10),fill='white',width=3)
+    return frame
+
+
+class DifficultyButtonTests(TestCase):
+    def test_colored_rims_and_footer(self):
+        for rim in ((238,34,42),(165,45,210),(45,65,230)):
+            for y in (970,1090,1260):
+                with self.subTest(rim=rim,y=y):
+                    im=np.asarray(difficulty_capsule(y=y,rim=rim))[:,:,::-1].copy()
+                    self.assertTrue(home.level_screen_geometry_hint(im))
+                    with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+                         patch.object(home,'_ocr',return_value='LEVEL204'):
+                        result=home.probe_level_screen(im)
+                    self.assertEqual(result.button.level,204)
+                    self.assertLessEqual(abs(result.button.center[1]-y),10)
+                    self.assertLessEqual(abs(result.button.center[0]-360),10)
+
+    def test_colored_control_requires_complete_level_number(self):
+        im=np.asarray(difficulty_capsule('LEVEL'))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEVEL'):
+            probe=home.probe_level_screen(im)
+        self.assertIsNone(probe.button)
+        self.assertTrue(probe.waiting_for_label)
+
+    def test_colored_control_with_unrelated_label_never_tapped(self):
+        im=np.asarray(difficulty_capsule('CONTINUE'))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='CONTINUE'):
+            probe=home.probe_level_screen(im)
+        self.assertIsNone(probe.button)
+        self.assertFalse(probe.waiting_for_label)
+
+    def test_solid_colored_panel_without_rim_is_not_home_geometry(self):
+        frame=Image.new('RGB',(720,1561),(240,230,135))
+        ImageDraw.Draw(frame).rounded_rectangle((190,1020,530,1150),radius=45,fill=(238,34,42))
+        im=np.asarray(frame)[:,:,::-1].copy()
+        self.assertFalse(home._colored_button_outlines(im))
+
+    def test_real_ocr_difficulty_label_with_sparkles(self):
+        cmd=home.resolve_tesseract_cmd(None,required=False)
+        if not cmd:
+            self.skipTest('Tesseract unavailable')
+        im=np.asarray(difficulty_capsule())[:,:,::-1].copy()
+        probe=home.probe_level_screen(im,tesseract_cmd=cmd)
+        self.assertIsNotNone(probe.button)
+        self.assertEqual(probe.button.level,204)
+
+
 class HomeRouterTests(TestCase):
     def _run(self, *, completed=False):
         from wordscaper.device import runner

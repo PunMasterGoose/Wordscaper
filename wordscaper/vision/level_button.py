@@ -79,6 +79,71 @@ def button_outlines(image: np.ndarray, *, fallback=True) -> list[tuple[int, int,
     return unique
 
 
+def _colored_button_outlines(image):
+    """Find the upper capsule of difficulty-tagged LEVEL buttons.
+
+    A strongly chromatic rim can be red, magenta, or blue rather than
+    white. Require two horizontal rims surrounding a quieter interior,
+    plus both measured curved sides. The attached difficulty tab extends
+    below the lower rim and must not be included in the label crop.
+    """
+    h,w=image.shape[:2]
+    x0,x1=round(.10*w),round(.90*w)
+    y0,y1=round(.49*h),round(.91*h)
+    step=max(1,round(w/360))
+    sample=image[y0:y1:step,x0:x1:step].astype(np.int16)
+    b,g,r=sample.transpose(2,0,1)
+    # Red and purple/blue difficulty rims contrast strongly with green;
+    # yellow scenery and white text do not meet this criterion.
+    peak=np.maximum(r,b)
+    color=(peak>=120)&(peak-g>=70)
+    def sx(f):
+        return round((f*w-x0)/step)
+    central=color[:,sx(.32):sx(.68)]
+    if not central.size:
+        return []
+    rows=np.flatnonzero(central.mean(axis=1)>=.72)
+    if not len(rows):
+        return []
+    starts=np.r_[0,np.flatnonzero(np.diff(rows)>2)+1]
+    ends=np.r_[starts[1:],len(rows)]
+    bands=[(int(rows[i]),int(rows[j-1])+1) for i,j in zip(starts,ends)
+           if j-i>=max(2,round(.002*h/step))]
+    boxes=[]
+    for i,(top,top_end) in enumerate(bands):
+        if (top_end-top)*step>.016*h:
+            continue  # large filled panels are not capsule rims
+        for bottom,bottom_end in bands[i+1:]:
+            gap=(bottom-top)*step
+            if gap>.10*h:
+                break
+            if gap<.026*h:
+                continue
+            interior=color[top_end:bottom]
+            if not len(interior) or central[top_end:bottom].mean()>.28:
+                continue
+            middle=interior[round(.24*len(interior)):round(.76*len(interior))]
+            left=middle[:,sx(.12):sx(.36)]
+            right=middle[:,sx(.64):sx(.88)]
+            if not left.size or not right.size:
+                continue
+            if (min(left.any(axis=1).mean(),right.any(axis=1).mean())<.68
+                    or max(left.mean(),right.mean())>.60):
+                continue
+            lx=np.flatnonzero(left.any(axis=0))+sx(.12)
+            rx=np.flatnonzero(right.any(axis=0))+sx(.64)
+            l=x0+int(lx.min())*step
+            rr=x0+(int(rx.max())+1)*step
+            # The difficulty footer may be a continuation of the bottom
+            # band. Measure only a rim roughly as thick as the top one.
+            end=min(bottom_end,bottom+max(2,top_end-top))
+            box=(l,y0+top*step,rr-l,(end-top)*step)
+            if _valid_box(box,w,h):
+                boxes.append(box)
+            break
+    return boxes
+
+
 def _logo_mask(image):
     h,w=image.shape[:2]
     logo=image[round(.13*h):round(.26*h),round(.04*w):round(.96*w)]
@@ -97,7 +162,9 @@ def _logo_shape(image):
 
 def level_screen_geometry_hint(image):
     """Cheap preflight even when an old crossword identity looks valid."""
-    return bool(button_outlines(image,fallback=cv2 is None)) or _logo_shape(image)
+    return (isinstance(image,np.ndarray) and image.ndim==3
+            and (bool(_colored_button_outlines(image))
+                 or bool(button_outlines(image,fallback=cv2 is None)) or _logo_shape(image)))
 
 
 def _home_logo(image,cmd):
@@ -142,7 +209,7 @@ def _decorated_button(image, cmd, logo_confirmed):
     return matches[0] if len(matches)==1 else None
 
 
-def _read_label(image, box, cmd):
+def _read_label(image, box, cmd, *, sparkles=False):
     x,y,w,h=box
     px,py=round(w*.08),round(h*.18)
     crop=image[y+py:y+h-py,x+px:x+w-px]
@@ -157,6 +224,19 @@ def _read_label(image, box, cmd):
     partial=False
     saw_text=False
     for mask in masks:
+        if sparkles:
+            # Animated highlights outside the label often OCR as punctuation.
+            # Remove isolated column groups too short to contain a glyph,
+            # without trimming the edges of the numeric label.
+            columns=np.flatnonzero(mask.any(axis=0))
+            starts=np.r_[0,np.flatnonzero(np.diff(columns)>1)+1]
+            ends=np.r_[starts[1:],len(columns)]
+            for i,j in zip(starts,ends):
+                if i>=j:
+                    continue
+                l,r=int(columns[i]),int(columns[j-1])+1
+                if mask[:,l:r].sum(axis=0).max()<.19*h:
+                    mask[:,l:r]=False
         if not .012<=float(mask.mean())<=.65:
             continue
         value=_ocr(mask,cmd,psm=7)
@@ -172,11 +252,22 @@ def probe_level_screen(image, *, tesseract_cmd=None):
     """Separate a verified button from a real but temporarily unreadable home."""
     if not isinstance(image,np.ndarray) or image.ndim!=3:
         return LevelScreenProbe()
-    boxes=button_outlines(image)
+    colored=_colored_button_outlines(image)
     cmd=resolve_tesseract_cmd(tesseract_cmd,required=False)
     if cmd is None:
         return LevelScreenProbe()
     matches=[]; partial=False; saw_text=False
+    for box in colored:
+        level,seen,readable=_read_label(image,box,cmd,sparkles=True)
+        partial |= seen
+        saw_text |= readable
+        if level is not None:
+            matches.append(LevelButton(level,box))
+    if len(matches)==1:
+        return LevelScreenProbe(matches[0],True)
+    if len(matches)>1:
+        return LevelScreenProbe(waiting_for_label=True)
+    boxes=button_outlines(image)
     for box in boxes:
         level,seen,readable=_read_label(image,box,cmd)
         partial |= seen
@@ -193,7 +284,7 @@ def probe_level_screen(image, *, tesseract_cmd=None):
     # navigation candidate, never permission to tap. A readable unrelated
     # control is not a home button and should go to normal popup routing.
     return LevelScreenProbe(decorated, bool(decorated or partial or logo_confirmed
-                                            or (boxes and not saw_text)))
+                                            or ((boxes or colored) and not saw_text)))
 
 
 def detect_level_button(image: np.ndarray, *, tesseract_cmd: str | None = None,
