@@ -160,11 +160,19 @@ def word_drop_entry(frame, tesseract_cmd=None):
     # and background detail. Retain historical layouts as a fallback.
     layouts = [_button_layout(frame,box) for box in entry_button_boxes(frame)]
     layouts += sorted(_ENTRY_LAYOUTS,
-                      key=lambda item: _entry_green_score(frame,item[1]),reverse=True)
+                      key=lambda item: (_label_band(frame,item[0]) and _label_band(frame,item[1]),
+                                        _entry_green_score(frame,item[1])),reverse=True)
     for upper,lower,center_y in layouts:
-        if _read(frame,upper,cmd,white_only=True) not in {"SPECIALPUZZLE","BONUSLEVEL"}:
+        # Animated outlines can OCR as pipes, braces or other punctuation
+        # on either edge of otherwise exact labels. Do not strip letters
+        # or digits, and never accept a substring or a fuzzy label match.
+        heading = _read(frame,upper,cmd,white_only=True)
+        heading = re.sub(r"^[^A-Z0-9]+|[^A-Z0-9]+$", "", heading)
+        if heading not in {"SPECIALPUZZLE","BONUSLEVEL"}:
             continue
-        if _read(frame,lower,cmd,white_only=True) != "WORDDROP":
+        label = _read(frame,lower,cmd,white_only=True)
+        label = re.sub(r"^[^A-Z0-9]+|[^A-Z0-9]+$", "", label)
+        if label != "WORDDROP":
             continue
         return (round(frame.width*.50),round(frame.height*center_y))
     return None

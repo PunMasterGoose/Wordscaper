@@ -830,6 +830,58 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         and same_identity(bank_first_state,bank_first_state.reference,
                                           observation.image,_same_play_surface))
                     or geometry_history.matches(observation.image,_same_play_surface)))
+                # The logo/outline of a bonus entrance is also home evidence.
+                # Recognize its two labels BEFORE the generic LEVEL wait or a
+                # retained crossword/recovery queue can swallow the frame.
+                # Even a stale regular identity must yield to a verified entrance.
+                special_hints = (observation.read("special.hints",lambda: special_screen_hints(frame))
+                                 if perpetual and attempt == 0 else (False,False))
+                if perpetual and attempt == 0:
+                    entry = (word_drop_entry(frame,args.tesseract_cmd)
+                             if special_hints[1] or time.monotonic() < home_wait_until
+                             or (not verified_regular and (expected_next is not None
+                                 or first_scan or recovery_streak or drop_session.active))
+                             else None)
+                    if entry is not None:
+                        # Seeing the same entrance just after a tap does NOT
+                        # prove the bonus finished. The tap may have been lost
+                        # to animation; only a zero counter can prove completion.
+                        if drop_session.active and drop_session.count == 0:
+                            drop_session.reset()
+                            args._drop_session_active = False
+                            drop_reference,cached_drop_wheel = None,[]
+                            drop_entry_blocked = args._drop_entry_blocked = True
+                        if drop_entry_blocked:
+                            print("Word Drop already completed; waiting for numbered levels.",flush=True)
+                        else:
+                            print(f"Word Drop entrance detected at {entry}; confirming.",flush=True)
+                            if open_word_drop(native,frame,entry,
+                                              guard=lambda:hotkeys.guard(stop),
+                                              tesseract_cmd=args.tesseract_cmd):
+                                drop_session.reset()
+                                drop_session.active = True
+                                args._drop_session_active = True
+                                drop_reference,cached_drop_wheel = None,[]
+                                bank_first_state.reset()
+                                wheel_recovery_state.reset()
+                                geometry_history.reset()
+                                red_state.reset()
+                                red_missing_scans = 0
+                                opened_level_hint = None
+                                active_signature = active_answer_bank = None
+                                active_completed_words.clear()
+                                verified_words.clear()
+                                attempted_words.clear()
+                                expected_next = transition_since = None
+                                transition_confirmed = False
+                                home_wait_until = 0.0
+                                made_progress = True
+                                print("Opening Special Puzzle: Word Drop.",flush=True)
+                                wait_for_recovery(.35,lambda:hotkeys.guard(stop))
+                            else:
+                                print("Word Drop entrance confirmation obscured; retrying.",flush=True)
+                        level_complete = True
+                        break
                 # A numbered LEVEL button is affirmative navigation evidence.
                 # It must win even over a stale wheel, bank, or event identity.
                 # A cheap shape gate preserves the fast path on a known board.
@@ -908,7 +960,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         and time.monotonic() < quick_until):
                     button = observation.read("home", lambda: detect_level_button(
                         observation.image, tesseract_cmd=args.tesseract_cmd))
-                    if button is None and not special_screen_hints(frame)[1]:
+                    if button is None and not special_hints[1]:
                         level_complete = True
                         break
                 # Classify crimson tiles before trusting a cached regular
@@ -1059,55 +1111,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 # Special puzzles have no crossword. Route them before
                 # normal completion, popup and grid detection.
                 if perpetual and attempt == 0 and not verified_regular and not fast_home:
-                    counter_hint, entrance_hint = special_screen_hints(frame)
-                    home_button = None
-                    # A recognizable control, not a color patch, schedules
-                    # entrance OCR. During confirmed navigation or initial
-                    # scans, also check labels even if the rim is animating.
-                    entry = (word_drop_entry(frame,args.tesseract_cmd)
-                             if entrance_hint or expected_next is not None or first_scan
-                             or recovery_streak or drop_session.active else None)
-                    if entry is not None:
-                        if drop_session.active:
-                            print("Word Drop returned to the home screen; leaving special mode.",flush=True)
-                            drop_session.reset()
-                            args._drop_session_active = False
-                            drop_reference,cached_drop_wheel = None,[]
-                            drop_entry_blocked = True
-                            args._drop_entry_blocked = True
-                            home_button = observation.read("home", lambda: detect_level_button(observation.image,tesseract_cmd=args.tesseract_cmd))
-                            if home_button is None:
-                                print("Word Drop finished. Waiting for the main level screen; not reopening the daily puzzle.",flush=True)
-                                level_complete = True
-                                break
-                        elif drop_entry_blocked:
-                            home_button = observation.read("home", lambda: detect_level_button(observation.image,tesseract_cmd=args.tesseract_cmd))
-                            if home_button is None:
-                                print("Word Drop was already completed this session; waiting for the main level screen.",flush=True)
-                                level_complete = True
-                                break
-                        else:
-                            print(f"Word Drop entrance detected at {entry}; confirming.",flush=True)
-                            if open_word_drop(native,frame,entry,
-                                              guard=lambda:hotkeys.guard(stop),
-                                              tesseract_cmd=args.tesseract_cmd):
-                                drop_session.reset()
-                                drop_session.active = True
-                                args._drop_session_active = True
-                                drop_reference,cached_drop_wheel = None,[]
-                                bank_first_state.reset()
-                                wheel_recovery_state.reset()
-                                geometry_history.reset()
-                                opened_level_hint = None
-                                transition_since = None
-                                made_progress = True
-                                print("Opening Special Puzzle: Word Drop.",flush=True)
-                                wait_for_recovery(.35,lambda:hotkeys.guard(stop))
-                            else:
-                                print("Word Drop entrance confirmation obscured; retrying.",flush=True)
-                            level_complete = True
-                            break
-
+                    counter_hint, _ = special_hints
                     # OCR is cheap compared with crossword reconstruction and
                     # lets a process started mid-puzzle recover the special mode.
                     probe_drop = should_probe_word_drop(
@@ -1235,6 +1239,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                             else:
                                 print("Word Drop wheel incomplete; refreshing scan.", flush=True)
                         else:
+                            drop_session.count = 0
                             print("Word Drop: zero words left; waiting for results.", flush=True)
                             cleared = clear_popups(
                                 native,frame,guard=lambda:hotkeys.guard(stop),
@@ -1283,8 +1288,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         drop_session.reset()
                         args._drop_session_active = False
                         drop_reference,cached_drop_wheel = None,[]
-                        drop_entry_blocked = True
-                        args._drop_entry_blocked = True
+                        drop_entry_blocked = args._drop_entry_blocked = regular_level is None
                         if regular_level is not None:
                             print(f"Numbered Level {regular_level} recognized; leaving Word Drop mode.", flush=True)
 
