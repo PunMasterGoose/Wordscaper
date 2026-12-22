@@ -96,7 +96,21 @@ def _colored_button_outlines(image):
     # Red and purple/blue difficulty rims contrast strongly with green;
     # yellow scenery and white text do not meet this criterion.
     peak=np.maximum(r,b)
+    # A warm sunset or pink event background can satisfy an absolute
+    # channel-difference threshold across an entire side of the screen.
+    # Start with relative saturation, which isolates the vivid difficulty
+    # rim from pastel scenery. Retain the old looser mask as a fallback
+    # for genuinely muted button palettes.
     color=(peak>=120)&(peak-g>=70)
+    for mask in (color&(2*g<=peak),color):
+        boxes=_colored_capsules(mask,h,w,x0,y0,step)
+        if boxes:
+            return boxes
+    return []
+
+
+def _colored_capsules(color,h,w,x0,y0,step):
+    """Measure both sides and rims in a candidate chromatic mask."""
     def sx(f):
         return round((f*w-x0)/step)
     central=color[:,sx(.32):sx(.68)]
@@ -219,6 +233,18 @@ def _read_label(image, box, cmd, *, sparkles=False):
     # Both masks isolate the label; never accept a number alone.
     brightness=crop.min(axis=2)
     masks=[brightness>=195,brightness>=165]
+    if sparkles:
+        # A resized or dimmed button can have thin antialiased glyphs that
+        # disappear at fixed thresholds. Measure contrast within the
+        # already isolated dark button, not against the surrounding scene.
+        floor=float(np.median(brightness))
+        ink=float(np.percentile(brightness,98))
+        if floor<=135 and ink-floor>=65:
+            threshold=round(floor+.64*(ink-floor))
+            if ink<220:
+                masks.insert(0,brightness>=threshold)
+            else:
+                masks.append(brightness>=threshold)
     if np.median(brightness)>160:
         masks.append(crop.max(axis=2)<=95)
     partial=False
@@ -244,7 +270,8 @@ def _read_label(image, box, cmd, *, sparkles=False):
         match=re.fullmatch(r"LEVEL([1-9]\d{0,5})",value)
         if match:
             return int(match.group(1)),True,True
-        partial |= value.startswith("LEVE")
+        partial |= (value.startswith("LEVE") or
+                    bool(re.fullmatch(r"LE[A-Z£]{1,3}[0-9]{1,6}",value)))
     return None,partial,saw_text
 
 

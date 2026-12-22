@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from wordscaper.vision import level_button as home
 
 
@@ -67,8 +67,9 @@ class LevelButtonTests(TestCase):
             self.assertIsNone(home.detect_level_button(im))
 
 
-def difficulty_capsule(label='LEVEL 204', y=1090, rim=(238,34,42)):
-    frame=Image.new('RGB',(720,1561),(240,230,135))
+def difficulty_capsule(label='LEVEL 204', y=1090, rim=(238,34,42), background=None):
+    frame=(background.copy() if background is not None else
+           Image.new('RGB',(720,1561),(240,230,135)))
     draw=ImageDraw.Draw(frame)
     # The footer is joined to the main control. It is not a separate
     # candidate and the tap must remain in the upper label capsule.
@@ -101,6 +102,32 @@ class DifficultyButtonTests(TestCase):
                     self.assertLessEqual(abs(result.button.center[1]-y),10)
                     self.assertLessEqual(abs(result.button.center[0]-360),10)
 
+    def test_warm_pastel_scenery_does_not_extend_colored_rim(self):
+        # A warm gradient on the left exceeds the OLD absolute channel
+        # difference threshold even though it is much less saturated than
+        # the button. Its pixels must not become part of the measured side.
+        gradient=np.linspace((235,132,140),(155,118,150),720).astype(np.uint8)
+        background=Image.fromarray(np.tile(gradient,(1561,1,1)))
+        im=np.asarray(difficulty_capsule('LEVEL 226',background=background))[:,:,::-1].copy()
+        boxes=home._colored_button_outlines(im)
+        self.assertEqual(len(boxes),1)
+        self.assertLessEqual(abs(boxes[0][0]-190),10)
+        self.assertLessEqual(abs(boxes[0][2]-340),15)
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEVEL226'):
+            probe=home.probe_level_screen(im)
+        self.assertEqual(probe.button.level,226)
+        self.assertLessEqual(abs(probe.button.center[0]-360),10)
+
+    def test_muted_rim_can_still_use_absolute_color_geometry(self):
+        # Relative saturation deliberately excludes this subdued rim; the
+        # existing geometry remains available when the strong mask is empty.
+        im=np.asarray(difficulty_capsule(rim=(220,125,130)))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEVEL204'):
+            probe=home.probe_level_screen(im)
+        self.assertEqual(probe.button.level,204)
+
     def test_colored_control_requires_complete_level_number(self):
         im=np.asarray(difficulty_capsule('LEVEL'))[:,:,::-1].copy()
         with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
@@ -116,6 +143,24 @@ class DifficultyButtonTests(TestCase):
             probe=home.probe_level_screen(im)
         self.assertIsNone(probe.button)
         self.assertFalse(probe.waiting_for_label)
+
+    def test_dimmed_and_rescaled_label_uses_measured_text_contrast(self):
+        cmd=home.resolve_tesseract_cmd(None,required=False)
+        if not cmd:
+            self.skipTest('Tesseract unavailable')
+        frame=ImageEnhance.Brightness(difficulty_capsule()).enhance(.80).resize((540,1171))
+        im=np.asarray(frame)[:,:,::-1].copy()
+        probe=home.probe_level_screen(im,tesseract_cmd=cmd)
+        self.assertIsNotNone(probe.button)
+        self.assertEqual(probe.button.level,204)
+
+    def test_damaged_level_prefix_is_wait_only_not_permission_to_tap(self):
+        im=np.asarray(difficulty_capsule())[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEEL226'):
+            probe=home.probe_level_screen(im)
+        self.assertIsNone(probe.button)
+        self.assertTrue(probe.waiting_for_label)
 
     def test_solid_colored_panel_without_rim_is_not_home_geometry(self):
         frame=Image.new('RGB',(720,1561),(240,230,135))
