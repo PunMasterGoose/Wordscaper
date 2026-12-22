@@ -20,7 +20,8 @@ from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.observation import FrameObservation
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.level_button import detect_level_button
+from wordscaper.vision.level_button import (detect_level_button, LevelScreenProbe,
+                                           level_screen_geometry_hint)
 from wordscaper.vision.popups import clear_popups, detect_circled_close, PopupRetryState
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
@@ -709,6 +710,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
     transition_since = None
     last_transition_popup = 0.0
     quick_until = 0.0
+    home_wait_until = 0.0
     # Preserve only the special-mode flags across a native USB reconnect.
     # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
@@ -751,6 +753,7 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                 transition_confirmed = False
                 transition_since = None
                 last_transition_popup = 0.0
+                home_wait_until = 0.0
                 recovery_streak = 0
                 attempted_words.clear()
                 bank_first_state.reset()
@@ -768,8 +771,8 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                     print("Perpetual play active. F12 pauses; Esc exits.", flush=True)
             hotkeys.guard(stop)
             print(
-                ("Checking next-level screen..." if expected_next is not None
-                 else "Rescanning after confirmed word...") if automatic_rescan
+                ("Checking next-level screen..." if expected_next is not None or time.monotonic() < home_wait_until
+                 else "Checking for navigation or an active puzzle...") if automatic_rescan
                 else "F12 received; capturing and analyzing the current board...",
                 flush=True,
             )
@@ -799,16 +802,6 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         made_progress = True
                         level_complete = True
                         break
-                # Give the expected button several fresh chances between
-                # costly full-screen OCR scans. Never tap from this shortcut.
-                if (perpetual and attempt == 0 and transition_confirmed
-                        and expected_next is not None and not drop_session.active
-                        and time.monotonic() < quick_until):
-                    button = observation.read("home", lambda: detect_level_button(
-                        observation.image, tesseract_cmd=args.tesseract_cmd))
-                    if button is None and not special_screen_hints(frame)[1]:
-                        level_complete = True
-                        break
                 # If both the physical wheel and known board still match,
                 # this is regular play, not a special puzzle or navigation.
                 # Do not launch unrelated OCR subprocesses on that frame.
@@ -823,6 +816,87 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
                         and same_identity(bank_first_state,bank_first_state.reference,
                                           observation.image,_same_play_surface))
                     or geometry_history.matches(observation.image,_same_play_surface)))
+                # A numbered LEVEL button is affirmative navigation evidence.
+                # It must win even over a stale wheel, bank, or event identity.
+                # A cheap shape gate preserves the fast path on a known board.
+                if perpetual and automatic_rescan and (
+                        not verified_regular or expected_next is not None
+                        or time.monotonic() < home_wait_until
+                        or level_screen_geometry_hint(observation.image)):
+                    home_probe = detect_level_button(
+                        observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True)
+                    if isinstance(home_probe,LevelScreenProbe):
+                        early_button = home_probe.button
+                        home_pending = home_probe.waiting_for_label
+                    else:
+                        early_button = home_probe
+                        home_pending = early_button is not None
+                    observation.read("home",lambda:early_button)
+                    if early_button is not None:
+                        home_wait_until = time.monotonic() + 1.5
+                        if expected_next is not None and early_button.level != expected_next:
+                            print(f"Visible LEVEL {early_button.level} supersedes stale expected LEVEL {expected_next}; rechecking before tap.",flush=True)
+                        try:
+                            frame,opened_level = open_level_if_visible(
+                                native,frame,guard=lambda:hotkeys.guard(stop),
+                                tesseract_cmd=args.tesseract_cmd,button=early_button,already_scanned=True)
+                        except ValueError as exc:
+                            # A changing/obscured home button is navigation,
+                            # never a reason to invoke crossword reconstruction.
+                            print(f"Level screen changed during opening; waiting for a fresh button ({exc}).",flush=True)
+                            home_wait_until = time.monotonic() + 1.5
+                            level_complete = True
+                            break
+                        if opened_level is not None:
+                            if transition_since is not None:
+                                print(f"Transition to Level {opened_level}: {time.monotonic()-transition_since:.2f}s.",flush=True)
+                            expected_next = transition_since = None
+                            transition_confirmed = False
+                            home_wait_until = 0.0
+                            drop_session.reset()
+                            args._drop_session_active = False
+                            drop_reference,cached_drop_wheel = None,[]
+                            drop_entry_blocked = args._drop_entry_blocked = False
+                            active_signature = active_answer_bank = None
+                            active_completed_words.clear()
+                            verified_words.clear()
+                            attempted_words.clear()
+                            bank_first_state.reset()
+                            wheel_recovery_state.reset()
+                            geometry_history.reset()
+                            popup_retry.reset()
+                            red_state.reset()
+                            red_missing_scans = 0
+                            opened_level_hint = opened_level
+                            made_progress = True
+                            print(f"Level {opened_level} opened; analyzing crossword.",flush=True)
+                        level_complete = True
+                        break
+                    if home_pending or time.monotonic() < home_wait_until:
+                        if home_pending:
+                            if time.monotonic() >= home_wait_until:
+                                print("Home screen recognized; waiting for a readable LEVEL button (no crossword scan).",flush=True)
+                                DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                                frame.save(DIAGNOSTICS/"navigation_wait.png")
+                            home_wait_until = time.monotonic() + 1.5
+                        if time.monotonic()-last_transition_popup >= 2:
+                            cleared = clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                                   tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                            last_transition_popup = time.monotonic()
+                            if cleared is not frame:
+                                made_progress = True
+                        level_complete = True
+                        break
+                # Give the expected button several fresh chances between
+                # costly full-screen OCR scans. Never tap from this shortcut.
+                if (perpetual and attempt == 0 and transition_confirmed
+                        and expected_next is not None and not drop_session.active
+                        and time.monotonic() < quick_until):
+                    button = observation.read("home", lambda: detect_level_button(
+                        observation.image, tesseract_cmd=args.tesseract_cmd))
+                    if button is None and not special_screen_hints(frame)[1]:
+                        level_complete = True
+                        break
                 # Classify crimson tiles before trusting a cached regular
                 # board. Even disconnected completed columns are event evidence.
                 boxes = observation.read("red.boxes",lambda: red_boxes(frame))
@@ -1922,9 +1996,9 @@ def run_interactive(native: NativeIOS, args, stop) -> None:
         finally:
             if running and not stop.is_set():
                 rescan_next = True
-                recovery_streak = 0 if made_progress or expected_next is not None else recovery_streak + 1
+                recovery_streak = 0 if made_progress or expected_next is not None or time.monotonic() < home_wait_until else recovery_streak + 1
                 if not made_progress:
-                    navigating = expected_next is not None
+                    navigating = expected_next is not None or time.monotonic() < home_wait_until
                     delay = .12 if navigating or drop_candidate_sent or red_candidate_sent else recovery_delay(recovery_streak)
                     if not navigating:
                         print(f"Recovery: fresh scan in {delay:g}s (F12 pauses; Esc exits).", flush=True)

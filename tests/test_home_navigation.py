@@ -1,0 +1,144 @@
+"""Home-screen recognition and post-word router regressions."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from wordscaper.vision import level_button as home
+
+
+def capsule(label='LEVEL 245', y=1100, brightness=255):
+    frame=Image.new('RGB',(720,1561),(30,40,60))
+    draw=ImageDraw.Draw(frame)
+    ink=(brightness,)*3
+    draw.rounded_rectangle((190,y-42,530,y+42),radius=42,outline=ink,width=5)
+    try:
+        font=ImageFont.load_default(size=38)
+    except TypeError:
+        font=ImageFont.load_default()
+    draw.text((360,y),label,font=font,fill=ink,anchor='mm')
+    return frame
+
+
+class LevelButtonTests(TestCase):
+    def test_capsule_varied_positions_and_dimmed_outline(self):
+        for y,brightness in ((900,255),(1100,255),(1320,255),(1120,182)):
+            with self.subTest(y=y,brightness=brightness):
+                im=np.asarray(capsule(y=y,brightness=brightness))[:,:,::-1].copy()
+                with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+                     patch.object(home,'_ocr',return_value='LEVEL245'):
+                    result=home.detect_level_button(im,return_probe=True)
+                self.assertIsNotNone(result.button)
+                self.assertEqual(result.button.level,245)
+                self.assertLessEqual(abs(result.button.center[1]-y),5)
+
+    def test_partial_level_label_is_navigation_not_action(self):
+        im=np.asarray(capsule('LEVEL'))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEVEL'):
+            result=home.detect_level_button(im,return_probe=True)
+        self.assertTrue(result.waiting_for_label)
+        self.assertIsNone(result.button)
+
+    def test_outline_without_readable_label_waits_without_tapping(self):
+        im=np.asarray(capsule(''))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value=''):
+            result=home.detect_level_button(im,return_probe=True)
+        self.assertTrue(result.waiting_for_label)
+        self.assertIsNone(result.button)
+
+    def test_unrelated_control_is_not_level_screen(self):
+        im=np.asarray(capsule('CONTINUE'))[:,:,::-1].copy()
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='CONTINUE'):
+            result=home.detect_level_button(im,return_probe=True)
+        self.assertFalse(result.waiting_for_label)
+        self.assertIsNone(result.button)
+
+    def test_no_capsule_no_level_button_from_plain_background(self):
+        im=np.zeros((1561,720,3),np.uint8)
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',side_effect=AssertionError('unnecessary OCR')):
+            self.assertIsNone(home.detect_level_button(im))
+
+
+class HomeRouterTests(TestCase):
+    def _run(self, *, completed=False):
+        from wordscaper.device import runner
+        puzzle=Image.new('RGB',(720,1561),(10,20,30))
+        partial=capsule('LEVEL')
+        ready=capsule('LEVEL 246')
+        opened=Image.new('RGB',puzzle.size,(100,120,140))
+        stop=Event()
+        native=Mock()
+        native.capture.side_effect=[puzzle,partial,ready]
+        hotkeys=Mock(); hotkeys.wait_to_start.return_value=True
+        button=home.LevelButton(246,(190,1058,340,84))
+        def read(im,**kwargs):
+            if np.array_equal(im,np.asarray(partial)):
+                assert kwargs.get('return_probe')
+                return home.LevelScreenProbe(waiting_for_label=True)
+            if np.array_equal(im,np.asarray(ready)):
+                assert kwargs.get('return_probe')
+                return home.LevelScreenProbe(button,True)
+            return None
+        def play(device,frame,entries,state,**kwargs):
+            state.entry={'level':244,'answers':['CAT']}
+            state.level=244
+            state.reference=np.asarray(puzzle)
+            state.completed=completed
+            return True,True,frame
+        bank=Mock(side_effect=play)
+        def open_button(device,frame,**kwargs):
+            self.assertIs(frame,ready)
+            self.assertEqual(kwargs['button'],button)
+            self.assertTrue(kwargs['already_scanned'])
+            stop.set()
+            return opened,246
+        open_level=Mock(side_effect=open_button)
+        grid=Mock(side_effect=AssertionError('navigation must never enter grid analysis'))
+        red=Mock(return_value=None)
+        with TemporaryDirectory() as td:
+            root=Path(td); dictionary=root/'dict.txt'; dictionary.write_text('CAT\n')
+            args=SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                                 max_solutions=25,tesseract_cmd=None)
+            with patch.multiple(runner,Hotkeys=Mock(return_value=hotkeys),
+                    DIAGNOSTICS=root/'diag',load_answer_bank=Mock(return_value=[]),
+                    detect_circled_close=Mock(return_value=None),red_boxes=Mock(return_value=[]),
+                    red_timer=Mock(return_value=False),red_layout=red,
+                    special_screen_hints=Mock(return_value=(False,False)),
+                    word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+                    completion_level=Mock(return_value=None),detect_level_button=Mock(side_effect=read),
+                    pil_to_bgr=Mock(side_effect=np.asarray),same_identity=Mock(return_value=True),
+                    level_screen_geometry_hint=Mock(return_value=True),
+                    clear_popups=Mock(side_effect=lambda n,f,**k:f),play_bank_first=bank,
+                    analyze_image=grid,open_level_if_visible=open_level,
+                    wait_for_recovery=Mock()):
+                runner.run_interactive(native,args,stop)
+        bank.assert_called_once()
+        red.assert_called_once()
+        grid.assert_not_called()
+        open_level.assert_called_once()
+        self.assertEqual(native.capture.call_count,3)
+
+    def test_home_preempts_stale_cached_crossword_and_waits_for_label(self):
+        self._run()
+
+    def test_visible_home_level_recovers_from_stale_predicted_next_level(self):
+        self._run(completed=True)
+
+    def test_button_changed_before_tap_is_not_clicked(self):
+        from wordscaper.device import runner
+        native=Mock();first=capsule();native.capture.return_value=first
+        seen=home.LevelButton(245,(190,1058,340,84))
+        changed=home.LevelButton(246,(190,1058,340,84))
+        with patch.object(runner,'detect_level_button',return_value=changed), \
+             patch.object(runner,'pil_to_bgr',side_effect=np.asarray):
+            with self.assertRaisesRegex(ValueError,'Level button changed'):
+                runner.open_level_if_visible(native,first,guard=lambda:None,button=seen)
+        native.tap.assert_not_called()

@@ -4,10 +4,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-import cv2
 import numpy as np
-import pytesseract
+from PIL import Image
+try:
+    import cv2
+except ImportError:  # The independent outline detector also supports offline tests.
+    cv2 = None
 
+from wordscaper.vision.results import _capsule_candidates, _ocr
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 
 
@@ -22,110 +26,177 @@ class LevelButton:
         return x + w // 2, y + h // 2
 
 
-def button_outlines(image: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """Find centered, wide, white-outlined capsules in the lower screen."""
-    h, w = image.shape[:2]
-    x0, x1 = int(w * .17), int(w * .83)
-    y0, y1 = int(h * .61), int(h * .83)
-    hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (0, 0, 195), (180, 65, 255))
-    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+@dataclass(frozen=True)
+class LevelScreenProbe:
+    button: LevelButton | None = None
+    # Positive home evidence, but no unambiguous, actionable level label yet.
+    waiting_for_label: bool = False
+
+
+def _valid_box(box, width, height):
+    x,y,bw,bh = box
+    return (.30*width <= bw <= .72*width and .028*height <= bh <= .10*height
+            and 2.5 <= bw/bh <= 6.4 and abs(x+bw/2-width/2) <= .075*width
+            and .53*height <= y+bh/2 <= .88*height)
+
+
+def button_outlines(image: np.ndarray, *, fallback=True) -> list[tuple[int, int, int, int]]:
+    """Find centered white-outlined buttons at varying vertical positions."""
+    if not isinstance(image, np.ndarray) or image.ndim != 3:
+        return []
+    h,w = image.shape[:2]
     boxes = []
-    for contour in contours:
-        x, y, bw, bh = cv2.boundingRect(contour)
-        if not (.38*w <= bw <= .60*w and .035*h <= bh <= .085*h):
-            continue
-        if not (3.0 <= bw / bh <= 5.5):
-            continue
-        if abs(x0 + x + bw/2 - w/2) > .05*w:
-            continue
-        if cv2.contourArea(contour) / (bw*bh) < .82:
-            continue
-        boxes.append((x+x0, y+y0, bw, bh))
-    boxes.sort(key=lambda b: b[2]*b[3], reverse=True)
-    unique = []
+    if cv2 is not None:
+        x0,x1 = round(w*.10),round(w*.90)
+        y0,y1 = round(h*.47),round(h*.93)
+        hsv = cv2.cvtColor(image[y0:y1,x0:x1],cv2.COLOR_BGR2HSV)
+        for threshold in (195,170):
+            mask = cv2.inRange(hsv,(0,0,threshold),(180,65,255))
+            contours,_ = cv2.findContours(mask,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
+            for contour in contours:
+                x,y,bw,bh = cv2.boundingRect(contour)
+                box=(x+x0,y+y0,bw,bh)
+                if _valid_box(box,w,h) and cv2.contourArea(contour)/(bw*bh) >= .78:
+                    boxes.append(box)
+            if boxes:
+                break
+    if not boxes and fallback:
+        # Independent paired-side geometry works when a contour breaks or a
+        # seasonal theme changes the rounded button shape.
+        frame=Image.fromarray(image[:,:,::-1].astype(np.uint8),"RGB")
+        for sample in (frame,frame.point(lambda v:min(255,round(v*1.16)))):
+            for x,y,r,b in _capsule_candidates(sample):
+                box=(x,y,r-x,b-y)
+                if _valid_box(box,w,h):
+                    boxes.append(box)
+            if boxes:
+                break
+    boxes.sort(key=lambda b:b[2]*b[3],reverse=True)
+    unique=[]
     for box in boxes:
         if not any(abs(box[0]-b[0]) < .02*w and abs(box[1]-b[1]) < .01*h for b in unique):
             unique.append(box)
     return unique
 
 
-def _decorated_button(image, tesseract_cmd=None):
-    """Home logo and numbered text provide independent evidence if the
-    capsule is interrupted by a butterfly or another decorative overlay."""
-    h,w = image.shape[:2]
-    logo = image[round(.15*h):round(.23*h),round(.04*w):round(.96*w)]
-    mask = (logo.min(axis=2)>205).astype(np.uint8)*255
-    _,_,stats,_ = cv2.connectedComponentsWithStats(mask)
-    if sum(.028*h <= bh <= .065*h and area >= .0005*w*h
-           for x,y,bw,bh,area in stats[1:]) < 5:
+def _logo_mask(image):
+    h,w=image.shape[:2]
+    logo=image[round(.13*h):round(.26*h),round(.04*w):round(.96*w)]
+    mask=(logo.min(axis=2)>195).astype(np.uint8)*255
+    return mask,h,w
+
+
+def _logo_shape(image):
+    if cv2 is None or not isinstance(image,np.ndarray) or image.ndim!=3:
+        return False
+    mask,h,w=_logo_mask(image)
+    _,_,stats,_=cv2.connectedComponentsWithStats(mask)
+    return sum(.025*h <= bh <= .075*h and area >= .0004*w*h
+               for x,y,bw,bh,area in stats[1:]) >= 5
+
+
+def level_screen_geometry_hint(image):
+    """Cheap preflight even when an old crossword identity looks valid."""
+    return bool(button_outlines(image,fallback=cv2 is None)) or _logo_shape(image)
+
+
+def _home_logo(image,cmd):
+    if not cmd or not _logo_shape(image):
+        return False
+    mask,_,_=_logo_mask(image)
+    # The O can be a colored sun, absent in the white glyph mask.
+    return _ocr(mask>0,cmd,psm=7) in {"WORDSCAPES","WRDSCAPES","W0RDSCAPES"}
+
+
+def _decorated_button(image, cmd, logo_confirmed):
+    """A positive logo and complete label can rescue an obscured outline."""
+    if cv2 is None or not logo_confirmed or not cmd:
         return None
-    cmd = resolve_tesseract_cmd(tesseract_cmd,required=False)
-    if not cmd:
-        return None
-    pytesseract.pytesseract.tesseract_cmd = cmd
-    text = pytesseract.image_to_string(
-        255-mask,config="--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-    )
-    # The O in the Wordscapes logo is a colored sun, absent in a white mask.
-    if "".join(text.upper().split()) not in {"WORDSCAPES","WRDSCAPES","W0RDSCAPES"}:
-        return None
-    x0,x1 = round(.25*w),round(.75*w)
-    y0,y1 = round(.63*h),round(.80*h)
-    crop = image[y0:y1,x0:x1]
-    mask = (crop.min(axis=2)>205).astype(np.uint8)*255
-    _,_,stats,_ = cv2.connectedComponentsWithStats(mask)
-    glyphs = [(x,y,bw,bh) for x,y,bw,bh,area in stats[1:]
-              if .013*h <= bh <= .035*h and .006*w <= bw <= .09*w
-              and area >= .00005*w*h]
-    groups = []
+    h,w=image.shape[:2]
+    x0,x1=round(.20*w),round(.80*w)
+    y0,y1=round(.51*h),round(.90*h)
+    crop=image[y0:y1,x0:x1]
+    mask=(crop.min(axis=2)>195).astype(np.uint8)*255
+    _,_,stats,_=cv2.connectedComponentsWithStats(mask)
+    glyphs=[(x,y,bw,bh) for x,y,bw,bh,area in stats[1:]
+            if .013*h<=bh<=.040*h and .006*w<=bw<=.09*w and area>=.00005*w*h]
+    groups=[]
     for box in sorted(glyphs,key=lambda b:b[1]+b[3]/2):
-        cy = box[1]+box[3]/2
-        if groups and abs(cy-np.median([b[1]+b[3]/2 for b in groups[-1]])) <= .008*h:
+        cy=box[1]+box[3]/2
+        if groups and abs(cy-np.median([b[1]+b[3]/2 for b in groups[-1]]))<=.008*h:
             groups[-1].append(box)
         else:
             groups.append([box])
-    matches = []
+    matches=[]
     for group in groups:
-        if not 6 <= len(group) <= 12:
+        if not 6<=len(group)<=12:
             continue
-        l = min(b[0] for b in group)
-        r = max(b[0]+b[2] for b in group)
-        t = min(b[1] for b in group)
-        b = max(v[1]+v[3] for v in group)
-        if not .19*w <= r-l <= .42*w or abs((l+r)/2+x0-w/2) > .055*w:
+        l=min(b[0] for b in group); r=max(b[0]+b[2] for b in group)
+        t=min(b[1] for b in group); b=max(v[1]+v[3] for v in group)
+        if not .16*w<=r-l<=.48*w or abs((l+r)/2+x0-w/2)>.075*w:
             continue
-        line = np.full((b-t+16,r-l+16),255,np.uint8)
-        line[8:-8,8:-8] = 255-mask[t:b,l:r]
-        label = pytesseract.image_to_string(
-            line,config="--psm 7 -c tessedit_char_whitelist=LEVEL0123456789"
-        ).strip().upper()
-        match = re.fullmatch(r"LEVEL\s*([1-9]\d{0,5})",label)
+        value=_ocr(mask[t:b,l:r]>0,cmd,psm=7)
+        match=re.fullmatch(r"LEVEL([1-9]\d{0,5})",value)
         if match:
-            matches.append(LevelButton(int(match.group(1)),
-                                       (int(x0+l),int(y0+t),int(r-l),int(b-t))))
+            matches.append(LevelButton(int(match.group(1)),(int(x0+l),int(y0+t),int(r-l),int(b-t))))
     return matches[0] if len(matches)==1 else None
 
 
-def detect_level_button(image: np.ndarray, *, tesseract_cmd: str | None = None) -> LevelButton | None:
-    """Require both a capsule outline and a complete LEVEL <number> label."""
-    boxes = button_outlines(image)
-    if not boxes:
-        return _decorated_button(image,tesseract_cmd)
-    cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
-    if cmd is None:
-        return None
-    pytesseract.pytesseract.tesseract_cmd = cmd
-    matches = []
-    for x, y, w, h in boxes:
-        px, py = round(w*.06), round(h*.17)
-        crop = image[y+py:y+h-py, x+px:x+w-px]
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        binary = cv2.threshold(gray, 205, 255, cv2.THRESH_BINARY_INV)[1]
-        label = pytesseract.image_to_string(binary, config="--psm 7 -c tessedit_char_whitelist=LEVEL0123456789").strip().upper()
-        match = re.fullmatch(r"LEVEL\s*([1-9]\d{0,5})", label)
+def _read_label(image, box, cmd):
+    x,y,w,h=box
+    px,py=round(w*.08),round(h*.18)
+    crop=image[y+py:y+h-py,x+px:x+w-px]
+    if not crop.size:
+        return None,False,False
+    # Preserve text contrast during an entrance fade or a dim transition.
+    # Both masks isolate the label; never accept a number alone.
+    brightness=crop.min(axis=2)
+    masks=[brightness>=195,brightness>=165]
+    if np.median(brightness)>160:
+        masks.append(crop.max(axis=2)<=95)
+    partial=False
+    saw_text=False
+    for mask in masks:
+        if not .012<=float(mask.mean())<=.65:
+            continue
+        value=_ocr(mask,cmd,psm=7)
+        saw_text |= bool(value)
+        match=re.fullmatch(r"LEVEL([1-9]\d{0,5})",value)
         if match:
-            matches.append(LevelButton(int(match.group(1)), (x,y,w,h)))
-    if len(matches) == 1:
-        return matches[0]
-    return _decorated_button(image,tesseract_cmd) if not matches else None
+            return int(match.group(1)),True,True
+        partial |= value.startswith("LEVE")
+    return None,partial,saw_text
+
+
+def probe_level_screen(image, *, tesseract_cmd=None):
+    """Separate a verified button from a real but temporarily unreadable home."""
+    if not isinstance(image,np.ndarray) or image.ndim!=3:
+        return LevelScreenProbe()
+    boxes=button_outlines(image)
+    cmd=resolve_tesseract_cmd(tesseract_cmd,required=False)
+    if cmd is None:
+        return LevelScreenProbe()
+    matches=[]; partial=False; saw_text=False
+    for box in boxes:
+        level,seen,readable=_read_label(image,box,cmd)
+        partial |= seen
+        saw_text |= readable
+        if level is not None:
+            matches.append(LevelButton(level,box))
+    if len(matches)==1:
+        return LevelScreenProbe(matches[0],True)
+    if len(matches)>1:
+        return LevelScreenProbe(waiting_for_label=True)
+    logo_confirmed=_home_logo(image,cmd)
+    decorated=_decorated_button(image,cmd,logo_confirmed)
+    # A centered outlined control whose label has not rendered yet is a
+    # navigation candidate, never permission to tap. A readable unrelated
+    # control is not a home button and should go to normal popup routing.
+    return LevelScreenProbe(decorated, bool(decorated or partial or logo_confirmed
+                                            or (boxes and not saw_text)))
+
+
+def detect_level_button(image: np.ndarray, *, tesseract_cmd: str | None = None,
+                        return_probe=False) -> LevelButton | LevelScreenProbe | None:
+    probe=probe_level_screen(image,tesseract_cmd=tesseract_cmd)
+    return probe if return_probe else probe.button
