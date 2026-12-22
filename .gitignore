@@ -9,3 +9,4 @@ data/*.txt
 *.log
 .DS_Store
 !data/level5-smoke-test.txt
+lab-runs/

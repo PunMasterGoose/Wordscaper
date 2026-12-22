@@ -1,0 +1,57 @@
+# PhoneBot Lab
+
+Wordscaper is the first game adapter. Android uses the same game runner and answer lookup as iPhone. The transport, progress monitoring and reporting are separate from the game. Other games need their own startup detector, runner and progress signals.
+
+## Windows setup
+
+Run from the checkout root with Python 3.10 or later and Tesseract installed. Keep your dictionary and audited catalog in data. A separate worktree needs its own copy of both files.
+
+```powershell
+py -m pip install -e .
+py -m unittest discover -s tests -p test_phonebot_lab.py -v
+```
+
+The tests use simulated device responses. For live testing create a portrait Android Studio virtual phone with Google Play and SDK Platform Tools. Use a separate test profile without purchases or linked game progress. Install Wordscapes, finish onboarding manually and leave a puzzle open. Use a tall display close to the iPhone capture ratio of 720 by 1561. Check the emulator serial in Device Manager or run adb devices. Substitute your serial below. Pass --adb with the executable path if needed.
+
+```powershell
+py -m phonebotcore.lab probe --serial emulator-5554
+```
+
+Check last.png in the printed folder. Probe only reads the foreground game. The following run permits real game input, launches the game and waits for a recognized screen. Supervise the first trial. Ctrl+C stops it.
+
+```powershell
+py -m phonebotcore.lab run --serial emulator-5554 --execute --seconds 600 --stall 90 --recover-once --snapshot-on-stall
+```
+
+The adapter checks emulator properties, package and focus. Input uses Android touchscreen motion events. Android layouts, permission prompts, gesture timing and event availability may differ. Lab does not configure iPhone DNS or touch an iPhone. An unrecognized startup screen or lost focus stops the trial.
+
+## Read the evidence
+
+Each trial creates a local lab-runs subdirectory. Read report.json for exit reason, word confirmations, distinct reported level completions and recovery counts. Inspect events.jsonl for the answer bank path and size, decisions, and attempted gestures. Progress comes from recognized solver messages. Repeated confirmations can inflate word counts. A duration exit alone does not prove successful gameplay.
+
+The watchdog checks elapsed time at solver and device checkpoints. Blocking calls may delay stopping. With --recover-once, the first stall saves first-stall.png if available and retries the solver once on a freshly recognized screen. A final stall can request a named virtual device snapshot if supported. Check events.jsonl for success. Snapshots remain in the emulator and may contain account data. Keep them private. The local folder retains up to 15 recent sampled frames, last.png when available, and solver diagnostics. Remove old runs and emulator snapshots when no longer needed.
+
+## Replay a failure without a device
+
+Put your own captures beside a cases.json file. Paths are relative to the manifest. Each frame must independently meet the expected fields. A region checks the detected tap center against normalized left, top, right and bottom bounds.
+
+```json
+[
+  {"name":"Star Rush decline","frames":["timeout.png"],"detector":"popup",
+   "expected":{"label":"STAR RUSH LOSE BONUS"},"region":[0.12,0.575,0.48,0.62]},
+  {"name":"Hard entrance","frames":["hard.png"],"detector":"home",
+   "expected":{"label":"LEVEL 226"},"region":[0.27,0.67,0.73,0.73]},
+  {"name":"Dark board","frames":["236.png"],"detector":"grid",
+   "expected":{"label":"GRID","level":236,"tiles":56,"slots":19}},
+  {"name":"No popup on board","frames":["236.png"],"detector":"popup",
+   "expected":{"label":null}}
+]
+```
+
+```powershell
+py -m phonebotcore.lab replay .\cases.json
+```
+
+Other detectors include drop for the Word Drop entrance and startup for game readiness. Grid uses the colored crossword detector. Replay checks recognition only. A mismatch exits nonzero and records observations in report.json.
+
+Before using a fix on iPhone, rerun the failed case, check several emulator level transitions and inspect the action history. Then verify swipes and navigation on the actual iPhone with the existing ios command. Emulator results cannot validate USB timing or iOS overlays.

@@ -1,5 +1,7 @@
 # Wordscaper
 
+[PhoneBot Lab setup and tests](PHONEBOT_LAB.md)
+
 An offline, screenshot-driven Wordscapes crossword recognizer and dictionary constraint solver.
 
 The core idea is deliberately database-free: detect the currently visible tile geometry, infer every across/down slot and its exact length, read the wheel letters (including duplicates), then search only dictionary words of the matching length that can be built from that letter multiset. Intersections are solved as a constraint-satisfaction problem.

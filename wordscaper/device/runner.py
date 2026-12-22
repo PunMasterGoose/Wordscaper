@@ -694,8 +694,8 @@ def eligible_words(words, blocked, attempts, max_attempts=3):
     )
 
 
-def run_interactive(native: NativeIOS, args, stop) -> None:
-    hotkeys = Hotkeys()
+def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
+    hotkeys = Hotkeys() if controls is None else controls
     dictionary_path = Path(args.dictionary)
     if not dictionary_path.exists():
         raise FileNotFoundError(
