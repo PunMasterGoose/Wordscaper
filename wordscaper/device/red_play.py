@@ -3,7 +3,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 
 
@@ -169,7 +169,7 @@ def _read_board_level(state,frame,layout,cmd,level_hint):
         state.heading_reference=frame
         state.require_level=True
     elif state.level is None:
-        state.require_level=amber_board(frame,layout)
+        state.require_level=amber_board(frame,layout) or dark_board(frame,layout)
         if state.require_level and level_hint is not None:
             state.level=level_hint
     state.level_checked=True

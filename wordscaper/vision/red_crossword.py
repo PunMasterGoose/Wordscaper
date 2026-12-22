@@ -33,12 +33,16 @@ def _red(a, *, overlay=False):
     # distinct brighter orange face (242, 121, 37). Keep this separate
     # from vermilion: yellow rewards have a much higher green channel.
     amber=(r>=215)&(g>=103)&(g<=145)&(b<=65)&(g-b>=48)&(r-g>=85)&(r-b>=155)
+    # In the brighter dark-blank theme, completed squares are gold rather
+    # than amber (roughly RGB 247,168,51). They still carry white glyphs.
+    gold=(r>=220)&(g>=146)&(g<=190)&(b<=85)&(g-b>=75)&(r-g>=55)&(r-b>=145)
     if overlay:
         # Only sample this range inside a measured cell. Reward overlays
         # darken the orange tile under the floating +1.
         vermilion |= (r>=175)&(g>=48)&(g<=100)&(b<=57)&(g-b>=24)&(r-g>=105)
         amber |= (r>=180)&(g>=85)&(g<=145)&(b<=65)&(g-b>=40)&(r-g>=72)&(r-b>=125)
-    return crimson | vermilion | amber
+        gold |= (r>=185)&(g>=130)&(g<=190)&(b<=90)&(g-b>=65)&(r-g>=45)&(r-b>=115)
+    return crimson | vermilion | amber | gold
 
 
 def numbered_header_mask(frame):
@@ -77,7 +81,9 @@ def amber_board(frame,layout):
         q=max(2,round(tile.width*.27))
         patch=np.asarray(frame.crop((x-q,y-q,x+q,y+q)).convert("RGB")).astype(np.int16)
         r,g,b=patch.transpose(2,0,1)
-        if ((r>=215)&(g>=103)&(g<=145)&(b<=65)&(g-b>=48)&(r-g>=85)).mean()>.35:
+        amber=(r>=215)&(g>=103)&(g<=145)&(b<=65)&(g-b>=48)&(r-g>=85)
+        gold=(r>=220)&(g>=146)&(g<=190)&(b<=85)&(g-b>=75)&(r-g>=55)
+        if (amber|gold).mean()>.35:
             return True
     return False
 
@@ -141,6 +147,58 @@ def _pale_boxes(frame):
     a=np.asarray(frame.convert("RGB"))[round(.13*h):round(.60*h)].astype(np.int16)
     mask=(a.mean(axis=2)>=130)&(a.max(axis=2)-a.min(axis=2)<=65)
     return _square_boxes(mask,w,round(.13*h))
+
+
+def _dark_face(a,x,y,size):
+    """Recognize a dark translucent square by local contrast, not scenery hue.
+
+    Dark faces and pale faces are opposite polarities. Reward art may cover
+    the middle, so estimate face brightness from four inset corners, then
+    compare narrow edge strips to the actual gutters on three or more sides.
+    """
+    corner=round(size*.29); cr=max(2,round(size*.09))
+    span=max(3,round(size*.30))
+    inner=round(size*.43); outer=round(size*.54)
+    if not (outer<=x<a.shape[1]-outer and outer<=y<a.shape[0]-outer):
+        return False
+    corners=[float(np.median(a[y+dy*corner-cr:y+dy*corner+cr+1,
+                               x+dx*corner-cr:x+dx*corner+cr+1].mean(axis=2)))
+             for dx in (-1,1) for dy in (-1,1)]
+    center=float(np.median(corners))
+    if not 20<=center<=155 or sum(abs(c-center)<=28 for c in corners)<3:
+        return False
+    strips=((a[y-span:y+span+1,x-inner],a[y-span:y+span+1,x-outer]),
+            (a[y-span:y+span+1,x+inner],a[y-span:y+span+1,x+outer]),
+            (a[y-inner,x-span:x+span+1],a[y-outer,x-span:x+span+1]),
+            (a[y+inner,x-span:x+span+1],a[y+outer,x-span:x+span+1]))
+    contrasts=[float(out.mean()-inside.mean()) for inside,out in strips]
+    # A dark horizontal landscape stripe or isolated circle is insufficient.
+    return sum(d>=20 for d in contrasts)>=3 and min(contrasts)>=5
+
+
+def _dark_boxes(frame):
+    """Measure compact square seeds at several dark-face thresholds."""
+    w,h=frame.size
+    top,bottom=round(.13*h),round(.60*h)
+    a=np.asarray(frame.convert("RGB"))
+    gray=a[top:bottom].mean(axis=2)
+    best=[]
+    for threshold in (110,125,140,155):
+        raw=_square_boxes(gray<=threshold,w,top)
+        # The actual gutters must have the opposite polarity. Reject
+        # scenery blobs before fitting or extending their positions.
+        candidates=[(x,y,bw,bh) for x,y,bw,bh in raw
+                    if _dark_face(a,round(x+bw/2),round(y+bh/2),min(bw,bh))]
+        if len(candidates)>len(best):
+            best=candidates
+    return best
+
+
+def dark_board(frame,layout):
+    """Detect the dark-blank numbered palette without reading its glyphs."""
+    a=np.asarray(frame.convert("RGB"))
+    return sum(_dark_face(a,*t.center,t.width)
+               for t in layout.tiles.values() if not t.filled)>=3
 
 
 def _pitch(values, size, peer=None):
@@ -255,13 +313,22 @@ def _pale(a,x,y,size):
 
 def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     boxes=red_boxes(frame) if boxes is None else boxes
+    dark_seeded=False
     if len(boxes)<3:
-        # At the beginning of an event nothing is crimson yet. Require the
-        # actual timer and independent pale square geometry in that case.
+        # A dark-blank numbered crossword can be completely unsolved. It
+        # has no colored face to seed the lattice and no event timer.
         timed=_timer(frame,tesseract_cmd) if timed is None else timed
-        if not timed:
-            return None
-        seeds=boxes+_pale_boxes(frame)
+        if timed:
+            seeds=boxes+_pale_boxes(frame)
+        else:
+            seeds=[]
+        if len(seeds)<3:
+            seeds=_dark_boxes(frame)
+            if len(seeds)<5:
+                return None
+            dark_seeded=True
+            size=float(np.median([min(bw,bh) for _,_,bw,bh in seeds]))
+            seeds=seeds+[b for b in boxes if abs(min(b[2:])-size)<=.20*size]
     else:
         seeds=boxes
     if len(seeds)<3:
@@ -290,7 +357,7 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
             x=round(x0+ci*px)
             filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
                        for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
-            if not filled and not _pale(a,x,y,size):
+            if not filled and not (_pale(a,x,y,size) or _dark_face(a,x,y,size)):
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
             side=round(size)
@@ -300,7 +367,14 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     used={cell for slot in slots if slot.length>=3 for cell in slot.cells}
     tiles={c:t for c,t in tiles.items() if c in used}
     slots=[s for s in build_slots(tiles) if s.length>=3]
-    if len(tiles)<5 or (not timed and sum(t.filled for t in tiles.values())<3) or not slots:
+    if len(tiles)<5 or not slots:
+        return None
+    if dark_seeded:
+        # Do not turn home scenery into an event. The independently read
+        # LEVEL heading and connected word geometry must be present.
+        if len(slots)<2 or (not timed and red_numbered_level(frame,tesseract_cmd) is None):
+            return None
+    elif not timed and sum(t.filled for t in tiles.values())<3:
         return None
     return GridLayout(len(rows),len(cols),tiles,slots)
 
@@ -316,7 +390,7 @@ def red_tile_faces(frame,layout):
         x,y=t.center
         if _red_face(a,x,y,t.width):
             faces[cell]=True
-        elif _pale(a,x,y,t.width):
+        elif _pale(a,x,y,t.width) or _dark_face(a,x,y,t.width):
             faces[cell]=False
     return faces
 
@@ -421,12 +495,19 @@ def _decorated(patch,tile):
                                       -patch.min(axis=2)>90)>.09
 
 
+def _tile_ink(patch,tile):
+    # Choose hint contrast from the face itself. White ink on dark empty
+    # cells is not a filled square; fill state is independently verified.
+    bright=tile.filled or float(np.median(patch.mean(axis=2)))<135
+    return patch.min(axis=2)>=180 if bright else patch.max(axis=2)<=85
+
+
 def _template_letter(frame,tile,templates):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
     if _decorated(patch,tile):
         return None
-    ink=patch.min(axis=2)>=180 if tile.filled else patch.max(axis=2)<=85
+    ink=_tile_ink(patch,tile)
     if not .04<=ink.mean()<=.65:
         return None
     glyph=_glyph_image(ink)
@@ -452,7 +533,7 @@ def read_letter(frame,tile,cmd):
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
     if _decorated(patch,tile):
         return None
-    ink=(patch.min(axis=2)>=180) if tile.filled else (patch.max(axis=2)<=85)
+    ink=_tile_ink(patch,tile)
     if not .04<=ink.mean()<=.65:
         return None
     # A straight I can be OCR'd as L or 1; its silhouette is definitive.
@@ -488,7 +569,7 @@ def _cached_tile_letter(frame,tile,templates,cmd,letter_cache):
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
     if _decorated(patch,tile):
         return None
-    ink=patch.min(axis=2)>=180 if tile.filled else patch.max(axis=2)<=85
+    ink=_tile_ink(patch,tile)
     if not .04<=ink.mean()<=.65:
         return None
     glyph=_glyph_image(ink)
