@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import io
 import re
-import subprocess
 
 import numpy as np
 from PIL import Image
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.navigation_ocr import read_navigation_ocr
+from wordscaper.vision.navigation_diagnostics import trace_navigation
 
 
 def _white(frame):
@@ -98,13 +99,9 @@ def _ocr(mask, cmd, *, psm):
         image = image.resize((image.width*2,image.height*2))
     data = io.BytesIO()
     image.save(data,format="PNG")
-    try:
-        process = subprocess.run(
-            [cmd,"stdin","stdout","--psm",str(psm)],
-            input=data.getvalue(),capture_output=True,timeout=3,check=True)
-    except (OSError,subprocess.SubprocessError):
-        return ""
-    return "".join(process.stdout.decode("utf-8","replace").upper().split())
+    result = read_navigation_ocr(cmd, data.getvalue(), psm=psm)
+    return "".join(result.decode("utf-8","replace").upper().split()) if result is not None else ""
+
 
 
 def _heading_candidates(frame, button_top):
@@ -156,6 +153,7 @@ def _heading_candidates(frame, button_top):
     return result
 
 
+@trace_navigation("completion reward")
 def collect_completion(frame,tesseract_cmd=None):
     """Return (level, center) only for a unique COLLECT on numbered results.
 

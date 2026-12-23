@@ -206,6 +206,17 @@ that fit the wheel's letter multiset, then swipes each unambiguous word through 
 After each swipe, the first implementation checks for a persistent visual change in the
 corresponding crossword tiles. It stops if the result cannot be confirmed rather than
 blindly continuing. Screenshots and verification reports are written to `diagnostics/`.
+
+For slow navigation, open `diagnostics/navigation_live.png` while the bot is
+still running. It is saved before recognition begins (rate-limited during
+animation polling), so there is no need to wait for a failed scan.
+`diagnostics/navigation_timing.json` identifies the current detector, whether
+it is still running, recent elapsed times, and navigation OCR launches/cache
+hits. The screenshot and timing file are replaced atomically; close a Windows
+viewer if it prevents replacement. Navigation caches exact OCR input for up
+to 15 seconds, not tap coordinates or approximate screen matches; actions
+still require current-frame verification.
+
 The user advances to the next level manually and presses F12 again. Automatic next-level
 navigation is not part of this first live test.
 

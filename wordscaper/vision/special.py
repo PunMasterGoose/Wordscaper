@@ -12,6 +12,8 @@ import pytesseract
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.wheel import WheelLetter
 from wordscaper.vision.results import _ocr
+from wordscaper.vision.navigation_diagnostics import trace_navigation
+from wordscaper.vision.navigation_ocr import read_navigation_pixels
 
 
 def _read(frame, bounds, cmd, *, digits=False, white_only=False):
@@ -31,13 +33,13 @@ def _read(frame, bounds, cmd, *, digits=False, white_only=False):
         return ""
     mask = 255-mask
     mask = cv2.resize(mask, None, fx=3 if digits else 2, fy=3 if digits else 2)
-    pytesseract.pytesseract.tesseract_cmd = cmd
-    # pytesseract splits config using shlex (non-POSIX on Windows).
-    # Keep every argument free of embedded quotes or whitespace.
-    # Spaces need not be whitelisted: _read normalizes them away anyway.
-    config = ("--psm 10 -c tessedit_char_whitelist=0123456789" if digits
-              else "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
-    return "".join(pytesseract.image_to_string(mask, config=config).upper().split())
+    # Keep the existing character whitelist, but avoid pytesseract's
+    # unbounded default wait and Windows command-line splitting.
+    allowed = ("0123456789" if digits
+               else "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+    return "".join(read_navigation_pixels(cmd,mask,psm=10 if digits else 7,
+                                           whitelist=allowed).upper().split())
+
 
 
 # The home button moves with banner/layout changes. Keep both label crops
@@ -136,6 +138,7 @@ def special_screen_hints(frame):
     return bool(counter),bool(entrance)
 
 
+@trace_navigation("Word Drop counter")
 def word_drop_count(frame, tesseract_cmd=None):
     """Require the WORDS LEFT heading; do not interpret unrelated numbers."""
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
@@ -151,6 +154,7 @@ def word_drop_count(frame, tesseract_cmd=None):
     return None
 
 
+@trace_navigation("Word Drop entrance")
 def word_drop_entry(frame, tesseract_cmd=None):
     """Two independent button labels guard the tap on the home screen."""
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)

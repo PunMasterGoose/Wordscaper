@@ -212,6 +212,7 @@ class HomeRouterTests(TestCase):
             stop.set()
             return opened,246
         open_level=Mock(side_effect=open_button)
+        entry=Mock(return_value=None)
         grid=Mock(side_effect=AssertionError('navigation must never enter grid analysis'))
         red=Mock(return_value=None)
         with TemporaryDirectory() as td:
@@ -223,7 +224,7 @@ class HomeRouterTests(TestCase):
                     detect_circled_close=Mock(return_value=None),red_boxes=Mock(return_value=[]),
                     red_timer=Mock(return_value=False),red_layout=red,
                     special_screen_hints=Mock(return_value=(False,False)),
-                    word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+                    word_drop_entry=entry,word_drop_count=Mock(return_value=None),
                     completion_level=Mock(return_value=None),detect_level_button=Mock(side_effect=read),
                     pil_to_bgr=Mock(side_effect=np.asarray),same_identity=Mock(return_value=True),
                     level_screen_geometry_hint=Mock(return_value=True),
@@ -235,6 +236,8 @@ class HomeRouterTests(TestCase):
         red.assert_called_once()
         grid.assert_not_called()
         open_level.assert_called_once()
+        self.assertFalse(any(call.args[0] is ready for call in entry.call_args_list),
+                         "verified numbered button should skip speculative bonus OCR")
         self.assertEqual(native.capture.call_count,3)
 
     def test_home_preempts_stale_cached_crossword_and_waits_for_label(self):

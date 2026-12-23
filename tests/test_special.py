@@ -100,23 +100,20 @@ def test_dark_drop_wheel_uses_isolated_glyphs(monkeypatch):
 
 
 def test_word_drop_ocr_config_is_windows_shlex_safe(monkeypatch):
-    import shlex
     from PIL import ImageDraw
 
     frame = Image.new("RGB", (709, 1536))
     draw = ImageDraw.Draw(frame)
     draw.rectangle((280, 215, 390, 225), fill="white")
 
-    def fake_ocr(image, *, config):
-        tokens = shlex.split(config, posix=False)
-        assert len(tokens) == 4
-        assert tokens[:3] == ["--psm", "7", "-c"]
-        assert tokens[3].startswith("tessedit_char_whitelist=")
-        assert '"' not in tokens[3]
+    def fake_ocr(cmd, image, *, psm, whitelist):
+        assert cmd == "tesseract"
+        assert psm == 7
+        assert whitelist == "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
         return "5 WORDS LEFT"
 
     monkeypatch.setattr(special, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
-    monkeypatch.setattr(special.pytesseract, "image_to_string", fake_ocr)
+    monkeypatch.setattr(special, "read_navigation_pixels", fake_ocr)
     assert special.word_drop_count(frame) == 5
 
 

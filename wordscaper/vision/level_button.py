@@ -13,6 +13,7 @@ except ImportError:  # The independent outline detector also supports offline te
 
 from wordscaper.vision.results import _capsule_candidates, _ocr
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
+from wordscaper.vision.navigation_diagnostics import trace_navigation
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,7 @@ def _read_label(image, box, cmd, *, sparkles=False):
     return None,partial,saw_text
 
 
+@trace_navigation("LEVEL button")
 def probe_level_screen(image, *, tesseract_cmd=None):
     """Separate a verified button from a real but temporarily unreadable home."""
     if not isinstance(image,np.ndarray) or image.ndim!=3:

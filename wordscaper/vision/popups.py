@@ -6,7 +6,6 @@ import io
 import json
 import math
 import re
-import subprocess
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -17,6 +16,8 @@ from PIL import Image, ImageFilter
 
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import _capsule_candidates, _ocr
+from wordscaper.vision.navigation_ocr import read_navigation_ocr
+from wordscaper.vision.navigation_diagnostics import capture_navigation, trace_navigation
 
 
 @lru_cache(maxsize=1)
@@ -34,13 +35,10 @@ class Target:
 def _lines(frame, cmd):
     data = io.BytesIO()
     frame.convert("RGB").save(data, format="PPM")
-    try:
-        raw = subprocess.run(
-            [cmd, "stdin", "stdout", "--psm", "11", "tsv"], input=data.getvalue(),
-            capture_output=True, timeout=4, check=True,
-        ).stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError):
+    result = read_navigation_ocr(cmd, data.getvalue(), psm=11, tsv=True, timeout=4)
+    if result is None:
         return []
+    raw = result.decode("utf-8", "replace")
     groups = {}
     for row in csv.DictReader(io.StringIO(raw), delimiter="\t", quoting=csv.QUOTE_NONE):
         if row["level"] != "5" or not row.get("text"):
@@ -109,6 +107,7 @@ def _isolated_x(light, x, y, radius):
     return min(arms) >= .55*max(arms) > 0
 
 
+@trace_navigation("circled close")
 def detect_circled_close(frame):
     """Find the white X in a thin white circle anywhere on a portrait frame.
 
@@ -201,6 +200,7 @@ def prize_dash_panel(frame):
     return round(left*w/sw),round(right*w/sw),round((rows[-1]+1)*h/sh)
 
 
+@trace_navigation("Prize Dash")
 def detect_prize_dash(frame,tesseract_cmd=None,*,panel=None):
     """Collect a verified Prize Dash reward or dismiss its PLAY follow-up.
 
@@ -306,6 +306,7 @@ def star_rush_buttons(frame):
     return pairs[0] if len(pairs)==1 else None
 
 
+@trace_navigation("Star Rush timeout")
 def detect_star_rush_timeout(frame,tesseract_cmd=None,*,buttons=None):
     """Select only the explicitly labeled, non-spending Star Rush option."""
     buttons=buttons or star_rush_buttons(frame)
@@ -349,6 +350,7 @@ def detect_star_rush_timeout(frame,tesseract_cmd=None,*,buttons=None):
     return Target("STAR RUSH LOSE BONUS",((x+rr)//2,(y+bb)//2))
 
 
+@trace_navigation("popup recognition")
 def detect_popup(frame, tesseract_cmd=None):
     star = detect_star_rush_timeout(frame,tesseract_cmd)
     if star is not None:
@@ -491,6 +493,7 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_sta
         guard()
         if fresh is None:
             raise ValueError("No fresh video to confirm the popup.")
+        capture_navigation(fresh, "confirming popup")
         second = detect_popup(fresh, tesseract_cmd)
         if second is None:
             return fresh
@@ -512,5 +515,6 @@ def clear_popups(native, frame, *, guard, tesseract_cmd=None, limit=3, retry_sta
         frame = native.capture_fresh(fresh, timeout=1)
         if frame is None:
             raise ValueError("No fresh video after popup tap.")
+        capture_navigation(frame, "after popup tap")
     return frame
 

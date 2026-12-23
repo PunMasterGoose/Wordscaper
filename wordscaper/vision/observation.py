@@ -7,6 +7,8 @@ but only for the pixels that produced it.
 from dataclasses import dataclass, field
 from time import perf_counter
 
+from wordscaper.vision.navigation_diagnostics import navigation_phase
+
 
 @dataclass
 class FrameObservation:
@@ -26,7 +28,8 @@ class FrameObservation:
             raise self._errors[key]
         start = perf_counter()
         try:
-            value = compute()
+            with navigation_phase("screen " + str(key)):
+                value = compute()
             self._values[key] = value
             return value
         except ValueError as exc:

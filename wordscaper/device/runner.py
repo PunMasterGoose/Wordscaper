@@ -11,13 +11,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pytesseract
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.observation import FrameObservation
+from wordscaper.vision.navigation_diagnostics import (capture_navigation, monitor_navigation, trace_navigation)
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import (detect_level_button, LevelScreenProbe,
@@ -27,6 +27,7 @@ from wordscaper.vision.popups import (clear_popups, detect_circled_close, PopupR
                                      detect_star_rush_timeout)
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
+from wordscaper.vision.navigation_ocr import read_navigation_pixels
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready, board_anchors)
@@ -437,11 +438,10 @@ def _skip_prompt_level(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd:
         return None
-    pytesseract.pytesseract.tesseract_cmd = cmd
 
     def read(mask):
         binary = np.where(mask, 0, 255).astype(np.uint8)
-        text = pytesseract.image_to_string(binary, config="--psm 6")
+        text = read_navigation_pixels(cmd,binary,psm=6)
         return "".join(text.upper().split())
 
     if read(prompt) != "TAPTOSKIP":
@@ -453,6 +453,7 @@ def _skip_prompt_level(frame, tesseract_cmd=None):
     return None
 
 
+@trace_navigation("numbered completion")
 def completion_level(frame, tesseract_cmd=None):
     reward = collect_completion(frame,tesseract_cmd)
     if reward is not None:
@@ -464,6 +465,7 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     """Tap once after rechecking. Only return a verified next-level screen."""
     guard()
     current = native.capture()
+    capture_navigation(current, "checking completion")
     collected = False
     if detect_star_rush_timeout(current,tesseract_cmd) is not None:
         # Never tap an underlying reward or LEVEL control through this modal.
@@ -496,6 +498,7 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
     while time.monotonic() < deadline:
         guard()
         current = native.capture()
+        capture_navigation(current, "waiting for next level")
         if detect_star_rush_timeout(current,tesseract_cmd) is not None:
             clear_popups(native,current,guard=guard,tesseract_cmd=tesseract_cmd,retry_state=popup_retry)
             time.sleep(.12)
@@ -561,6 +564,7 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
     for attempt in range(6):
         guard()
         frame = native.capture()
+        capture_navigation(frame, "confirming LEVEL button")
         current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
         if current is not None:
             if current.level != button.level:
@@ -583,6 +587,7 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         if fresh is None:
             continue
         latest = fresh
+        capture_navigation(latest, "waiting for puzzle to open")
         image = pil_to_bgr(latest)
         patch = image[y:y+h, x:x+w]
         if patch.shape != original.shape:
@@ -653,6 +658,7 @@ def open_word_drop(native, frame, target, *, guard, tesseract_cmd=None):
         if fresh is None:
             fresh = native.capture()
         frame = fresh
+        capture_navigation(frame, "confirming Word Drop entrance")
         confirmed = word_drop_entry(frame,tesseract_cmd)
         if confirmed is not None:
             if (abs(confirmed[0]-target[0]) <= .05*frame.width
@@ -695,6 +701,11 @@ def eligible_words(words, blocked, attempts, max_attempts=3):
 
 
 def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
+    with monitor_navigation(DIAGNOSTICS):
+        _run_interactive(native, args, stop, controls=controls)
+
+
+def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     hotkeys = Hotkeys() if controls is None else controls
     dictionary_path = Path(args.dictionary)
     if not dictionary_path.exists():
@@ -812,6 +823,7 @@ def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             for attempt in range(3):
                 frame_started = time.perf_counter()
                 frame = native.capture()
+                capture_navigation(frame)
                 observation = FrameObservation(frame,pil_to_bgr)
                 capture_seconds += time.perf_counter() - frame_started
                 # Star Rush expiry may obscure a valid board or home screen.
@@ -867,11 +879,26 @@ def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 # Even a stale regular identity must yield to a verified entrance.
                 special_hints = (observation.read("special.hints",lambda: special_screen_hints(frame))
                                  if perpetual and attempt == 0 else (False,False))
+                scan_home = perpetual and (
+                    (automatic_rescan and (not verified_regular or expected_next is not None
+                         or time.monotonic() < home_wait_until))
+                    or ((automatic_rescan or attempt == 0)
+                        and level_screen_geometry_hint(observation.image)))
+                def read_home_probe():
+                    return observation.read("home.probe", lambda: detect_level_button(
+                        observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True))
+                if scan_home and not special_hints[1]:
+                    prior_home = read_home_probe()
+                    prior_button = (prior_home.button if isinstance(prior_home,LevelScreenProbe)
+                                    else prior_home)
+                else:
+                    prior_button = None
                 if perpetual and attempt == 0:
                     entry = (word_drop_entry(frame,args.tesseract_cmd)
-                             if special_hints[1] or time.monotonic() < home_wait_until
-                             or (not verified_regular and (expected_next is not None
-                                 or first_scan or recovery_streak or drop_session.active))
+                             if prior_button is None and (special_hints[1]
+                                 or time.monotonic() < home_wait_until
+                                 or (not verified_regular and (expected_next is not None
+                                     or first_scan or recovery_streak or drop_session.active)))
                              else None)
                     if entry is not None:
                         # Seeing the same entrance just after a tap does NOT
@@ -916,12 +943,8 @@ def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 # A numbered LEVEL button is affirmative navigation evidence.
                 # It must win even over a stale wheel, bank, or event identity.
                 # A cheap shape gate preserves the fast path on a known board.
-                if perpetual and automatic_rescan and (
-                        not verified_regular or expected_next is not None
-                        or time.monotonic() < home_wait_until
-                        or level_screen_geometry_hint(observation.image)):
-                    home_probe = detect_level_button(
-                        observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True)
+                if scan_home:
+                    home_probe = read_home_probe()
                     if isinstance(home_probe,LevelScreenProbe):
                         early_button = home_probe.button
                         home_pending = home_probe.waiting_for_label
