@@ -45,6 +45,16 @@ def _red(a, *, overlay=False):
     return crimson | vermilion | amber | gold
 
 
+def _yellow(a):
+    """Lemon-yellow completed faces with dark glyphs (not orange coins)."""
+    r,g,b=a.astype(np.int16).transpose(2,0,1)
+    return (r>=220)&(g>=215)&(b<=105)&(np.abs(r-g)<=40)&(g-b>=130)
+
+
+def _filled_color(a, *, overlay=False):
+    return _red(a, overlay=overlay) | _yellow(a)
+
+
 def numbered_header_mask(frame):
     w,h=frame.size
     crop=np.asarray(frame.crop((round(.30*w),round(.065*h),
@@ -109,10 +119,41 @@ def red_boxes(frame):
     w,h=frame.size
     top,bottom=round(.13*h),round(.60*h)
     a=np.asarray(frame.crop((0,top,w,bottom)).convert("RGB"))
+    # Keep the lemon palette separate. Combining the masks before fitting
+    # lets the smaller orange/yellow coin decorations dominate tile size.
     mask=_red(a)
-    if mask.mean() < .003:
-        return []
-    return _square_boxes(mask,w,top)
+    colored=_square_boxes(mask,w,top) if mask.mean()>=.003 else []
+    yellow=[]
+    # Filled squares have yellow corners; circular rewards do not.
+    for x,y,bw,bh in _square_boxes(_yellow(a),w,top):
+        cx,cy=round(x+bw/2),round(y+bh/2)-top
+        size=min(bw,bh); offset=round(size*.35); radius=max(2,round(size*.08))
+        corners=[a[cy+dy*offset-radius:cy+dy*offset+radius+1,
+                   cx+dx*offset-radius:cx+dx*offset+radius+1]
+                 for dx in (-1,1) for dy in (-1,1)]
+        if sum(p.size>0 and _yellow(p).mean()>=.65 for p in corners)>=3:
+            yellow.append((x,y,bw,bh))
+    if len(yellow)>=3:
+        size=np.median([min(b[2:]) for b in yellow])
+        return yellow+[b for b in colored if abs(min(b[2:])-size)<=.18*size]
+    return colored
+
+
+def _star_rush_timer(frame,cmd=None):
+    """The Star Rush badge covers the numbered heading with a countdown."""
+    w,h=frame.size
+    a=np.asarray(frame.crop((round(.39*w),round(.081*h),round(.54*w),
+                              round(.125*h))).convert("RGB")).astype(np.int16)
+    r,g,b=a.transpose(2,0,1)
+    blue=(b>=95)&(b-r>=40)&(b-g>=15)
+    if blue.mean()<.22:
+        return False
+    digits=np.asarray(frame.crop((round(.40*w),round(.100*h),round(.53*w),
+                                   round(.124*h))).convert("RGB")).min(axis=2)>=175
+    if not .02<=digits.mean()<=.32:
+        return False
+    cmd=resolve_tesseract_cmd(cmd,required=False)
+    return bool(cmd and re.fullmatch(r"\d{1,2}:[0-5]\d",_ocr(digits,cmd,psm=7)))
 
 
 def _timer(frame,cmd=None):
@@ -139,7 +180,7 @@ def _timer(frame,cmd=None):
 
 
 def red_timer(frame,tesseract_cmd=None):
-    return _timer(frame,tesseract_cmd)
+    return _timer(frame,tesseract_cmd) or _star_rush_timer(frame,tesseract_cmd)
 
 
 def _pale_boxes(frame):
@@ -173,7 +214,8 @@ def _dark_face(a,x,y,size):
             (a[y+inner,x-span:x+span+1],a[y+outer,x-span:x+span+1]))
     contrasts=[float(out.mean()-inside.mean()) for inside,out in strips]
     # A dark horizontal landscape stripe or isolated circle is insufficient.
-    return sum(d>=20 for d in contrasts)>=3 and min(contrasts)>=5
+    return (sum(d>=20 for d in contrasts)>=3 and min(contrasts)>=5
+            or sum(d>=28 for d in contrasts)>=3 and min(contrasts)>=-12)
 
 
 def _dark_boxes(frame):
@@ -251,7 +293,7 @@ def _red_face(a,x,y,size):
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1]
     if patch.shape[:2]!=(2*radius+1,2*radius+1):
         return False
-    center_fraction=float(_red(patch).mean())
+    center_fraction=float(_filled_color(patch).mean())
     if center_fraction<.25:
         return False
     offset=round(size*.35)
@@ -260,11 +302,11 @@ def _red_face(a,x,y,size):
     for dx in (-1,1):
         for dy in (-1,1):
             q=a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
-            corners.append(q.size and _red(q, overlay=True).mean()>=.55)
+            corners.append(q.size and _filled_color(q, overlay=True).mean()>=.55)
     return sum(corners)>=3 or (center_fraction>=.48 and sum(corners)>=2)
 
 
-def _pale(a,x,y,size):
+def _pale(a,x,y,size, *, strict=False):
     radius=round(size*.36)
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1].astype(np.int16)
     if patch.shape[:2]!=(2*radius+1,2*radius+1):
@@ -308,7 +350,7 @@ def _pale(a,x,y,size):
              a[y-inner:y+inner,x+inner:x+outer]]
     top,bottom,left,right = (np.mean(np.linalg.norm(q.astype(float)-center,axis=2)>45)>.48
                              for q in outside)
-    return (top and bottom) or (left and right)
+    return (top and bottom and left and right) if strict else ((top and bottom) or (left and right))
 
 
 def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
@@ -317,7 +359,7 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     if len(boxes)<3:
         # A dark-blank numbered crossword can be completely unsolved. It
         # has no colored face to seed the lattice and no event timer.
-        timed=_timer(frame,tesseract_cmd) if timed is None else timed
+        timed=red_timer(frame,tesseract_cmd) if timed is None else timed
         if timed:
             seeds=boxes+_pale_boxes(frame)
         else:
@@ -351,13 +393,18 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     cols=range(int(np.ceil((size*.49-x0)/px)),int(np.floor((w-size*.49-x0)/px))+1)
     rows=range(int(np.ceil((.13*h-y0)/py)),int(np.floor((.60*h-y0)/py))+1)
     tiles={}
+    # Dark translucent and pale faces are opposite polarities. On a
+    # dark board, reject scenery stripes that pass only two pale edges.
+    positions=[(ri,ci,round(x0+ci*px),round(y0+ri*py)) for ri in rows for ci in cols]
+    dark_positions={(ri,ci) for ri,ci,x,y in positions if _dark_face(a,x,y,size)}
+    strict_pale=len(dark_positions)>=3
     for ri in rows:
         y=round(y0+ri*py)
         for ci in cols:
             x=round(x0+ci*px)
             filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
                        for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
-            if not filled and not (_pale(a,x,y,size) or _dark_face(a,x,y,size)):
+            if not filled and not ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale)):
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
             side=round(size)
@@ -470,6 +517,20 @@ def _glyph_image(ink):
     return out
 
 
+def _contrast_ink(patch):
+    """Use the local background and the actual ink, even at mid-brightness."""
+    gray=patch.mean(axis=2)
+    border=np.concatenate((gray[0],gray[-1],gray[:,0],gray[:,-1]))
+    bg=float(np.median(border))
+    bright=patch.min(axis=2)>=max(175,bg+35)
+    dark=patch.max(axis=2)<=min(120,bg-35)
+    # A neutral medium background must not force the wrong ink polarity.
+    choices=[mask for mask in (bright,dark) if .025<=mask.mean()<=.75]
+    if len(choices)==1:
+        return choices[0]
+    return bright if bg<135 else dark
+
+
 def _wheel_templates(frame,wheel):
     templates=[]
     for g in wheel:
@@ -478,9 +539,7 @@ def _wheel_templates(frame,wheel):
         pad=max(3,round(min(g.width,g.height)*.12))
         crop=np.asarray(frame.crop((g.x-pad,g.y-pad,g.x+g.width+pad,
                                     g.y+g.height+pad)).convert("RGB"))
-        gray=crop.mean(axis=2)
-        border=np.concatenate((gray[0],gray[-1],gray[:,0],gray[:,-1]))
-        ink=crop.max(axis=2)<=95 if np.median(border)>130 else crop.min(axis=2)>=175
+        ink=_contrast_ink(crop)
         if .06<ink.mean()<.80:
             glyph=_glyph_image(ink)
             if glyph is not None:
@@ -491,15 +550,23 @@ def _wheel_templates(frame,wheel):
 def _decorated(patch,tile):
     # Crimson faces are inherently saturated; only check pale/blank faces.
     # The black hinted glyph is neutral, while reward art is chromatic.
-    return not tile.filled and np.mean(patch.max(axis=2).astype(np.int16)
-                                      -patch.min(axis=2)>90)>.09
+    if tile.filled:
+        return False
+    color=patch.astype(np.int16)
+    border=np.concatenate((color[0],color[-1],color[:,0],color[:,-1]))
+    face=np.median(border,axis=0)
+    return np.mean((np.ptp(color,axis=2)>90) &
+                   (np.linalg.norm(color-face,axis=2)>60))>.09
 
 
 def _tile_ink(patch,tile):
     # Choose hint contrast from the face itself. White ink on dark empty
     # cells is not a filled square; fill state is independently verified.
-    bright=tile.filled or float(np.median(patch.mean(axis=2)))<135
-    return patch.min(axis=2)>=180 if bright else patch.max(axis=2)<=85
+    if tile.filled and _yellow(patch).mean()>=.25:
+        return patch.max(axis=2)<=170
+    if tile.filled:
+        return patch.min(axis=2)>=180
+    return _contrast_ink(patch)
 
 
 def _template_letter(frame,tile,templates):
@@ -609,6 +676,25 @@ class RedScan:
     bank_status: str = "unidentified"
     bank_answers: tuple = ()
     completed: tuple = ()
+
+
+def infer_numbered_level(entries, letters, layout):
+    """Recover a hidden level only from an unambiguous exact catalog shape."""
+    slots=Counter(slot.length for slot in layout.slots)
+    inventory=Counter(letters)
+    matches=set()
+    if len(slots)==0 or len(layout.slots)<2:
+        return None
+    for row in entries_for_wheel(entries,letters):
+        number=row.get("level")
+        if not isinstance(number,int) or number<1:
+            continue
+        answers={str(w).upper() for w in row.get("answers",())}
+        if (Counter(map(len,answers))!=slots or any(Counter(w)-inventory for w in answers)
+                or (row.get("tile_count") is not None and row["tile_count"]!=len(layout.tiles))):
+            continue
+        matches.add((number,frozenset(answers)))
+    return next(iter(matches))[0] if len(matches)==1 else None
 
 
 def _numbered_bank(entries,level,letters,require_level):
@@ -741,4 +827,4 @@ def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
 def red_filled(frame,tile):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
-    return _red(patch).mean()>=.48
+    return _red(patch).mean()>=.48 or (_yellow(patch).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))

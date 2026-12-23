@@ -25,7 +25,17 @@ def inspect_frame(frame, detector, cmd=None):
         if layout is None:
             return {"label":None}
         return {"label":"GRID","tiles":len(layout.tiles),"slots":len(layout.slots),
+                "filled":sum(bool(t.filled) for t in layout.tiles.values()),
+                "slot_lengths":sorted(s.length for s in layout.slots),
                 "level":red_numbered_level(frame,cmd)}
+    if detector == "wheel":
+        from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
+        image=np.asarray(frame)[:,:,::-1].copy()
+        glyphs=detect_wheel_letters(image,tesseract_cmd=cmd,require_ring=True)
+        if not valid_wheel_ring([g.center for g in glyphs],image.shape):
+            return {"label":None}
+        return {"label":"WHEEL","letters":"".join(sorted(g.letter for g in glyphs)),
+                "count":len(glyphs)}
     if detector == "startup":
         from wordscaper.vision.startup import game_screen_ready
         return {"label":game_screen_ready(frame,cmd)}

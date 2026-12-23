@@ -969,6 +969,21 @@ def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             print(f"Level {opened_level} opened; analyzing crossword.",flush=True)
                         level_complete = True
                         break
+                    if home_pending:
+                        # Wheel/board colors can resemble a capsule outline.
+                        # Only a real label is actionable; a measured colored
+                        # crossword defeats ambiguous home evidence.
+                        home_boxes=observation.read("red.boxes",lambda: red_boxes(frame))
+                        home_timed=(observation.read("red.timer",lambda: red_timer(
+                            frame,args.tesseract_cmd)) if len(home_boxes)<3 else False)
+                        if len(home_boxes)>=3 or home_timed:
+                            live_board=observation.read("red",lambda: red_layout(
+                                frame,boxes=home_boxes,timed=home_timed,
+                                tesseract_cmd=args.tesseract_cmd))
+                            if live_board is not None and len(live_board.slots)>=2:
+                                home_pending=False
+                                home_wait_until=0.0
+                                verified_regular=retained_recovery=False
                     if home_pending or time.monotonic() < home_wait_until:
                         if home_pending:
                             if time.monotonic() >= home_wait_until:

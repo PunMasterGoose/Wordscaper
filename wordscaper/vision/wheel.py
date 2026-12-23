@@ -272,9 +272,7 @@ def _looks_like_p(image, box):
     if not crop.size or not outer.size:
         return False
     bg = float(np.median(outer))
-    bright = bg < 135
-
-    def shape(threshold):
+    def shape(threshold, bright):
         ink = crop >= threshold if bright else crop <= threshold
         ys, xs = np.nonzero(ink)
         if not len(xs):
@@ -296,9 +294,12 @@ def _looks_like_p(image, box):
                 and density(.43,.66,.22,.68) > .46
                 and density(.72,.96,.02,.22) > .85)
 
-    thresholds = (max(190,bg+50),max(215,bg+65)) if bright else (
-        min(90,bg-50),min(65,bg-65))
-    return all(shape(t) for t in thresholds)
+    # Medium-tone wheel faces can carry white OR black glyphs. Check
+    # both polarities with local contrast and the strict silhouette tests.
+    bright_thresholds = (max(190,bg+42),max(215,bg+58))
+    dark_thresholds = (min(90,bg-42),min(65,bg-58))
+    return (all(shape(t, True) for t in bright_thresholds)
+            or all(shape(t, False) for t in dark_thresholds))
 
 
 def _correct_glyph_shape(image, box, reading):

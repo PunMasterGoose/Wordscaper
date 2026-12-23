@@ -78,3 +78,10 @@ is selected immediately before starting the video service in automatic
 mode. The video service binds its own socket, so a competing process could
 still win the brief handoff race. Close other native iPhone mirroring
 sessions before running the bot.
+
+Replay also accepts the wheel detector with expected fields label WHEEL,
+letters (the sorted wheel letters, including duplicates) and count. The
+grid detector reports filled and slot_lengths as well as tiles and slots.
+A countdown can obscure the visible level heading, leaving level null
+even when the solver can identify a unique catalog match from the wheel
+and exact slot-length inventory.
