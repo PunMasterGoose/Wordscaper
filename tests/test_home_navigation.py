@@ -256,3 +256,73 @@ class HomeRouterTests(TestCase):
             with self.assertRaisesRegex(ValueError,'Level button changed'):
                 runner.open_level_if_visible(native,first,guard=lambda:None,button=seen)
         native.tap.assert_not_called()
+
+    def test_unresponsive_level_uses_bounded_distinct_contacts_and_pauses(self):
+        from wordscaper.device import runner
+        frame=capsule('LEVEL 316')
+        button=home.LevelButton(316,(190,1058,340,84))
+        native=Mock(supports_held_tap=True)
+        native.capture.return_value=frame
+        clock=[0.0]
+        def fresh(*args,**kwargs):
+            clock[0]+=4
+            return frame.copy()
+        native.capture_fresh.side_effect=fresh
+        retry=runner.LevelOpenRetry()
+        with TemporaryDirectory() as td, \
+             patch.multiple(runner,DIAGNOSTICS=Path(td),
+                            detect_level_button=Mock(return_value=button),
+                            pil_to_bgr=Mock(side_effect=np.asarray)), \
+             patch.object(runner.time,'monotonic',side_effect=lambda:clock[0]), \
+             patch.object(runner.cv2,'absdiff',side_effect=lambda a,b:np.abs(a.astype(int)-b.astype(int)),create=True):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError,'did not open'):
+                    runner.open_level_if_visible(native,frame,guard=lambda:None,button=button,retry_state=retry)
+            with self.assertRaises(runner.PauseRequested):
+                runner.open_level_if_visible(native,frame,guard=lambda:None,button=button,retry_state=retry)
+            self.assertTrue((Path(td)/'home_input_stall.png').is_file())
+            self.assertTrue((Path(td)/'home_input_stall.json').is_file())
+        self.assertEqual(native.tap.call_count,3)
+        first,second,third=native.tap.call_args_list
+        self.assertEqual(first.args[1],button.center)
+        self.assertEqual(first.kwargs,{})
+        self.assertEqual(second.args[1],button.center)
+        self.assertEqual(second.kwargs,{'hold':.15})
+        self.assertGreater(third.args[1][0],button.center[0])
+        self.assertEqual(third.kwargs,{'hold':.20})
+        self.assertEqual(retry.profile(home.LevelButton(317,button.bounds),native),(button.center,{}))
+        self.assertEqual(retry.failures,0)
+
+    def test_held_contact_has_stationary_move_and_releases(self):
+        from wordscaper.device.native_transport import NativeIOS
+        device=NativeIOS(None,None,None,('start','move','end'))
+        device.send=Mock()
+        frame=Image.new('RGB',(100,200))
+        with patch('wordscaper.device.native_transport.time.sleep'):
+            device.tap(frame,(50,100),hold=.15)
+            self.assertEqual([call.args for call in device.send.call_args_list],
+                             [((.5,.5),'start'),((.5,.5),'move'),((.5,.5),'end')])
+            device.send.reset_mock()
+            device.tap(frame,(50,100))
+            self.assertEqual([call.args[1] for call in device.send.call_args_list],['start','end'])
+
+    def test_retry_resets_once_a_verified_entrance_transitions(self):
+        from wordscaper.device import runner
+        frame=capsule('LEVEL 316')
+        opened=Image.new('RGB',frame.size,(200,200,180))
+        button=home.LevelButton(316,(190,1058,340,84))
+        native=Mock(supports_held_tap=True)
+        native.capture.side_effect=[frame,opened]
+        native.capture_fresh.side_effect=[opened,None]
+        retry=runner.LevelOpenRetry()
+        retry.level,retry.failures=316,1
+        with patch.multiple(runner,detect_level_button=Mock(side_effect=[button,None]),
+                            pil_to_bgr=Mock(side_effect=np.asarray)), \
+             patch.object(runner.time,'sleep'), \
+             patch.object(runner.cv2,'absdiff',side_effect=lambda a,b:np.abs(a.astype(int)-b.astype(int)),create=True):
+            result,level=runner.open_level_if_visible(native,frame,guard=lambda:None,button=button,retry_state=retry)
+        self.assertIs(result,opened)
+        self.assertEqual(level,316)
+        self.assertEqual(retry.failures,0)
+        self.assertIsNone(retry.level)
+        self.assertEqual(native.tap.call_args.kwargs,{'hold':.15})

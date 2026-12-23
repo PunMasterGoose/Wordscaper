@@ -286,6 +286,8 @@ async def _stop_video_service(service):
 
 
 class NativeIOS:
+    supports_held_tap = True
+
     def __init__(self, reader, hid, loop, events, check=lambda: None):
         self.reader, self.hid, self.loop = reader, hid, loop
         self.start_event, self.move_event, self.end_event = events
@@ -317,13 +319,23 @@ class NativeIOS:
             future.cancel()
             raise NativeConnectionLost(f"Native touch transmission failed: {exc}") from exc
 
-    def tap(self, frame, point):
+    def tap(self, frame, point, *, hold=.06):
         self.check()
         p = normalized_point(point, frame.size)
+        if not .04 <= hold <= .25:
+            raise ValueError("Tap duration must be between 40 and 250 ms.")
         # Always send END, including when pausing or an event fails.
+        # Recovery may use a slightly longer stationary contact, with the
+        # same explicit POSITION event used for reliable wheel selection.
         try:
             self.send(p, self.start_event)
-            time.sleep(.06)
+            if hold > .06:
+                time.sleep(hold/2)
+                self.check()
+                self.send(p, self.move_event)
+                time.sleep(hold/2)
+            else:
+                time.sleep(hold)
             self.check()
         except NativeConnectionLost:
             # Never submit more events through a dead transport.

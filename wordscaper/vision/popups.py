@@ -149,6 +149,19 @@ def detect_circled_close(frame):
         if not len(x):
             continue
 
+        # Any accepted 24-point rim has at most ONE missing near sample.
+        # Test eight of those same points first; failing two is a provably
+        # safe rejection. Busy photo backgrounds often leave thousands of
+        # false X candidates, and most need not reach the full rim scan.
+        quick = np.zeros(len(x),dtype=np.int16)
+        for i in range(0,24,3):
+            angle=i*math.tau/24
+            dx,dy=round(radius*math.cos(angle)),round(radius*math.sin(angle))
+            quick+=near[y+dy,x+dx]
+        keep=quick>=7
+        x,y=x[keep],y[keep]
+        if not len(x):
+            continue
         # A bare X, crossed-out text, and circular coin/hint icons fail
         # either the rim requirement or the empty cardinal sectors above.
         rim = np.zeros(len(x), dtype=np.int16)

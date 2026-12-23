@@ -5,6 +5,7 @@ import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, infer_numbered_level
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
+from wordscaper.solver.answer_bank import entries_for_level, wheel_key
 
 
 @dataclass
@@ -161,7 +162,7 @@ def _wheel_order(wheel):
                  sorted(wheel,key=lambda g:(round(g.center[1]/8),round(g.center[0]/8))))
 
 
-def _read_board_level(state,frame,layout,cmd,level_hint):
+def _read_board_level(state,frame,layout,cmd,level_hint,entries=(),letters=""):
     visible=red_numbered_level(frame,cmd)
     if visible is not None:
         # Prefer the live heading to a predicted/opened number.
@@ -170,8 +171,15 @@ def _read_board_level(state,frame,layout,cmd,level_hint):
         state.require_level=True
     elif state.level is None:
         state.require_level=amber_board(frame,layout) or dark_board(frame,layout)
-        if state.require_level and level_hint is not None:
+        # An observed opening level plus exact live wheel is stronger than
+        # the selected tile palette. Star Rush yellow/orange faces fluctuate
+        # and the timer hides the level heading. Preserve catalog identity
+        # through that handoff; never select an unrelated same-color event.
+        matching=[e for e in entries_for_level(entries,level_hint)
+                  if wheel_key(e.get("wheel",""))==letters] if level_hint is not None else []
+        if level_hint is not None and (state.require_level or len(matching)==1):
             state.level=level_hint
+            state.require_level=True
     state.level_checked=True
 
 
@@ -220,7 +228,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     letters="".join(sorted(g.letter for g in wheel))
     state.observe(layout,letters)
     if not state.level_checked:
-        _read_board_level(state,frame,layout,tesseract_cmd,level_hint)
+        _read_board_level(state,frame,layout,tesseract_cmd,level_hint,entries,letters)
     if state.wheel and _wheel_order(wheel)!=_wheel_order(state.wheel):
         state.last_signature=None
         state.letter_cache.clear()
@@ -265,7 +273,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         layout=current
         state.layout=current
         if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
-            _read_board_level(state,fresh,current,tesseract_cmd,level_hint)
+            _read_board_level(state,fresh,current,tesseract_cmd,level_hint,entries,letters)
         state.scan=_bank_scan(state,fresh,current,wheel,lexicon,entries,tesseract_cmd)
         pending=_pending(state)
     if not pending:

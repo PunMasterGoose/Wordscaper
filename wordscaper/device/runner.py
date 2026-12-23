@@ -551,9 +551,54 @@ def _entrance_stable(first,second):
     return True
 
 
+class LevelOpenRetry:
+    """Bounded input recovery for a verified but unresponsive LEVEL control."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.level = None
+        self.failures = 0
+        self.attempts = []
+
+    def profile(self, button, native):
+        if self.level != button.level:
+            self.reset()
+            self.level = button.level
+        x,y = button.center
+        width = button.bounds[2]
+        held = getattr(native,"supports_held_tap",False) is True
+        if self.failures == 0:
+            return (x,y),{}
+        if self.failures == 1:
+            # An input event can be delivered without being registered by
+            # the app. Vary contact duration before changing the tap point.
+            return ((x,y),{"hold":.15}) if held else ((x-round(.18*width),y),{})
+        return (x+round(.18*width),y),({"hold":.20} if held else {})
+
+    def failed(self, frame, point, options):
+        self.failures += 1
+        self.attempts.append({"point":list(point),"hold":options.get("hold",.06)})
+        if self.failures >= 3:
+            # The game may be frozen or have an undisclosed modal/input issue.
+            # Never pretend a successful HID call proves the game opened.
+            try:
+                DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                frame.save(DIAGNOSTICS/"home_input_stall.png")
+                (DIAGNOSTICS/"home_input_stall.json").write_text(json.dumps(
+                    {"level":self.level,"attempts":self.attempts,
+                     "reason":"verified LEVEL button did not transition"},indent=2),encoding="utf-8")
+            except OSError as exc:
+                print(f"Could not save home input diagnostics: {exc}",flush=True)
+            print(f"LEVEL {self.level} is still visible after three verified input attempts. "
+                  "Paused to avoid repeating taps. Check the game, then F12 to retry.",
+                  flush=True)
+            raise PauseRequested()
+
+
 def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None,
-                          already_scanned=False):
-    """Tap a recognized level button once and wait for its label to vanish."""
+                          already_scanned=False, retry_state=None):
+    """Reconfirm the label, use one bounded contact profile, verify transition."""
     if button is None and not already_scanned:
         button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
     if button is None:
@@ -574,10 +619,15 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
             time.sleep(.25)
     else:
         raise ValueError("Level button changed before tap; press F12 to rescan.")
-    print(f"Level button detected: LEVEL {current.level} at {current.center}. Opening puzzle.", flush=True)
+    point, options = ((current.center,{}) if retry_state is None
+                      else retry_state.profile(current,native))
+    print(f"Level button detected: LEVEL {current.level} at {point}. Opening puzzle.", flush=True)
+    if options or point!=current.center:
+        print(f"Level entrance recovery: verified interior tap with "
+              f"{round(options.get('hold',.06)*1000)}ms contact.",flush=True)
     guard()
-    native.tap(frame, current.center)
-    deadline = time.monotonic() + 7.0
+    native.tap(frame, point, **options)
+    deadline = time.monotonic() + (4.0 if retry_state is not None and retry_state.failures else 7.0)
     latest = frame
     x, y, w, h = current.bounds
     original = pil_to_bgr(frame)[y:y+h, x:x+w]
@@ -611,8 +661,12 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
                 if stable:
                     break
                 time.sleep(.045)
+            if retry_state is not None:
+                retry_state.reset()
             return last, current.level
-    raise ValueError(f"LEVEL {current.level} did not open after one tap; not tapping again.")
+    if retry_state is not None:
+        retry_state.failed(latest,point,options)
+    raise ValueError(f"LEVEL {current.level} did not open after one verified contact.")
 
 
 def _same_play_surface(reference, current, wheel, layout):
@@ -750,6 +804,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     wheel_recovery_state = WheelRecoveryState()
     geometry_history = VerifiedBoardWords()
     popup_retry = PopupRetryState()
+    home_input_retry = LevelOpenRetry()
     red_state = RedPlayState()
     red_missing_scans = 0
     opened_level_hint = None
@@ -801,6 +856,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 wheel_recovery_state.reset()
                 geometry_history.reset()
                 popup_retry.reset()
+                home_input_retry.reset()
                 red_state.reset()
                 red_missing_scans = 0
                 opened_level_hint = None
@@ -965,7 +1021,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         try:
                             frame,opened_level = open_level_if_visible(
                                 native,frame,guard=lambda:hotkeys.guard(stop),
-                                tesseract_cmd=args.tesseract_cmd,button=early_button,already_scanned=True)
+                                tesseract_cmd=args.tesseract_cmd,button=early_button,already_scanned=True,
+                                retry_state=home_input_retry)
                         except ValueError as exc:
                             # A changing/obscured home button is navigation,
                             # never a reason to invoke crossword reconstruction.
@@ -1496,7 +1553,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     frame, opened_level = open_level_if_visible(
                         native, frame, guard=lambda: hotkeys.guard(stop),
                         tesseract_cmd=args.tesseract_cmd, button=home_button,
-                        already_scanned=home_probe_done,
+                        already_scanned=home_probe_done,retry_state=home_input_retry,
                     )
                     if finished is not None and opened_level is None:
                         print("Next level button changed. Press F12 to rescan.", flush=True)

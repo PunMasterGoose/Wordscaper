@@ -207,3 +207,14 @@ class RecordingTests(TestCase):
         emulator.assert_not_called()
         self.assertEqual(replay.call_args.kwargs["cmd"],"tess")
         self.assertEqual(replay.call_args.kwargs["limit"],3)
+
+    def test_held_tap_records_contact_duration_without_extra_input(self):
+        r=self.recorder()
+        raw=Mock()
+        device=RecordedTransport(raw,r)
+        first=frame(1)
+        device.tap(first,(15,30),hold=.15)
+        r.close()
+        raw.tap.assert_called_once_with(first,(15,30),hold=.15)
+        action=next(e for e in self.events(r) if e['event']=='action_start')
+        self.assertEqual(action['hold_seconds'],.15)

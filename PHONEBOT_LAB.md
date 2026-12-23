@@ -139,3 +139,13 @@ For a regression assertion, label the relevant retained image in a normal
 command. Copy critical screenshots into a durable private test folder before
 the rolling buffer evicts them. Replaying observations cannot predict how the
 game would react to different taps; native live testing is still required.
+
+If a verified numbered LEVEL button remains on screen after a touch, the bot
+now retries with a longer contact and then a different interior point (on
+native iPhone). It rechecks the label before each input. On three failed
+transitions it pauses rather than tapping indefinitely. Check the game and
+press F12 to retry, or Esc to archive the recording. The last screenshot and
+attempt details are also written to `diagnostics/home_input_stall.png` and
+`diagnostics/home_input_stall.json` when writable. A returned HID call is not
+proof that the app received the touch; these retries cannot guarantee recovery
+from an actual game freeze.

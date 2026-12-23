@@ -290,8 +290,9 @@ class RecordedTransport:
         action_id = self.action_id
         ref = self.recorder.frame(frame, reason="before_action", force=True)
         coords = [list(map(int, point)) for point in points]
+        details = {"hold_seconds": kwargs["hold"]} if method == "tap" and "hold" in kwargs else {}
         self.recorder.event("action_start", action_id=action_id, method=method,
-                            before_frame=ref, points=coords, word=kwargs.get("target"))
+                            before_frame=ref, points=coords, word=kwargs.get("target"), **details)
         start = self.recorder.clock()
         try:
             result = (self.device.tap(frame, points[0], **kwargs) if method == "tap"
@@ -315,7 +316,8 @@ class RecordedTransport:
         self.recorder.event("console", text=text[:4000])
         if self.latest is not None and (
                 text.startswith(("Recovery:", "Puzzle analysis stopped", "Home screen recognized",
-                                 "Word Drop is still active", "Navigation:", "Tapped popup"))):
+                                 "Word Drop is still active", "Navigation:", "Tapped popup",
+                                 "Level entrance recovery:", "Paused to avoid repeating taps", "LEVEL "))):
             ref = self.recorder.frame(self.latest, reason="navigation_evidence", force=True)
             self.recorder.event("navigation_evidence", text=text[:400], frame=ref)
 

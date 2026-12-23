@@ -170,3 +170,32 @@ class PrizeDashTests(TestCase):
             im=Image.new("RGB",(720,1561),color)
             with patch.object(popups,"_ocr",side_effect=AssertionError("unnecessary OCR")):
                 self.assertIsNone(popups.detect_prize_dash(im))
+
+
+class HiddenHeadingCatalogTests(TestCase):
+    def test_hidden_timer_heading_preserves_exact_opened_catalog(self):
+        from wordscaper.device import red_play
+        im,layout=grid()
+        state=red_play.RedPlayState()
+        lexicon=Mock()
+        lexicon.candidates.side_effect=AssertionError('bank only')
+        entries=NumberedCatalogTests.entries
+        with patch.multiple(red_play,red_numbered_level=Mock(return_value=None),
+                            amber_board=Mock(return_value=False),dark_board=Mock(return_value=False)):
+            red_play._read_board_level(state,im,layout,None,204,entries,'ACT')
+        self.assertEqual(state.level,204)
+        self.assertTrue(state.require_level)
+        scan=red_play._bank_scan(state,im,layout,letters('ACT'),lexicon,entries,None)
+        self.assertEqual(scan.bank_status,'matched')
+        self.assertEqual({c.word for c in scan.primary+scan.recovery},{'ACT','CAT'})
+        lexicon.candidates.assert_not_called()
+
+    def test_hidden_event_with_unmatched_wheel_does_not_adopt_level(self):
+        from wordscaper.device import red_play
+        im,layout=grid()
+        state=red_play.RedPlayState()
+        with patch.multiple(red_play,red_numbered_level=Mock(return_value=None),
+                            amber_board=Mock(return_value=False),dark_board=Mock(return_value=False)):
+            red_play._read_board_level(state,im,layout,None,204,NumberedCatalogTests.entries,'DOG')
+        self.assertIsNone(state.level)
+        self.assertFalse(state.require_level)
