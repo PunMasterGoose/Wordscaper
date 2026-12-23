@@ -5,13 +5,14 @@ import asyncio
 import ctypes
 import inspect
 import os
-import socket
 import threading
 import time
 from contextlib import suppress
 from pathlib import Path
 
 from PIL import Image
+
+from phonebotcore.ports import select_loopback_port
 
 from .native_transport import (
     NativeConnectionLost,
@@ -260,10 +261,7 @@ async def run_session(args):
     )
     import av  # noqa: F401 - fail early if the HEVC decoder is unavailable
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", args.ios_port))
-
-    reader = VideoReader(args.ios_port, args.ios_width, latest_only=True)
+    port = select_loopback_port(args.ios_port) if args.ios_port else None
     stop = threading.Event()
     Path("diagnostics").mkdir(parents=True, exist_ok=True)
     async with UserspaceRsdTunnel(**native_tunnel_options(args, UserspaceRsdTunnel)) as rsd:
@@ -282,8 +280,13 @@ async def run_session(args):
                 # manual fallback is still possible through the normal F12 gate.
                 print(f"AutoLaunch: application launch failed ({exc}). Open "
                       f"{startup.target.name} manually; F12 starts play.", flush=True)
+        # Allocate automatic ports just before the service starts, after USB setup.
+        if port is None:
+            port = select_loopback_port()
+        print(f"Native mirror port: {port}" + (" (automatic)" if args.ios_port == 0 else ""), flush=True)
+        reader = VideoReader(port, args.ios_width, latest_only=True)
         server = ScreenStreamServer(
-            rsd, bind="127.0.0.1", http_port=args.ios_port, audio_default_on=False
+            rsd, bind="127.0.0.1", http_port=port, audio_default_on=False
         )
         service = asyncio.create_task(server.serve())
         try:

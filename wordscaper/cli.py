@@ -45,7 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="paired iPhone UDID; omit when only one device is connected")
     ios.add_argument("--transport", dest="ios_transport", choices=("usb", "wifi"), default="usb",
                      help="experimental paired Wi-Fi; requires --udid and prior pairing")
-    ios.add_argument("--port", dest="ios_port", type=int, default=8765)
+    ios.add_argument("--port", dest="ios_port", type=int, default=0,
+                     help="native mirror port (0 = automatically assigned, default)")
     ios.add_argument("--width", dest="ios_width", type=int, default=720)
     return parser
 

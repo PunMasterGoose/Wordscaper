@@ -215,8 +215,10 @@ navigation is not part of this first live test.
   driver and the Trust This Computer prompt.
 - If Developer Mode or the developer disk image is unavailable, native screen streaming
   will not start. Follow the iPhone's on-device Developer Mode prompt and retry.
-- If the native video port is occupied, stop the other screen-stream process or use
-  `--port 8766`.
+- The native video server uses a free loopback port automatically on each connection.
+  To require a particular port, pass `--port 8766`. If it is occupied, close
+  its owner or use `--port 0`. Close any other native iPhone mirroring session
+  before connecting to the same phone.
 - If the crossword is not recognized, inspect `diagnostics/current.png` and
   `diagnostics/grid_failure.png`. The latter now shows both bright-tile and
   dark-tile threshold masks for the live screen.

@@ -55,3 +55,26 @@ py -m phonebotcore.lab replay .\cases.json
 Other detectors include drop for the Word Drop entrance and startup for game readiness. Grid uses the colored crossword detector. Replay checks recognition only. A mismatch exits nonzero and records observations in report.json.
 
 Before using a fix on iPhone, rerun the failed case, check several emulator level transitions and inspect the action history. Then verify swipes and navigation on the actual iPhone with the existing ios command. Emulator results cannot validate USB timing or iOS overlays.
+
+## Native iPhone mirror port
+
+The regular ios command now chooses a free loopback port automatically on
+each USB or Wi-Fi connection. The chosen port is printed. An explicit
+--port number requires that exact port. Use --port 0 for automatic selection.
+
+To apply only this fix to an older separate Wordscaper checkout, run from
+the updated Lab directory. Adjust the path if your original checkout is
+elsewhere.
+
+```powershell
+py tools/backport_native_port.py --repo ..\Wordscaper\Wordscaper --check
+py tools/backport_native_port.py --repo ..\Wordscaper\Wordscaper
+```
+
+The backport checks known source anchors before writing and leaves existing
+data and unrelated code alone. It does not commit or merge changes. Review
+the resulting git diff before committing the indicated files. The new port
+is selected immediately before starting the video service in automatic
+mode. The video service binds its own socket, so a competing process could
+still win the brief handoff race. Close other native iPhone mirroring
+sessions before running the bot.

@@ -86,6 +86,11 @@ class LaunchServiceTest(IsolatedAsyncioTestCase):
 
 
 class CLIStartupTest(TestCase):
+    def test_native_port_defaults_to_automatic_and_preserves_override(self):
+        from wordscaper.cli import build_parser
+        self.assertEqual(build_parser().parse_args(["ios"]).ios_port, 0)
+        self.assertEqual(build_parser().parse_args(["ios", "--port", "8765"]).ios_port, 8765)
+
     def test_cli_modes_and_preflight_order(self):
         from wordscaper import cli
         for flags,mode in (([],None),(["--autolaunch"],False),(["--standby"],False),
@@ -121,6 +126,7 @@ class NativeSessionTest(IsolatedAsyncioTestCase):
                    reconnect=None):
         from wordscaper.device import native_ios, runner
         calls=[]
+        ports={}
         frame=Mock(width=720,height=1561)
         class Tunnel:
             def __init__(self, **kwargs): pass
@@ -131,10 +137,12 @@ class NativeSessionTest(IsolatedAsyncioTestCase):
             async def __aenter__(self): return sentinel.hid
             async def __aexit__(self,*a): pass
         class Server:
-            def __init__(self,rsd,**kwargs): pass
+            def __init__(self,rsd,**kwargs): ports["server"] = kwargs["http_port"]
             async def serve(self): await asyncio.Future()
         class Reader:
-            def __init__(self,*a,**k): self.stop=Event()
+            def __init__(self,*a,**k):
+                ports["reader"] = a[0]
+                self.stop=Event()
             def start(self): calls.append("video")
             def capture(self,*a): return frame
             def close(self): pass
@@ -176,6 +184,9 @@ class NativeSessionTest(IsolatedAsyncioTestCase):
              patch("phonebotcore.wait_for_game",side_effect=verify), \
              patch.object(runner,"run_interactive",side_effect=play):
             await native_ios.run_session(args)
+        self.assertGreater(ports["reader"], 0)
+        self.assertEqual(ports["reader"], ports["server"])
+        self.assertEqual(args.ios_port, 0)
         return calls,state,args
 
     async def test_launch_then_video_then_verified_autostart(self):
