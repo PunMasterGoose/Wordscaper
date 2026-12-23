@@ -10,7 +10,7 @@ import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
 
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.red_crossword import red_boxes, red_layout, _red
+from wordscaper.vision.red_crossword import red_boxes, red_layout, _filled_color
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.grid import detect_grid
 from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words, entries_for_level
@@ -20,7 +20,7 @@ def _event_boxes(frame, bgr):
     """Cheap color prefilter followed by the router's square detector."""
     h,w = bgr.shape[:2]
     sample = bgr[round(.13*h):round(.60*h):5, ::5, ::-1]
-    if not sample.size or _red(sample).mean() < .002:
+    if not sample.size or _filled_color(sample).mean() < .002:
         return []
     return red_boxes(frame)
 

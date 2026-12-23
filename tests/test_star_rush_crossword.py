@@ -93,3 +93,55 @@ class StarRushCrosswordTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class HiddenStarRushCatalogTests(unittest.TestCase):
+    def test_hidden_yellow_heading_does_not_start_dictionary(self):
+        from unittest.mock import Mock,patch
+        from wordscaper.device import red_play
+        from types import SimpleNamespace
+        image,_=yellow_sample()
+        layout=red.red_layout(image,timed=False)
+        lex=Mock()
+        lex.candidates.side_effect=AssertionError("dictionary should not be used")
+        wheel=[SimpleNamespace(letter=c) for c in "ACRT"]
+        entries=[{"level":901,"wheel":"ACRT","answers":["CAT","ART","TAR"]},
+                 {"level":902,"wheel":"ACRT","answers":["CAT","ART","TAR","RAT"]}]
+        state=red_play.RedPlayState()
+        with patch.object(red_play,"red_numbered_level",return_value=None):
+            red_play._read_board_level(state,image,layout,None,None,entries,"ACRT")
+        self.assertTrue(state.require_level)
+        scan=red_play._bank_scan(state,image,layout,wheel,lex,entries,None)
+        self.assertEqual(scan.bank_status,"matched")
+        self.assertEqual(scan.level,901)
+        lex.candidates.assert_not_called()
+
+    def test_near_shape_requires_multiple_independent_completed_words(self):
+        from types import SimpleNamespace
+        from wordscaper.models import GridLayout
+        # A phantom slot changes the exact shape: only two independently
+        # read completed words may rescue the unique nearby catalog row.
+        _,layout=(None,GridLayout(0,0,{},[SimpleNamespace(length=n) for n in (3,4,4,5)]))
+        entries=[{"level":319,"wheel":"AEHLLT","answers":["HALL","HEAT","TELL","LATHE"]},
+                 {"level":1847,"wheel":"AEHLLT","answers":["HEAL","TALL","HELL","LATHE","LETHAL"]}]
+        self.assertIsNone(red.infer_numbered_level(entries,"AEHLLT",layout))
+        self.assertIsNone(red.infer_numbered_level(entries,"AEHLLT",layout,{"HALL"}))
+        self.assertEqual(red.infer_numbered_level(entries,"AEHLLT",layout,{"HALL","HEAT"}),319)
+        self.assertIsNone(red.infer_numbered_level(entries+[dict(entries[0],level=444)],
+                          "AEHLLT",layout,{"HALL","HEAT"}))
+
+    def test_pause_resume_identity_requires_same_live_board_and_wheel(self):
+        from unittest.mock import Mock
+        from wordscaper.device import red_play
+        from types import SimpleNamespace
+        image,_=yellow_sample()
+        layout=red.red_layout(image,timed=False)
+        state=red_play.RedPlayState(level=319,reference=np.asarray(image),
+             wheel=[SimpleNamespace(letter=c) for c in "AEHLLT"],layout=layout,
+             scan=red.RedScan("AEHLLT",(),[],[],319,"matched"))
+        snapshot=red_play.catalog_resume_snapshot(state)
+        state.reset()
+        self.assertEqual(red_play.catalog_resume_hint(snapshot,image,np.asarray(image),lambda *a:True),319)
+        self.assertIsNone(red_play.catalog_resume_hint(snapshot,image,np.asarray(image),lambda *a:False))
+        blank=Image.new("RGB",image.size,"black")
+        self.assertIsNone(red_play.catalog_resume_hint(snapshot,blank,np.asarray(blank),lambda *a:True))

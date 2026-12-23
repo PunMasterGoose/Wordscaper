@@ -3,15 +3,16 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, infer_numbered_level
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
-from wordscaper.solver.answer_bank import entries_for_level, wheel_key
+from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
 
 
 @dataclass
 class RedPlayState:
     attempts: dict = field(default_factory=dict)
     confirmed: set = field(default_factory=set)
+    observed_completed: set = field(default_factory=set)
     identity: tuple | None = None
     wheel: list = field(default_factory=list)
     reference: object = None
@@ -51,6 +52,7 @@ class RedPlayState:
         self.attempts.clear()
         self.letter_cache.clear()
         self.confirmed.clear()
+        self.observed_completed.clear()
         self.identity=None
         self.wheel=[]
         self.reference=None
@@ -127,10 +129,29 @@ class RedPlayState:
             "recovery":[c.word for c in self.scan.recovery] if self.scan else [],
             "attempts":dict(self.attempts),
             "confirmed":sorted(self.confirmed),
+            "observed_completed":sorted(self.observed_completed),
             "independent_wheel_recheck":self.rechecked,
             "retained_tiles":len(self.layout.tiles) if self.layout is not None else 0,
             "bank_stall_scans":self.bank_stall_scans,
         }
+
+
+def catalog_resume_snapshot(state):
+    """Keep only previously matched level identity, never an attempted word."""
+    if (state.level is None or state.scan is None or state.scan.bank_status!="matched"
+            or state.reference is None or state.layout is None or not state.wheel):
+        return None
+    return state.level,state.reference,tuple(state.wheel),state.layout
+
+
+def catalog_resume_hint(snapshot,frame,image,same_surface):
+    if snapshot is None:
+        return None
+    level,reference,wheel,layout=snapshot
+    if (same_surface(reference,image,wheel,None)
+            and refresh_red_layout(frame,layout)[0] is not None):
+        return level
+    return None
 
 
 def _signature(frame,layout):
@@ -160,7 +181,8 @@ def _pending(state):
         if attempts and not c.recovery and sum(ch.isalpha() for ch in c.pattern) >= 2:
             return 0, 3
         return attempts,bucket
-    normal=sorted((c for c in choices if c.word not in state.confirmed
+    finished=state.confirmed | state.observed_completed
+    normal=sorted((c for c in choices if c.word not in finished
                    and state.attempts.get(c.word,0)<(1 if c.recovery else 2)),
                   key=rank)
     if normal or state.scan.bank_status!="matched":
@@ -169,7 +191,7 @@ def _pending(state):
     # and a visible unfinished slot. Do not reopen dictionary guesses or
     # repeat every word if a damaged OCR lattice is still present.
     return sorted((c for c in state.scan.primary if c.word in state.scan.bank_answers
-                   and c.word not in state.confirmed and c.blanks
+                   and c.word not in finished and c.blanks
                    and "_" in c.pattern and any(ch.isalpha() for ch in c.pattern)
                    and state.attempts.get(c.word,0)==2),key=rank)
 
@@ -202,7 +224,7 @@ def _read_board_level(state,frame,layout,cmd,level_hint,entries=(),letters=""):
         state.heading_reference=frame
         state.require_level=True
     elif state.level is None:
-        state.require_level=amber_board(frame,layout) or dark_board(frame,layout)
+        state.require_level=amber_board(frame,layout) or dark_board(frame,layout) or numbered_palette(frame,layout,cmd)
         # An observed opening level plus exact live wheel is stronger than
         # the selected tile palette. Star Rush yellow/orange faces fluctuate
         # and the timer hides the level heading. Preserve catalog identity
@@ -217,13 +239,24 @@ def _read_board_level(state,frame,layout,cmd,level_hint,entries=(),letters=""):
 
 def _bank_scan(state,frame,layout,wheel,lexicon,entries,cmd):
     if state.level is None and state.require_level:
-        inferred=infer_numbered_level(entries,"".join(sorted(g.letter for g in wheel)),layout)
+        letters="".join(sorted(g.letter for g in wheel))
+        inferred=infer_numbered_level(entries,letters,layout)
+        method="exact wheel and slot lengths"
+        if inferred is None and entries_for_wheel(entries,letters):
+            completed=observed_completed_words(frame,layout,wheel,cmd,state.letter_cache)
+            inferred=infer_numbered_level(entries,letters,layout,completed)
+            method="exact wheel, nearby slot shape and observed completed words"
         if inferred is not None:
             state.level=inferred
-            print(f"Answer bank: recovered LEVEL {inferred} from exact wheel and slot lengths.",flush=True)
+            print(f"Answer bank: recovered LEVEL {inferred} from {method}.",flush=True)
     scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd,
                              letter_cache=state.letter_cache,level=state.level,
                              require_level=state.require_level)
+    if scan.bank_status=="matched":
+        # The same physically retained board can momentarily lose readable
+        # glyphs under a notification. Do not resend words already observed
+        # on fully colored slots. Identity reset clears this evidence.
+        state.observed_completed.update(set(scan.completed)&set(scan.bank_answers))
     status=(scan.level,scan.letters,scan.bank_status,scan.bank_answers)
     if status!=state.bank_log:
         if scan.bank_status=="matched":
@@ -251,7 +284,18 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         return False,frame
     image=to_bgr(frame)
     if state.heading_reference is not None and not numbered_header_matches(state.heading_reference,frame):
-        state.reset()
+        # A notification or timer can briefly obscure the number. A
+        # verified same physical board may keep the bank identity; a
+        # genuinely different visible number still invalidates it.
+        visible=red_numbered_level(frame,tesseract_cmd)
+        if (visible is None and state.level is not None and state.scan is not None
+                and state.scan.bank_status=="matched" and state.reference is not None
+                and state.layout is not None and same_surface(state.reference,image,state.wheel,None)
+                and refresh_red_layout(frame,state.layout)[0] is not None):
+            state.heading_reference=None
+            print(f"Answer bank: keeping LEVEL {state.level} through an obscured heading.",flush=True)
+        else:
+            state.reset()
     wheel=state.wheel if state.reference is not None and same_surface(
         state.reference,image,state.wheel,None) else detect_wheel_letters(
         image,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)
@@ -384,6 +428,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     late_preview_grace=False
     latest=fresh
     previous=set()
+    violet=violet_surface(fresh,current)
     while time.monotonic()<deadline:
         guard()
         next_frame=native.capture_fresh(latest,timeout=.25)
@@ -399,7 +444,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             late_preview_grace=True
         # A word may fill a different slot than OCR predicted. Only accept
         # stable new crimson faces at previously pale physical tile centers.
-        changed=red_filled_centers(latest,blanks)
+        changed=red_filled_centers(latest,blanks,violet=violet)
         if changed & previous:
             if preview == "mismatch":
                 state.last_signature=None

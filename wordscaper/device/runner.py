@@ -38,7 +38,7 @@ from wordscaper.vision.special import (
 )
 
 from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer, red_filled
-from wordscaper.device.red_play import RedPlayState, play_red_crossword
+from wordscaper.device.red_play import RedPlayState, play_red_crossword, catalog_resume_snapshot, catalog_resume_hint
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -844,7 +844,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         drop_candidate_sent = False
         red_candidate_sent = False
         try:
+            resume_catalog=None
             if not automatic_rescan:
+                resume_catalog=catalog_resume_snapshot(red_state)
                 expected_next = None
                 transition_confirmed = False
                 transition_since = None
@@ -887,6 +889,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 frame = native.capture()
                 capture_navigation(frame)
                 observation = FrameObservation(frame,pil_to_bgr)
+                if resume_catalog is not None:
+                    resumed=catalog_resume_hint(resume_catalog,frame,observation.image,_same_play_surface)
+                    resume_catalog=None
+                    if resumed is not None:
+                        opened_level_hint=resumed
+                        print(f"Answer bank: retained LEVEL {resumed} after F12 on the verified same board.",flush=True)
                 capture_seconds += time.perf_counter() - frame_started
                 # Star Rush expiry may obscure a valid board or home screen.
                 # Explicitly choose the verified free decline, before cached

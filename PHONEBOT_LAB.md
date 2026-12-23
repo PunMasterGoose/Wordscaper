@@ -160,3 +160,19 @@ as soon as two frames confirm newly colored tiles. Selection text is not evidenc
 of acceptance by itself. Three exhausted catalog scans pause the solver
 with its remaining candidates in the existing red crossword diagnostics.
 No unrelated dictionary guesses are introduced for an exact catalog match.
+
+### Catalog identity when the heading is hidden
+
+Star Rush lemon and Crest violet faces indicate a numbered board, even if
+the level number is covered by a countdown or notification. If the number
+is unreadable, the solver checks the exact wheel multiset and independently
+measured slot lengths. For a slightly malformed lattice, at least two
+observed complete words must agree with one unique nearby catalog shape.
+An ambiguous numbered board waits for better evidence rather than switching
+to global dictionary guesses. F12 retains a prior matched colored-board
+level only when a fresh image verifies the same physical wheel and board.
+The distinct Word Drop special mode still uses its own dynamic candidates.
+
+Violet filled squares use their own palette and square boundary checks,
+including translucent decorated blanks. Gold scenery is not considered
+a filled face on a violet board.

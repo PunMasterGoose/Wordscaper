@@ -51,8 +51,17 @@ def _yellow(a):
     return (r>=220)&(g>=215)&(b<=105)&(np.abs(r-g)<=40)&(g-b>=130)
 
 
+def _violet(a, *, overlay=False):
+    """Numbered Crest face: saturated violet with white letter glyphs."""
+    r,g,b=a.astype(np.int16).transpose(2,0,1)
+    violet=(r>=50)&(r<=125)&(g>=20)&(g<=90)&(b>=175)&(b-r>=95)&(b-g>=115)&(r-g>=15)
+    if overlay:
+        violet |= (r>=40)&(r<=115)&(g>=14)&(g<=80)&(b>=145)&(b-r>=80)&(b-g>=95)&(r-g>=12)
+    return violet
+
+
 def _filled_color(a, *, overlay=False):
-    return _red(a, overlay=overlay) | _yellow(a)
+    return _red(a, overlay=overlay) | _yellow(a) | _violet(a, overlay=overlay)
 
 
 def numbered_header_mask(frame):
@@ -123,19 +132,22 @@ def red_boxes(frame):
     # lets the smaller orange/yellow coin decorations dominate tile size.
     mask=_red(a)
     colored=_square_boxes(mask,w,top) if mask.mean()>=.003 else []
-    yellow=[]
-    # Filled squares have yellow corners; circular rewards do not.
-    for x,y,bw,bh in _square_boxes(_yellow(a),w,top):
-        cx,cy=round(x+bw/2),round(y+bh/2)-top
-        size=min(bw,bh); offset=round(size*.35); radius=max(2,round(size*.08))
-        corners=[a[cy+dy*offset-radius:cy+dy*offset+radius+1,
-                   cx+dx*offset-radius:cx+dx*offset+radius+1]
-                 for dx in (-1,1) for dy in (-1,1)]
-        if sum(p.size>0 and _yellow(p).mean()>=.65 for p in corners)>=3:
-            yellow.append((x,y,bw,bh))
-    if len(yellow)>=3:
-        size=np.median([min(b[2:]) for b in yellow])
-        return yellow+[b for b in colored if abs(min(b[2:])-size)<=.18*size]
+    # Color-specific square seeds: circular rewards and butterflies fail
+    # the corner test. Keep masks separate so decorative colors cannot
+    # distort the measured pitch or dominant square size.
+    for palette in (_yellow,_violet):
+        seeds=[]
+        for x,y,bw,bh in _square_boxes(palette(a),w,top):
+            cx,cy=round(x+bw/2),round(y+bh/2)-top
+            size=min(bw,bh); offset=round(size*.35); radius=max(2,round(size*.08))
+            corners=[a[cy+dy*offset-radius:cy+dy*offset+radius+1,
+                       cx+dx*offset-radius:cx+dx*offset+radius+1]
+                     for dx in (-1,1) for dy in (-1,1)]
+            if sum(p.size>0 and palette(p).mean()>=.65 for p in corners)>=3:
+                seeds.append((x,y,bw,bh))
+        if len(seeds)>=3:
+            size=np.median([min(b[2:]) for b in seeds])
+            return seeds+[b for b in colored if abs(min(b[2:])-size)<=.18*size]
     return colored
 
 
@@ -154,6 +166,27 @@ def _star_rush_timer(frame,cmd=None):
         return False
     cmd=resolve_tesseract_cmd(cmd,required=False)
     return bool(cmd and re.fullmatch(r"\d{1,2}:[0-5]\d",_ocr(digits,cmd,psm=7)))
+
+
+
+
+def numbered_palette(frame,layout,cmd=None):
+    """Star Rush and violet numbered boards are not free-form dictionary events."""
+    a=np.asarray(frame.convert("RGB"))
+    count=0
+    for t in layout.tiles.values():
+        if not t.filled:
+            continue
+        x,y=t.center
+        r=max(2,round(t.width*.3))
+        patch=a[y-r:y+r,x-r:x+r]
+        if patch.size and (_yellow(patch).mean()>=.35 or _violet(patch).mean()>=.35):
+            count+=1
+            if count>=2:
+                return True
+    # Before the first colored fill, the Star Rush badge can still establish
+    # that a normal level is active, even if the level number is hidden.
+    return _star_rush_timer(frame,cmd)
 
 
 def _timer(frame,cmd=None):
@@ -287,13 +320,13 @@ def _pitch(values, size, peer=None):
     return origin,pitch
 
 
-def _red_face(a,x,y,size):
+def _red_face(a,x,y,size,*,palette=_filled_color):
     """Recover a colored tile when animation obscures its fitted rectangle."""
     radius=round(size*.36)
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1]
     if patch.shape[:2]!=(2*radius+1,2*radius+1):
         return False
-    center_fraction=float(_filled_color(patch).mean())
+    center_fraction=float(palette(patch).mean())
     if center_fraction<.25:
         return False
     offset=round(size*.35)
@@ -302,7 +335,7 @@ def _red_face(a,x,y,size):
     for dx in (-1,1):
         for dy in (-1,1):
             q=a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
-            corners.append(q.size and _filled_color(q, overlay=True).mean()>=.55)
+            corners.append(q.size and palette(q, overlay=True).mean()>=.55)
     return sum(corners)>=3 or (center_fraction>=.48 and sum(corners)>=2)
 
 
@@ -353,6 +386,40 @@ def _pale(a,x,y,size, *, strict=False):
     return (top and bottom and left and right) if strict else ((top and bottom) or (left and right))
 
 
+
+def _violet_at(a,x,y,size):
+    r=max(2,round(size*.27))
+    patch=a[y-r:y+r,x-r:x+r]
+    return patch.size and _violet(patch).mean()>=.30
+
+
+def violet_surface(frame,layout):
+    """Only a group of physical violet tiles makes this a violet theme."""
+    a=frame if isinstance(frame,np.ndarray) else np.asarray(frame.convert("RGB"))
+    return sum(_violet_at(a,*t.center,t.width) for t in layout.tiles.values())>=3
+
+
+def _violet_blank_face(a,x,y,size):
+    # Bright translucent blanks can be pale cream over a saturated sunset.
+    # Require three pale measured corners and independent discontinuities
+    # across three of four sides; a horizontal scenery stripe fails.
+    size=float(size)
+    offset=round(size*.35)
+    cr=max(2,round(size*.08))
+    inner,outer,span=round(size*.44),round(size*.56),round(size*.30)
+    if not (outer<x<a.shape[1]-outer and outer<y<a.shape[0]-outer):
+        return False
+    corners=[a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
+             for dx in (-1,1) for dy in (-1,1)]
+    if sum((q[:,:,2]>=100).mean()>=.7 and q.mean()>=135 for q in corners)<3:
+        return False
+    sides=((a[y-span:y+span+1,x-inner],a[y-span:y+span+1,x-outer]),
+           (a[y-span:y+span+1,x+inner],a[y-span:y+span+1,x+outer]),
+           (a[y-inner,x-span:x+span+1],a[y-outer,x-span:x+span+1]),
+           (a[y+inner,x-span:x+span+1],a[y+outer,x-span:x+span+1]))
+    return sum((np.linalg.norm(p.astype(np.int16)-q.astype(np.int16),axis=1)>=24).mean()>=.65
+               for p,q in sides)>=3
+
 def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     boxes=red_boxes(frame) if boxes is None else boxes
     dark_seeded=False
@@ -396,15 +463,23 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     # Dark translucent and pale faces are opposite polarities. On a
     # dark board, reject scenery stripes that pass only two pale edges.
     positions=[(ri,ci,round(x0+ci*px),round(y0+ri*py)) for ri in rows for ci in cols]
-    dark_positions={(ri,ci) for ri,ci,x,y in positions if _dark_face(a,x,y,size)}
+    violet=sum(_violet_at(a,round(x+bw/2),round(y+bh/2),min(bw,bh))
+               for x,y,bw,bh in boxes)>=3
+    dark_positions=({(ri,ci) for ri,ci,x,y in positions if _dark_face(a,x,y,size)}
+                    if not violet else set())
     strict_pale=len(dark_positions)>=3
     for ri in rows:
         y=round(y0+ri*py)
         for ci in cols:
             x=round(x0+ci*px)
-            filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
-                       for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
-            if not filled and not ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale)):
+            if violet:
+                filled=_red_face(a,x,y,size,palette=_violet)
+                blank=not filled and _violet_blank_face(a,x,y,size)
+            else:
+                filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
+                           for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
+                blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
+            if not filled and not blank:
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
             side=round(size)
@@ -433,9 +508,15 @@ def red_tile_faces(frame,layout):
     """
     a=np.asarray(frame.convert("RGB"))
     faces={}
+    violet=violet_surface(a,layout)
     for cell,t in layout.tiles.items():
         x,y=t.center
-        if _red_face(a,x,y,t.width):
+        if violet:
+            if _red_face(a,x,y,t.width,palette=_violet):
+                faces[cell]=True
+            elif _violet_blank_face(a,x,y,t.width):
+                faces[cell]=False
+        elif _red_face(a,x,y,t.width):
             faces[cell]=True
         elif _pale(a,x,y,t.width) or _dark_face(a,x,y,t.width):
             faces[cell]=False
@@ -678,23 +759,63 @@ class RedScan:
     completed: tuple = ()
 
 
-def infer_numbered_level(entries, letters, layout):
-    """Recover a hidden level only from an unambiguous exact catalog shape."""
+def infer_numbered_level(entries, letters, layout, completed=()):
+    """Resolve the exact wheel against independent geometry and filled words.
+
+    An imperfect lattice may split a slot or add a phantom tile. A near
+    shape is admissible only with multiple observed complete words, all
+    agreeing with one unique catalog level/answer set. Wheel alone is
+    never sufficient (AEHLLT occurs on several numbered levels).
+    """
     slots=Counter(slot.length for slot in layout.slots)
     inventory=Counter(letters)
-    matches=set()
-    if len(slots)==0 or len(layout.slots)<2:
+    completed=set(completed)
+    exact=set()
+    near=set()
+    if not slots or len(layout.slots)<2:
         return None
     for row in entries_for_wheel(entries,letters):
         number=row.get("level")
         if not isinstance(number,int) or number<1:
             continue
         answers={str(w).upper() for w in row.get("answers",())}
-        if (Counter(map(len,answers))!=slots or any(Counter(w)-inventory for w in answers)
-                or (row.get("tile_count") is not None and row["tile_count"]!=len(layout.tiles))):
+        if not answers or any(Counter(w)-inventory for w in answers):
             continue
-        matches.add((number,frozenset(answers)))
+        expected=Counter(map(len,answers))
+        count=row.get("tile_count")
+        if completed and not completed<=answers:
+            continue
+        identity=(number,frozenset(answers))
+        if expected==slots and (count is None or count==len(layout.tiles)):
+            exact.add(identity)
+        if (len(completed)>=2 and abs(len(layout.slots)-len(answers))<=1
+                and sum((expected-slots).values())+sum((slots-expected).values())<=4
+                and (count is None or abs(count-len(layout.tiles))<=2)):
+            near.add(identity)
+    matches=exact or near
     return next(iter(matches))[0] if len(matches)==1 else None
+
+
+def observed_completed_words(frame,layout,wheel,cmd=None,letter_cache=None):
+    """Read only complete physical colored slots, independently of the bank."""
+    cmd=resolve_tesseract_cmd(cmd,required=False)
+    templates=_wheel_templates(frame,wheel)
+    inventory=Counter(g.letter.upper() for g in wheel)
+    observed={}
+    words=set()
+    for slot in layout.slots:
+        tiles=[layout.tiles[c] for c in slot.cells]
+        if not all(t.filled for t in tiles) or slot.length>len(wheel):
+            continue
+        for t in tiles:
+            if t.cell not in observed:
+                observed[t.cell]=_cached_tile_letter(frame,t,templates,cmd,letter_cache)
+        glyphs=[observed[t.cell] for t in tiles]
+        if all(glyphs):
+            word="".join(glyphs)
+            if not Counter(word)-inventory:
+                words.add(word)
+    return words
 
 
 def _numbered_bank(entries,level,letters,require_level):
@@ -829,17 +950,19 @@ def _filled_at(a,tile):
     patch=a[y-r:y+r,x-r:x+r]
     if patch.shape[:2]!=(2*r,2*r):
         return False
-    return _red(patch).mean()>=.48 or (_yellow(patch).mean()>=.35 and _red_face(a,x,y,tile.width))
+    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)).mean()>=.35 and _red_face(a,x,y,tile.width))
 
 
 def red_filled(frame,tile):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
-    return _red(patch).mean()>=.48 or (_yellow(patch).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
+    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
 
 
-def red_filled_centers(frame,tiles):
+def red_filled_centers(frame,tiles,*,violet=False):
     # Convert the full native image once, rather than once for each yellow
     # face during a live verification poll.
     a=np.asarray(frame.convert("RGB"))
+    if violet:
+        return {t.center for t in tiles if _red_face(a,*t.center,t.width,palette=_violet)}
     return {t.center for t in tiles if _filled_at(a,t)}
