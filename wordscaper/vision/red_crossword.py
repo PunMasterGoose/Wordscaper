@@ -824,7 +824,22 @@ def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
     return scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd).primary
 
 
+def _filled_at(a,tile):
+    x,y=tile.center;r=round(tile.width*.36)
+    patch=a[y-r:y+r,x-r:x+r]
+    if patch.shape[:2]!=(2*r,2*r):
+        return False
+    return _red(patch).mean()>=.48 or (_yellow(patch).mean()>=.35 and _red_face(a,x,y,tile.width))
+
+
 def red_filled(frame,tile):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
     return _red(patch).mean()>=.48 or (_yellow(patch).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
+
+
+def red_filled_centers(frame,tiles):
+    # Convert the full native image once, rather than once for each yellow
+    # face during a live verification poll.
+    a=np.asarray(frame.convert("RGB"))
+    return {t.center for t in tiles if _filled_at(a,t)}

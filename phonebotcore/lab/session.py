@@ -291,6 +291,8 @@ class RecordedTransport:
         ref = self.recorder.frame(frame, reason="before_action", force=True)
         coords = [list(map(int, point)) for point in points]
         details = {"hold_seconds": kwargs["hold"]} if method == "tap" and "hold" in kwargs else {}
+        if method=="swipe_points":
+            details.update({k:kwargs[k] for k in ("duration","start_hold","waypoint_hold","end_hold","fast") if k in kwargs})
         self.recorder.event("action_start", action_id=action_id, method=method,
                             before_frame=ref, points=coords, word=kwargs.get("target"), **details)
         start = self.recorder.clock()

@@ -1152,6 +1152,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 frame.save(DIAGNOSTICS/"red_crossword_wait.png")
                                 (DIAGNOSTICS/"red_crossword_wait.json").write_text(
                                     json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
+                            if red_state.bank_stall_scans>=3:
+                                print(f"LEVEL {red_state.level}: verified catalog recovery exhausted; "
+                                      "paused rather than repeating an unchanged scan. F12 retries.",flush=True)
+                                raise PauseRequested()
                             level_complete = True
                             break
                     # On an obscured event or a fully filled grid, only an

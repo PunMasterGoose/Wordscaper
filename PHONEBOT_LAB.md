@@ -149,3 +149,14 @@ attempt details are also written to `diagnostics/home_input_stall.png` and
 `diagnostics/home_input_stall.json` when writable. A returned HID call is not
 proof that the app received the touch; these retries cannot guarantee recovery
 from an actual game freeze.
+
+Colored numbered puzzles also have a bounded last-resort recovery. If two
+attempts at a catalog word are unconfirmed and it still fits a visible
+crossing, the native solver can make one slower, deliberate attempt (using
+different identical-letter positions where possible). Native colored-board
+verification waits up to 6.5 seconds for delayed video (up to ten seconds
+if a late exact preview proves the gesture is still arriving) but advances
+as soon as two frames confirm newly colored tiles. Selection text is not evidence
+of acceptance by itself. Three exhausted catalog scans pause the solver
+with its remaining candidates in the existing red crossword diagnostics.
+No unrelated dictionary guesses are introduced for an exact catalog match.

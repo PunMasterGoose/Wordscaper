@@ -157,3 +157,23 @@ def test_late_selection_is_bounded_and_scoped():
             check.observe(frame("BRAS", n))
         check.observe(full)
         assert check.verdict == "unknown"
+
+
+def test_star_rush_blue_glyphs_need_yellow_preview_background():
+    before,wheel,frame=example()
+    im=frame("BRASS",2)
+    # Transform only the selection crop's original red bubble and white text
+    # into the observed Star Rush lemon and navy colors; leave wheel templates.
+    import numpy as np
+    crop=np.asarray(im.crop((150,830,570,950))).copy()
+    orig=crop.copy()
+    red=(orig[:,:,0]>100)&(orig[:,:,1]<25)&(orig[:,:,2]<90)
+    white=orig.min(axis=2)>180
+    crop[red]=(252,255,59)
+    crop[white]=(5,27,142)
+    im.paste(Image.fromarray(crop),(150,830))
+    reader=SelectionPreview(before,wheel,"BRASS")
+    assert reader.read(im)=="BRASS"
+    crop[red]=(160,120,170)
+    im.paste(Image.fromarray(crop),(150,830))
+    assert reader.read(im) is None

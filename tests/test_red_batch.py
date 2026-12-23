@@ -99,3 +99,101 @@ class RedGlyphCacheTests(TestCase):
         state=RedPlayState();state.letter_cache[('previous',)]=object()
         state.reset()
         self.assertFalse(state.letter_cache)
+
+
+class CatalogLastResortTests(TestCase):
+    def test_final_retry_only_for_constrained_unfinished_exact_bank_word(self):
+        from wordscaper.device.red_play import RedPlayState,_pending
+        layout,_,_,_,_,_=two_rows()
+        blanks=tuple(layout.tiles.values())
+        direct=red.RedCandidate("CAT",blanks,"C__",preferred=True)
+        unknown=red.RedCandidate("ACT",blanks,"___",preferred=True)
+        near=red.RedCandidate("TAC",blanks,"C__",recovery=True)
+        scan=red.RedScan("ACT",("C__","___"),[direct,unknown],[near],319,"matched",("CAT","ACT","TAC"))
+        state=RedPlayState(scan=scan,attempts={"CAT":2,"ACT":2,"TAC":1})
+        self.assertEqual([c.word for c in _pending(state)],["CAT"])
+        state.attempts["CAT"]=3
+        self.assertEqual(_pending(state),[])
+        state.attempts["CAT"]=2
+        scan.bank_status="unidentified"
+        self.assertEqual(_pending(state),[])
+
+    def test_duplicate_positions_rotate_without_reusing_glyph(self):
+        from wordscaper.device.red_play import _alternate_duplicate_path
+        wheel=[SimpleNamespace(letter=c,center=(i*10,i*20)) for i,c in enumerate("AHELT L".replace(" ",""))]
+        h,a,l1,l2=[wheel[i].center for i in (1,0,3,5)]
+        self.assertEqual(_alternate_duplicate_path("HALL",wheel,[h,a,l1,l2]),[h,a,l2,l1])
+        self.assertEqual(_alternate_duplicate_path("HAL",wheel,[h,a,l1]),[h,a,l2])
+
+    def test_native_confirm_can_arrive_after_old_1_6_second_cutoff(self):
+        from wordscaper.device import red_play
+        layout,initial,one,_,scan,wheel=two_rows()
+        initial.info["native_frame_id"]=1
+        tick=[0.]
+        native=Mock()
+        native.capture.return_value=initial
+        native.swipe_points.return_value="unknown"
+        def fresh(*args,**kwargs):
+            tick[0]+=.7
+            im=(one if tick[0]>=3.5 else initial).copy()
+            im.info["native_frame_id"]=int(tick[0]*10)+2
+            return im
+        native.capture_fresh.side_effect=fresh
+        state=red_play.RedPlayState()
+        with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
+             patch.object(red_play,"scan_red_candidates",return_value=scan), \
+             patch.object(red_play.time,"monotonic",side_effect=lambda:tick[0]):
+            ok,_=red_play.play_red_crossword(native,initial,layout,state,guard=lambda:None,
+                tesseract_cmd=None,to_bgr=np.asarray,same_surface=lambda *a:True,
+                build_path=lambda w,g:w,lexicon=Lexicon(["CAT","ACT"]),entries=[])
+        self.assertTrue(ok)
+        self.assertGreater(tick[0],1.6)
+        self.assertEqual(state.confirmed,{"CAT"})
+        native.swipe_points.assert_called_once()
+
+    def test_final_native_contact_is_bounded_and_releases(self):
+        from wordscaper.device.native_ios import NativeIOS
+        device=NativeIOS(None,None,None,("start","move","end"))
+        device.send=Mock()
+        frame=Image.new("RGB",(100,200))
+        with patch("wordscaper.device.native_ios.time.sleep") as delay:
+            device.swipe_points(frame,[(10,20),(30,40),(50,60)],duration=.85,
+                                start_hold=.24,waypoint_hold=.10,end_hold=.28)
+        calls=device.send.call_args_list
+        self.assertEqual(calls[0].args[1],"start")
+        self.assertEqual(calls[-1].args[1],"end")
+        self.assertEqual(sum(x.args[1]=="end" for x in calls),1)
+        self.assertGreaterEqual(sum(x.args==((.3,.2),"move") for x in calls),2)
+        self.assertIn(.28,[x.args[0] for x in delay.call_args_list])
+
+    def test_late_exact_preview_extends_settle_without_second_swipe(self):
+        from wordscaper.device import red_play
+        layout,initial,one,_,scan,wheel=two_rows()
+        initial.info["native_frame_id"]=1
+        tick=[0.]
+        native=Mock()
+        native.capture.return_value=initial
+        native.swipe_points.return_value="unknown"
+        def fresh(*args,**kwargs):
+            tick[0]+=.7
+            im=(one if tick[0]>=8.0 else initial).copy()
+            im.info["native_frame_id"]=int(tick[0]*10)+2
+            return im
+        native.capture_fresh.side_effect=fresh
+        selection=Mock(verdict="unknown")
+        def observe(frame):
+            if tick[0]>=4.8:
+                selection.verdict="match"
+        selection.observe.side_effect=observe
+        state=red_play.RedPlayState()
+        with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
+             patch.object(red_play,"scan_red_candidates",return_value=scan), \
+             patch.object(red_play,"PreviewCheck",return_value=selection), \
+             patch.object(red_play.time,"monotonic",side_effect=lambda:tick[0]):
+            ok,_=red_play.play_red_crossword(native,initial,layout,state,guard=lambda:None,
+                tesseract_cmd=None,to_bgr=np.asarray,same_surface=lambda *a:True,
+                build_path=lambda w,g:w,lexicon=Lexicon(["CAT","ACT"]),entries=[])
+        self.assertTrue(ok)
+        self.assertGreater(tick[0],6.5)
+        self.assertLessEqual(tick[0],10.0)
+        native.swipe_points.assert_called_once()

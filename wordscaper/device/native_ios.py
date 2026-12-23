@@ -34,9 +34,10 @@ class StopRequested(Exception):
 class PreviewCheck:
     """One swipe's selection evidence. Tile verification owns the frame loop."""
 
-    def __init__(self, native, word, verdict):
+    def __init__(self, native, word, verdict, *, max_delay=.35, max_frames=6):
         self.verdict = verdict
         self.remaining = 0
+        self.max_delay=max_delay
         pending = getattr(native, "_pending_preview", None)
         if isinstance(pending, tuple):
             native._pending_preview = None
@@ -45,13 +46,13 @@ class PreviewCheck:
                 self.preview = preview
                 self.released = released
                 self.last_id = last_id
-                self.remaining = 6
+                self.remaining = max_frames
 
     def observe(self, frame):
         if not self.remaining:
             return
         elapsed = time.monotonic() - self.released
-        if elapsed > .35 or frame.size != self.preview.size:
+        if elapsed > self.max_delay or frame.size != self.preview.size:
             self.remaining = 0
             return
         frame_id = frame.info.get("native_frame_id")
@@ -80,12 +81,13 @@ class NativeIOS(_TransportNativeIOS):
         start_hold=0.14,
         fast=False,
         target=None, wheel=None, accelerate=False,
+        waypoint_hold=0.0, end_hold=.10,
     ):
         self._pending_preview = None
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
-        if start_hold < 0:
-            raise ValueError("The initial touch hold cannot be negative.")
+        if not (0 <= start_hold <= .5 and 0 <= waypoint_hold <= .3 and .10 <= end_hold <= .5):
+            raise ValueError("Invalid bounded wheel contact holds.")
         normalized = [normalized_point(point, frame.size) for point in points]
         distances = [
             ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
@@ -107,7 +109,7 @@ class NativeIOS(_TransportNativeIOS):
         verdict = "unknown"
         current = normalized[0]
         started = False
-        mode = ("accelerated" if accelerate else "fast") if fast else "classic"
+        mode = "careful" if waypoint_hold else (("accelerated" if accelerate else "fast") if fast else "classic")
         print(f"Native word swipe ({mode}): " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
         try:
             guard()
@@ -133,16 +135,20 @@ class NativeIOS(_TransportNativeIOS):
                     )
                     self.send(current, self.move_event)
                     time.sleep(delay)
+                if waypoint_hold:
+                    guard()
+                    self.send(current,self.move_event)
+                    time.sleep(waypoint_hold)
             # Hold the final wheel glyph briefly before lifting so the game has
             # time to register the complete path rather than a truncated drag.
             if preview is None or frame.info.get("native_frame_id") is None:
-                time.sleep(.10)
+                time.sleep(end_hold)
             else:
                 # Spend the existing endpoint hold observing two distinct
                 # frames. No blocking camera or external OCR while touching.
                 held = time.monotonic()
                 latest = frame
-                for offset in (.038, .085):
+                for offset in ((.038,.085) if end_hold==.10 else (.038,.085,end_hold-.015)):
                     time.sleep(max(0, held+offset-time.monotonic()))
                     guard()
                     fresh = self.capture_fresh(latest, timeout=0)
@@ -150,7 +156,7 @@ class NativeIOS(_TransportNativeIOS):
                         latest = fresh
                         preview.observe(fresh)
                 verdict = preview.verdict()
-                time.sleep(max(0, held+.10-time.monotonic()))
+                time.sleep(max(0, held+end_hold-time.monotonic()))
             guard()
         except BaseException:
             if started:

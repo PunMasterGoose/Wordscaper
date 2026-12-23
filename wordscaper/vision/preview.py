@@ -2,7 +2,7 @@
 from collections import Counter
 import cv2
 import numpy as np
-from wordscaper.vision.red_crossword import _glyph_image, _wheel_templates
+from wordscaper.vision.red_crossword import _glyph_image, _wheel_templates, _yellow
 
 
 def _letter(ink, templates):
@@ -41,8 +41,16 @@ class SelectionPreview:
         w = self.size[0]
         changed = cv2.inRange(cv2.absdiff(crop,self.baseline), (0,0,0), (42,42,42)) == 0
         results = set()
-        for mask in (cv2.inRange(crop,(185,185,185),(255,255,255)),
-                     cv2.inRange(crop,(0,0,0),(79,79,79))):
+        # Star Rush uses dark blue text on a lemon-yellow selection bubble.
+        # The earlier white/black ranges exclude those glyphs completely.
+        # Restrict blue components to an independently yellow surround so
+        # blue scenery and the coin bar cannot masquerade as selection text.
+        yellow=_yellow(crop)
+        r,g,b=np.moveaxis(crop.astype(np.int16),2,0)
+        blue=((r<=65)&(g<=95)&(b>=95)&(b-g>=55)&(b-r>=55)).astype(np.uint8)*255
+        masks=((cv2.inRange(crop,(185,185,185),(255,255,255)),False),
+               (cv2.inRange(crop,(0,0,0),(79,79,79)),False),(blue,True))
+        for mask,needs_yellow in masks:
             _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
             boxes = [(int(x),int(y),int(b),int(h)) for x,y,b,h,area in stats[1:]
                      if .032*w <= h <= .105*w and .055*h <= b <= 1.45*h
@@ -58,6 +66,12 @@ class SelectionPreview:
                     continue
                 letters = []
                 for i,j,bw,bh in row:
+                    if needs_yellow:
+                        margin=max(3,round(.20*bh))
+                        surround=yellow[max(0,j-margin):j+bh+margin,
+                                        max(0,i-margin):i+bw+margin]
+                        if not surround.size or surround.mean()<.25:
+                            break
                     ink = mask[j:j+bh,i:i+bw] != 0
                     if changed[j:j+bh,i:i+bw][ink].mean() < .55:
                         break

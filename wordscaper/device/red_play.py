@@ -3,7 +3,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, infer_numbered_level
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, infer_numbered_level
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, wheel_key
 
@@ -30,6 +30,7 @@ class RedPlayState:
     heading_reference: object = None
     require_level: bool = False
     bank_log: tuple | None = None
+    bank_stall_scans: int = 0
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -44,6 +45,7 @@ class RedPlayState:
         self.heading_reference=None
         self.require_level=False
         self.bank_log=None
+        self.bank_stall_scans=0
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
@@ -82,6 +84,11 @@ class RedPlayState:
                         self.last_signature = None
                         self.wait_reason = None
                         print("Red crossword: rebuilt grid from visible crossings.", flush=True)
+                old_filled=[t.center for t in self.layout.tiles.values() if t.filled]
+                if any(t.filled and not any(max(abs(t.center[0]-x),abs(t.center[1]-y))<=6
+                                          for x,y in old_filled)
+                       for t in tracked.tiles.values()):
+                    self.bank_stall_scans=0
                 self.layout=tracked
                 return tracked
         return detected
@@ -122,6 +129,7 @@ class RedPlayState:
             "confirmed":sorted(self.confirmed),
             "independent_wheel_recheck":self.rechecked,
             "retained_tiles":len(self.layout.tiles) if self.layout is not None else 0,
+            "bank_stall_scans":self.bank_stall_scans,
         }
 
 
@@ -152,9 +160,33 @@ def _pending(state):
         if attempts and not c.recovery and sum(ch.isalpha() for ch in c.pattern) >= 2:
             return 0, 3
         return attempts,bucket
-    return sorted((c for c in choices if c.word not in state.confirmed
+    normal=sorted((c for c in choices if c.word not in state.confirmed
                    and state.attempts.get(c.word,0)<(1 if c.recovery else 2)),
                   key=rank)
+    if normal or state.scan.bank_status!="matched":
+        return normal
+    # Final recovery is ONLY for a catalog word with an actual crossing
+    # and a visible unfinished slot. Do not reopen dictionary guesses or
+    # repeat every word if a damaged OCR lattice is still present.
+    return sorted((c for c in state.scan.primary if c.word in state.scan.bank_answers
+                   and c.word not in state.confirmed and c.blanks
+                   and "_" in c.pattern and any(ch.isalpha() for ch in c.pattern)
+                   and state.attempts.get(c.word,0)==2),key=rank)
+
+
+def _alternate_duplicate_path(word,wheel,points):
+    """Rotate equal-letter positions on a final retry; never reuse a glyph."""
+    groups={}
+    for glyph in wheel:
+        groups.setdefault(glyph.letter,[]).append(glyph.center)
+    if len(points)!=len(word):
+        return points
+    changed=list(points)
+    for i,(ch,point) in enumerate(zip(word,points)):
+        positions=groups.get(ch,[])
+        if len(positions)>1 and point in positions:
+            changed[i]=positions[(positions.index(point)+1)%len(positions)]
+    return changed if len(set(changed))==len(changed) else points
 
 
 def _wheel_order(wheel):
@@ -283,6 +315,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 state.last_signature=None
             return state.wait(frame,f"answer bank {state.scan.bank_status}; no unverified guesses")
         if state.scan.bank_status=="matched":
+            state.bank_stall_scans+=1
             return state.wait(frame,f"Level {state.level} bank exhausted; remaining tiles need a catalog/vision check")
         state.wait_reason = "candidate recovery exhausted"
         if not state.exhaustion_logged:
@@ -304,6 +337,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     if any(not t.filled and current.tiles.get(c,t).filled for c,t in layout.tiles.items()):
         state.last_signature=None
         state.board_advanced=True
+        state.bank_stall_scans=0
         return False,fresh
     blanks=[t for c,t in layout.tiles.items() if not t.filled and faces.get(c) is False]
     # A retained slot may be hidden by an animation or a spurious edge.
@@ -315,6 +349,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         return state.wait(fresh, f"no visible target among {len(pending)} choices "
                           f"({len(blanks)} visible blanks)")
     state.wait_reason = None
+    state.bank_stall_scans=0
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}"
@@ -322,15 +357,31 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     state.last_candidate_sent=True
     streak,state.clean_streak=state.clean_streak,0
     swipe_start=time.perf_counter()
-    preview=native.swipe_points(fresh,build_path(candidate.word,wheel),guard=guard,
-                        target=candidate.word,wheel=wheel,accelerate=streak>=2,
-                        fast=not candidate.recovery and state.attempts[candidate.word] == 1)
-    selection = PreviewCheck(native, candidate.word, preview)
+    path=build_path(candidate.word,wheel)
+    careful=state.attempts[candidate.word]>=3
+    options={}
+    if careful:
+        path=_alternate_duplicate_path(candidate.word,wheel,path)
+        options=dict(duration=max(.85,.23*(len(candidate.word)-1)),
+                     start_hold=.24,waypoint_hold=.10,end_hold=.28)
+        print(f"Catalog recovery: deliberate final swipe for {candidate.word}, "
+              "using alternate duplicate positions where available.",flush=True)
+    preview=native.swipe_points(fresh,path,guard=guard,
+                        target=candidate.word,wheel=wheel,accelerate=streak>=2 and not careful,
+                        fast=not candidate.recovery and state.attempts[candidate.word] == 1,**options)
+    native_video=fresh.info.get("native_frame_id") is not None
+    selection = PreviewCheck(native, candidate.word, preview, max_delay=5.5, max_frames=24) if native_video else PreviewCheck(native,candidate.word,preview)
     verify_start=time.perf_counter()
     def timing():
         print(f"Red word timing {candidate.word}: ready {swipe_start-word_start:.2f}s | "
               f"swipe {verify_start-swipe_start:.2f}s | verify {time.perf_counter()-verify_start:.2f}s",flush=True)
-    deadline=time.monotonic()+1.6
+    # Native video can arrive several seconds behind HID. In the recorded
+    # Star Rush session the full HELL preview appeared >4s after release.
+    # Keep the ordinary fast path (return immediately on two filled frames),
+    # but allow late native frames to settle before routing or retrying.
+    started=time.monotonic()
+    deadline=started+(6.5 if native_video else 1.6)
+    late_preview_grace=False
     latest=fresh
     previous=set()
     while time.monotonic()<deadline:
@@ -340,9 +391,15 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             continue
         latest=next_frame
         selection.observe(latest)
+        # A late exact preview means the video is still showing the gesture.
+        # Allow a bounded extra animation interval, not another swipe.
+        if (native_video and not late_preview_grace and preview=="unknown"
+                and selection.verdict=="match" and time.monotonic()-started>=1.6):
+            deadline=max(deadline,min(started+10.0,time.monotonic()+4.5))
+            late_preview_grace=True
         # A word may fill a different slot than OCR predicted. Only accept
         # stable new crimson faces at previously pale physical tile centers.
-        changed={t.center for t in blanks if red_filled(latest,t)}
+        changed=red_filled_centers(latest,blanks)
         if changed & previous:
             if preview == "mismatch":
                 state.last_signature=None
