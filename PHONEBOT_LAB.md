@@ -85,3 +85,50 @@ grid detector reports filled and slot_lengths as well as tiles and slots.
 A countdown can obscure the visible level heading, leaving level null
 even when the solver can identify a unique catalog match from the wheel
 and exact slot-length inventory.
+
+## iPhone session recording (emulator optional)
+
+When the emulator is too slow, record the native bot's normal activity instead.
+The feature is opt-in and uses existing captured images and existing input; it
+does not send extra touches or request another screenshot. Start in the Lab
+checkout with the game open, then press F12 as usual:
+
+```powershell
+py -m wordscaper.cli ios --dictionary data/enable1.txt --max-words 0 --record-session
+```
+
+The printed folder is under `lab-runs/ios-sessions`. Each new native solver
+connection gets a separate local recording. There is no upload. Keep Wordscapes
+foreground and avoid showing private content on your phone while recording;
+recordings can contain whatever the bot sees. Esc stops the normal bot.
+
+- `session.json`: live list of retained frames and recorder status.
+- `events.jsonl`: timestamped console output, input attempts, before/after frame
+  references, transport results and errors. A returned swipe does not establish
+  that the game accepted the word.
+- `frames/`: exact PNGs sampled at roughly one second and at action boundaries.
+  The asynchronous writer keeps the most recent 120 frames by default (change
+  with `--record-frames`), with a 128 MiB retained-image limit per connection.
+  The event log rotates at 8 MiB and keeps one previous segment; queue saturation
+  can drop evidence, reported in the manifest. Close viewers if they lock old
+  files. Disk errors disable recording, not gameplay. Older session directories
+  stay on disk until you remove them.
+
+Use the latest recording's own retained images without either device connected.
+For example, in PowerShell:
+
+```powershell
+$session = Get-ChildItem .\lab-runs\ios-sessions -Directory |
+    Sort-Object Name -Descending | Select-Object -First 1
+py -m phonebotcore.lab session-replay "$($session.FullName)" --detector popup --limit 12
+py -m phonebotcore.lab session-replay "$($session.FullName)" --detector home --selection actions --limit 20
+```
+
+The offline result lists recognition output, errors, and processing times for
+each selected saved image. Use `--detector wheel` or `--detector grid` for puzzle
+failures. These observations are **not** gameplay passes or ground truth.
+For a regression assertion, label the relevant retained image in a normal
+`cases.json` manifest beside the session, then use the existing `lab replay`
+command. Copy critical screenshots into a durable private test folder before
+the rolling buffer evicts them. Replaying observations cannot predict how the
+game would react to different taps; native live testing is still required.

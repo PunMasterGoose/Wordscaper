@@ -702,7 +702,13 @@ def eligible_words(words, blocked, attempts, max_attempts=3):
 
 def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     with monitor_navigation(DIAGNOSTICS):
-        _run_interactive(native, args, stop, controls=controls)
+        if getattr(args, "record_session", False):
+            from phonebotcore.lab.session import record_session
+            with record_session(native, Path("lab-runs")/"ios-sessions",
+                                max_frames=getattr(args, "record_frames", 120)) as recorded:
+                _run_interactive(recorded, args, stop, controls=controls)
+        else:
+            _run_interactive(native, args, stop, controls=controls)
 
 
 def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:

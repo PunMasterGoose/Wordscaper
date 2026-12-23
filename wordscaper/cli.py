@@ -48,12 +48,18 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--port", dest="ios_port", type=int, default=0,
                      help="native mirror port (0 = automatically assigned, default)")
     ios.add_argument("--width", dest="ios_width", type=int, default=720)
+    ios.add_argument("--record-session", action="store_true",
+                     help="record bounded private gameplay evidence for offline Lab replay")
+    ios.add_argument("--record-frames", type=int, default=120,
+                     help="max retained session screenshots (1–1000; default 120)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ios":
+        if not 1 <= args.record_frames <= 1000:
+            raise SystemExit("--record-frames must be between 1 and 1000.")
         from phonebotcore import AutoLaunch, GameTarget
         from wordscaper.phone_network_bridge import preflight
         wants_launch = args.autolaunch or args.startup_mode is not None

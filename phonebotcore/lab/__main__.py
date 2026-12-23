@@ -56,6 +56,14 @@ def parser():
                              help="retry once from a freshly verified game screen on a stall")
             sub.add_argument("--dictionary",type=Path,default=Path("data/enable1.txt"))
             sub.add_argument("--answer-bank",type=Path,default=Path("data/wordscapes_answers.json"))
+    recorded = subs.add_parser("session-replay", help="inspect recorded iPhone screens offline")
+    recorded.add_argument("session", type=Path)
+    recorded.add_argument("--output", type=Path, default=Path("lab-runs"))
+    recorded.add_argument("--tesseract-cmd")
+    recorded.add_argument("--detector", choices=("home","popup","drop","grid","wheel","startup"),
+                          required=True)
+    recorded.add_argument("--limit", type=int, default=12)
+    recorded.add_argument("--selection", choices=("recent","actions"), default="recent")
     return p
 
 
@@ -137,6 +145,18 @@ def live(args):
 def main(argv=None):
     p=parser()
     args=p.parse_args(argv)
+    if args.mode=="session-replay":
+        if not 1 <= args.limit <= 1000:
+            p.error("--limit must be between 1 and 1000")
+        from .session import replay_session
+        from wordscaper.vision.tesseract import resolve_tesseract_cmd
+        dest=args.output/datetime.now(timezone.utc).strftime("session_replay_%Y%m%d_%H%M%S_%f")
+        try:
+            return replay_session(args.session,dest,args.detector,limit=args.limit,
+                                  cmd=resolve_tesseract_cmd(args.tesseract_cmd),selection=args.selection)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"Session replay: {exc}",file=sys.stderr)
+            return 2
     if args.mode=="replay":
         dest=args.output/datetime.now(timezone.utc).strftime("replay_%Y%m%d_%H%M%S_%f")
         from wordscaper.vision.tesseract import resolve_tesseract_cmd
