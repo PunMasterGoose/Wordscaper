@@ -331,7 +331,8 @@ def detect_star_rush_timeout(frame,tesseract_cmd=None,*,buttons=None):
     def read(mask):
         # Ignore only incidental boundary punctuation from the animated rim.
         return re.sub(r"^[^A-Z0-9]+|[^A-Z0-9]+$","",_ocr(mask,cmd,psm=7))
-    if read(yellow)!="TIMERANOUT":
+    title=read(yellow)
+    if title not in {"TIMERANOUT","AREYOUSURE"}:
         return None
 
     def label(box,a,b):
@@ -346,8 +347,20 @@ def detect_star_rush_timeout(frame,tesseract_cmd=None,*,buttons=None):
         return None
     if label(right,.025,.72)!="SAVEBONUS":
         return None
+    # The second decline has the same button and position, but a different
+    # dialog title. Require the Star Rush streak/bonus stars explanation, so
+    # arbitrary "Are you sure?" dialogs cannot use this route. Give it a
+    # distinct target label to avoid the persistent-button retry latch.
+    target="STAR RUSH LOSE BONUS"
+    if title=="AREYOUSURE":
+        body=np.asarray(frame.crop((round(.11*w),max(0,round(cy-.124*h)),
+                                    round(.89*w),round(cy-.040*h))).convert("RGB"))
+        text=re.sub(r"[^A-Z0-9]","",_ocr(body.min(axis=2)>=205,cmd,psm=6))
+        if "STREAK" not in text or "BONUSSTARS" not in text:
+            return None
+        target="STAR RUSH CONFIRM LOSE BONUS"
     x,y,rr,bb=left
-    return Target("STAR RUSH LOSE BONUS",((x+rr)//2,(y+bb)//2))
+    return Target(target,((x+rr)//2,(y+bb)//2))
 
 
 @trace_navigation("popup recognition")

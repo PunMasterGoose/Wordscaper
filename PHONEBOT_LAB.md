@@ -101,6 +101,13 @@ The printed folder is under `lab-runs/ios-sessions`. Each new native solver
 connection gets a separate local recording. There is no upload. Keep Wordscapes
 foreground and avoid showing private content on your phone while recording;
 recordings can contain whatever the bot sees. Esc stops the normal bot.
+When a native recording ends, the recorder automatically writes a sibling
+`ios_*.zip` archive containing its final manifest, event logs (including any
+rotated segment), and retained screenshots. Share just that ZIP when asking
+for help. The original folder remains available for local replay. Packaging
+runs only at shutdown, and the archive name is published only when complete.
+A force-terminated process or disk failure can leave originals without a ZIP.
+ZIP files and session folders both use disk space until manually removed.
 
 - `session.json`: live list of retained frames and recorder status.
 - `events.jsonl`: timestamped console output, input attempts, before/after frame

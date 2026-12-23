@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -82,6 +83,41 @@ class RecordingTests(TestCase):
         self.assertEqual(len(list(r.frames_path.glob("*.png"))),3)
         self.assertTrue(all((r.path/f["path"]).is_file() for f in data["frames"]))
         self.assertLessEqual(data["retained_frame_bytes"],r.max_bytes)
+
+    def test_zip_contains_final_manifest_retained_frames_and_rotated_log(self):
+        r=self.recorder(max_frames=2)
+        self.assertFalse(r.archive_path.exists())
+        with patch("phonebotcore.lab.session.MAX_LOG_BYTES",600):
+            for n in range(6):
+                r.frame(frame(n),reason="sample",force=True)
+                r.event("console",text="test "*30)
+            r.close()
+        self.assertTrue(r.archive_ready)
+        self.assertFalse(r.archive_path.with_suffix(".zip.tmp").exists())
+        manifest=json.loads((r.path/"session.json").read_text())
+        self.assertEqual(manifest["status"],"solver stopped")
+        with zipfile.ZipFile(r.archive_path) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(json.loads(archive.read("session.json")),manifest)
+            expected={"session.json","events.jsonl","events.previous.jsonl",
+                      *(f["path"] for f in manifest["frames"])}
+            self.assertEqual(set(archive.namelist()),expected)
+            for name in expected:
+                self.assertEqual(archive.read(name),(r.path/name).read_bytes())
+        self.assertEqual(len(manifest["frames"]),2)
+
+    def test_archive_failure_preserves_originals_and_does_not_raise(self):
+        r=self.recorder()
+        r.frame(frame(1),reason="sample")
+        with patch("phonebotcore.lab.session.zipfile.ZipFile",side_effect=OSError("disk full")):
+            r.close()
+        self.assertFalse(r.archive_ready)
+        self.assertIn("disk full",r.archive_error)
+        self.assertFalse(r.archive_path.exists())
+        self.assertFalse(r.archive_path.with_suffix(".zip.tmp").exists())
+        self.assertTrue((r.path/"session.json").is_file())
+        self.assertTrue((r.path/"events.jsonl").is_file())
+        self.assertEqual(len(list(r.frames_path.glob("*.png"))),1)
 
     def test_failed_input_is_propagated_once(self):
         r = self.recorder()

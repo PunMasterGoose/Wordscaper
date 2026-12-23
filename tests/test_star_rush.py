@@ -65,6 +65,40 @@ class StarRushTests(TestCase):
                 patch.object(popups,"_ocr",side_effect=readings):
                 self.assertIsNone(popups.detect_star_rush_timeout(frame))
 
+    def test_confirmation_requires_matching_title_controls_and_streak_text(self):
+        frame=timeout_frame(heading="ARE YOU SURE?")
+        for body, expected in (("YOUWILLLOSEYOURSTREAKBONUSSTARSAGAIN", True),
+                               ("AREYOUSUREDELETEACCOUNT", False),
+                               ("BONUSSTARS", False)):
+            with self.subTest(body=body), \
+                patch.object(popups,"resolve_tesseract_cmd",return_value="tess"), \
+                patch.object(popups,"_ocr",side_effect=[
+                    "AREYOUSURE?","LOSEBONUS","SAVEBONUS",body]):
+                target=popups.detect_star_rush_timeout(frame)
+                self.assertEqual(target is not None,expected)
+                if expected:
+                    self.assertEqual(target.label,"STAR RUSH CONFIRM LOSE BONUS")
+                    self.assertLess(target.center[0],frame.width/2)
+
+    def test_two_distinct_stages_at_unchanged_button_position(self):
+        first=timeout_frame()
+        second=timeout_frame(heading="ARE YOU SURE?")
+        ImageDraw.Draw(second).text((360,800),"Your streak and BONUS STARS",font=font(28),
+                                    fill="white",anchor="mm")
+        cleared=Image.new("RGB",first.size,(14,40,45))
+        native=Mock()
+        native.capture_fresh.side_effect=[first.copy(),second,second.copy(),cleared]
+        one=popups.Target("STAR RUSH LOSE BONUS",(214,932))
+        two=popups.Target("STAR RUSH CONFIRM LOSE BONUS",(214,932))
+        with patch.object(popups.time,"sleep"), \
+                patch.object(popups,"detect_popup",side_effect=[one,one,two,two,None]):
+            result=popups.clear_popups(native,first,guard=lambda:None,
+                                       retry_state=popups.PopupRetryState())
+        self.assertIs(result,cleared)
+        self.assertEqual(native.tap.call_count,2)
+        for call in native.tap.call_args_list:
+            self.assertEqual(call.args[1],(214,932))
+
     def test_fresh_confirmed_decline_only(self):
         frame=timeout_frame()
         fresh=frame.copy()

@@ -16,6 +16,7 @@ from queue import Queue, Empty, Full
 import sys
 from threading import Event, Lock, Thread
 import time
+import zipfile
 
 from PIL import Image
 
@@ -56,6 +57,9 @@ class SessionRecorder:
         self.frame_bytes = 0
         self.reason = "recording"
         self.error = None
+        self.archive_path = self.path.with_suffix(".zip")
+        self.archive_error = None
+        self.archive_ready = False
         self._manifest()
         self.worker = Thread(target=self._write_loop, name="session-recorder", daemon=True)
         self.worker.start()
@@ -179,6 +183,40 @@ class SessionRecorder:
                 self._manifest()
             except OSError:
                 pass
+            # Only archive after the session has actually stopped and the
+            # writer has closed its event stream. A disk failure during play
+            # can end this thread early; close() handles that case.
+            if self.closed.is_set():
+                self._archive()
+
+    def _archive(self):
+        """Publish one complete, shareable ZIP without deleting originals."""
+        if self.archive_ready or self.archive_error is not None:
+            return
+        temp = self.archive_path.with_suffix(".zip.tmp")
+        try:
+            # Re-publish the final inventory before packaging it, even when
+            # the writer failed before close() could set its final state.
+            self._manifest()
+            with zipfile.ZipFile(temp, "w", allowZip64=True) as archive:
+                for name in ("session.json", "events.previous.jsonl", "events.jsonl"):
+                    path = self.path/name
+                    if path.is_file():
+                        archive.write(path, name, compress_type=zipfile.ZIP_DEFLATED,
+                                      compresslevel=1)
+                for entry in self.frames:
+                    name = entry["path"]
+                    # PNGs are already compressed: storing them is fast and
+                    # avoids a second expensive compression pass on shutdown.
+                    archive.write(self.path/name, name, compress_type=zipfile.ZIP_STORED)
+            os.replace(temp, self.archive_path)
+            self.archive_ready = True
+        except Exception as exc:
+            self.archive_error = f"{type(exc).__name__}: {exc}"
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def close(self, reason="solver stopped"):
         if self.closed.is_set():
@@ -187,8 +225,12 @@ class SessionRecorder:
             self.reason = reason
         self.event("end", reason=reason)
         self.closed.set()
-        # Never hold the iPhone connection open indefinitely for diagnostics.
-        self.worker.join(timeout=5)
+        # Packaging is after gameplay, not on the capture/input path.
+        # Allow time for the bounded queue and up to ~144 MiB of evidence,
+        # but do not hold a disconnected iPhone session open indefinitely.
+        self.worker.join(timeout=20)
+        if not self.worker.is_alive():
+            self._archive()  # writer may have failed before close()
 
 
 class RecordedTransport:
@@ -325,6 +367,13 @@ def record_session(device, root, *, max_frames=120):
         recorder.close(reason)
         state = "writer still finishing" if recorder.worker.is_alive() else recorder.reason
         print(f"Session recording: {state}. {recorder.path.resolve()}", flush=True)
+        if recorder.archive_ready:
+            print(f"Session ZIP ready: {recorder.archive_path.resolve()}", flush=True)
+        elif recorder.archive_error:
+            print(f"Session ZIP failed: {recorder.archive_error}. Original files retained.", flush=True)
+        else:
+            print("Session ZIP still finishing; original files retained. Check the session folder.",
+                  flush=True)
 
 
 def replay_session(session, output, detector, *, limit=12, cmd=None, selection="recent"):
