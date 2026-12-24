@@ -63,8 +63,26 @@ def _violet(a, *, overlay=False):
     return violet
 
 
-def _filled_color(a, *, overlay=False):
+def _cyan(a, *, overlay=False):
+    """Azure completed faces with white glyphs, distinct from a teal sky.
+
+    Keep this palette independent of violet and red when measuring square
+    seeds. High blue *and* green, strong red suppression, and the measured
+    face corners distinguish the solid cyan tiles from snow or scenery.
+    """
+    r,g,b=a.astype(np.int16).transpose(2,0,1)
+    cyan=(r<=65)&(g>=125)&(b>=185)&(g-r>=90)&(b-r>=130)&(b-g>=25)&(b-g<=105)
+    if overlay:
+        cyan |= (r<=60)&(g>=105)&(b>=150)&(g-r>=75)&(b-r>=105)&(b-g>=20)&(b-g<=100)
+    return cyan
+
+
+def _classic_filled_color(a, *, overlay=False):
     return _red(a, overlay=overlay) | _yellow(a) | _violet(a, overlay=overlay)
+
+
+def _filled_color(a, *, overlay=False):
+    return _classic_filled_color(a, overlay=overlay) | _cyan(a, overlay=overlay)
 
 
 def numbered_header_mask(frame):
@@ -138,7 +156,7 @@ def red_boxes(frame):
     # Color-specific square seeds: circular rewards and butterflies fail
     # the corner test. Keep masks separate so decorative colors cannot
     # distort the measured pitch or dominant square size.
-    for palette in (_yellow,_violet):
+    for palette in (_yellow,_violet,_cyan):
         seeds=[]
         for x,y,bw,bh in _square_boxes(palette(a),w,top):
             cx,cy=round(x+bw/2),round(y+bh/2)-top
@@ -146,7 +164,8 @@ def red_boxes(frame):
             corners=[a[cy+dy*offset-radius:cy+dy*offset+radius+1,
                        cx+dx*offset-radius:cx+dx*offset+radius+1]
                      for dx in (-1,1) for dy in (-1,1)]
-            if sum(p.size>0 and palette(p).mean()>=.65 for p in corners)>=3:
+            if (sum(p.size>0 and palette(p).mean()>=.65 for p in corners)>=3
+                    and (palette is not _cyan or _cyan_face(a,cx,cy,size))):
                 seeds.append((x,y,bw,bh))
         if len(seeds)>=3:
             size=np.median([min(b[2:]) for b in seeds])
@@ -193,7 +212,7 @@ def _star_rush_timer(frame,cmd=None):
 
 
 def numbered_palette(frame,layout,cmd=None):
-    """Star Rush and violet numbered boards are not free-form dictionary events."""
+    """Star Rush and blue/violet numbered boards are not free-form dictionary events."""
     a=np.asarray(frame.convert("RGB"))
     count=0
     for t in layout.tiles.values():
@@ -202,7 +221,7 @@ def numbered_palette(frame,layout,cmd=None):
         x,y=t.center
         r=max(2,round(t.width*.3))
         patch=a[y-r:y+r,x-r:x+r]
-        if patch.size and (_yellow(patch).mean()>=.35 or _violet(patch).mean()>=.35):
+        if patch.size and (_yellow(patch).mean()>=.35 or _violet(patch).mean()>=.35 or _cyan(patch).mean()>=.35):
             count+=1
             if count>=2:
                 return True
@@ -415,6 +434,11 @@ def _pitch(values, size, peer=None):
 
 def _red_face(a,x,y,size,*,palette=_filled_color):
     """Recover a colored tile when animation obscures its fitted rectangle."""
+    if palette is _filled_color:
+        # Azure scenery may itself be saturated. The new color must
+        # satisfy the independent square boundary test, not just corners.
+        return (_red_face(a,x,y,size,palette=_classic_filled_color)
+                or _cyan_face(a,x,y,size))
     radius=round(size*.36)
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1]
     if patch.shape[:2]!=(2*radius+1,2*radius+1):
@@ -430,6 +454,41 @@ def _red_face(a,x,y,size,*,palette=_filled_color):
             q=a[y+dy*offset-cr:y+dy*offset+cr+1,x+dx*offset-cr:x+dx*offset+cr+1]
             corners.append(q.size and palette(q, overlay=True).mean()>=.55)
     return sum(corners)>=3 or (center_fraction>=.48 and sum(corners)>=2)
+
+
+def _cyan_face(a,x,y,size):
+    """Require a locally bounded cyan square, never a broad blue landscape.
+
+    The known cell's face and corners must agree, and at least three sides
+    must cross from cyan to a non-cyan gutter within a narrow measured
+    distance of the edge. Sample two/three offsets to allow small fitting
+    errors and narrow gutters between adjacent filled squares.
+    """
+    if not _red_face(a,x,y,size,palette=_cyan):
+        return False
+    inner,span=round(size*.40),max(3,round(size*.30))
+    offsets=sorted({round(size*f) for f in (.51,.54,.57)})
+    h,w=a.shape[:2]
+    edges=0
+    for dx,dy in ((-1,0),(1,0),(0,-1),(0,1)):
+        def strip(distance):
+            xx,yy=x+dx*distance,y+dy*distance
+            if dx:
+                if 0<=xx<w and span<=yy<h-span:
+                    return a[yy-span:yy+span+1,xx:xx+1]
+            elif 0<=yy<h and span<=xx<w-span:
+                return a[yy:yy+1,xx-span:xx+span+1]
+            return None
+        inside=strip(inner)
+        if inside is None:
+            continue
+        colored=_cyan(inside,overlay=True)
+        for distance in offsets:
+            outside=strip(distance)
+            if outside is not None and (colored & ~_cyan(outside,overlay=True)).mean()>=.55:
+                edges+=1
+                break
+    return edges>=3
 
 
 def _pale(a,x,y,size, *, strict=False):
@@ -1099,13 +1158,13 @@ def _filled_at(a,tile):
     patch=a[y-r:y+r,x-r:x+r]
     if patch.shape[:2]!=(2*r,2*r):
         return False
-    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)).mean()>=.35 and _red_face(a,x,y,tile.width))
+    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)|_cyan(patch)).mean()>=.35 and _red_face(a,x,y,tile.width))
 
 
 def red_filled(frame,tile):
     x,y=tile.center;r=round(tile.width*.36)
     patch=np.asarray(frame.crop((x-r,y-r,x+r,y+r)).convert("RGB"))
-    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
+    return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)|_cyan(patch)).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
 
 
 def red_filled_centers(frame,tiles,*,violet=False):
