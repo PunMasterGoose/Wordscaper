@@ -7,10 +7,11 @@ import time
 
 import cv2
 import numpy as np
+from PIL import Image
 from wordscaper.device.native_ios import PreviewCheck
 
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.red_crossword import red_boxes, red_layout, _filled_color
+from wordscaper.vision.red_crossword import red_boxes, red_layout, _filled_color, catalog_light_layout, infer_light_catalog_level
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.grid import detect_grid
 from wordscaper.solver.answer_bank import near_catalog_entry, completed_slot_words, entries_for_level
@@ -361,14 +362,23 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                      reference,tesseract_cmd=tesseract_cmd,cache=wheel_cache,require_ring=True)))
         if not complete_wheel(wheel,reference):
             return False,False,frame
+        letters = "".join(sorted(g.letter for g in wheel))
+        light_level = None
+        def light_fallback():
+            candidate=observe("grid.catalog_light",lambda: catalog_light_layout(Image.fromarray(reference[:,:,::-1])))
+            verified=infer_light_catalog_level(entries,letters,candidate,level)
+            return (candidate,verified) if verified is not None else (None,None)
         if level is None and layout is None:
             # On a restart mid-level, the level OCR may be absent. A real
             # crossword geometry must exist before trying a wheel-only lookup.
             try:
                 layout = observe("grid", lambda: detect_grid(reference))
             except ValueError:
-                return False,False,frame
-        letters = "".join(sorted(g.letter for g in wheel))
+                layout,light_level=light_fallback()
+                if layout is None:
+                    return False,False,frame
+        if light_level is not None:
+            level=light_level
         if level is None:
             entry = near_catalog_entry(entries,letters,layout)
             if entry is None:
@@ -398,14 +408,16 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 try:
                     layout = observe("grid", lambda: detect_grid(reference))
                 except ValueError:
-                    if not header_good and opened_level is not None:
+                    if not header_good:
+                        layout,light_level=light_fallback()
+                    if layout is None and not header_good and opened_level is not None:
                         # A freshly opened level previously skipped heading OCR
                         # entirely, even when grid extraction needed a fallback.
                         # Verify the real header before abandoning an exact wheel.
                         header_good = (observe("level", lambda: detect_level(
                             reference,tesseract_cmd=tesseract_cmd)) == level
                                        and same_header(reference,reference))
-                    if not header_good:
+                    if not header_good and layout is None:
                         state.defer_to_geometry("heading unreadable and no crossword anchors found")
                         return False,False,frame
             if layout is not None:

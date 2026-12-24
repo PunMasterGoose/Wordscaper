@@ -154,18 +154,37 @@ def red_boxes(frame):
     return colored
 
 
-def _star_rush_timer(frame,cmd=None):
-    """The Star Rush badge covers the numbered heading with a countdown."""
+def _star_rush_badge(frame):
+    """Return the candidate countdown pixels, including an expired red rim.
+
+    This is only a visual hint; require OCR or independent catalog geometry
+    before it can route a screen into crossword play.
+    """
     w,h=frame.size
     a=np.asarray(frame.crop((round(.39*w),round(.081*h),round(.54*w),
                               round(.125*h))).convert("RGB")).astype(np.int16)
     r,g,b=a.transpose(2,0,1)
     blue=(b>=95)&(b-r>=40)&(b-g>=15)
-    if blue.mean()<.22:
-        return False
+    # An expired badge retains a compact red rim around the dark face;
+    # its blue fill can disappear completely. Keep the red evidence local
+    # to the badge, excluding broad sunset or reward art.
+    red=(r>=95)&(r-g>=25)&(r-b>=20)
+    red_core=red[:,round(.12*red.shape[1]):round(.78*red.shape[1])]
+    if blue.mean()<.22 and not (.055<=red.mean()<=.36 and red_core.mean()>=.08):
+        return None
     digits=np.asarray(frame.crop((round(.40*w),round(.100*h),round(.53*w),
                                    round(.124*h))).convert("RGB")).min(axis=2)>=175
-    if not .02<=digits.mean()<=.32:
+    return digits if .02<=digits.mean()<=.32 else None
+
+
+def star_rush_badge_hint(frame):
+    return _star_rush_badge(frame) is not None
+
+
+def _star_rush_timer(frame,cmd=None):
+    """The Star Rush badge covers the numbered heading with a countdown."""
+    digits=_star_rush_badge(frame)
+    if digits is None:
         return False
     cmd=resolve_tesseract_cmd(cmd,required=False)
     return bool(cmd and re.fullmatch(r"\d{1,2}:[0-5]\d",_ocr(digits,cmd,psm=7)))
@@ -527,7 +546,26 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     return _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,dark_seeded=dark_seeded)
 
 
-def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False,light_seeded=False):
+def catalog_light_layout(frame, boxes=None):
+    """Measure an expanded light-tile lattice; NOT proof of a playable board.
+
+    Scenery may erase one side of a tile, preventing a standalone edge seed.
+    An independent fitted lattice lets us test opposing contrast at those
+    positions too. Callers must match the exact wheel and catalog slot shape
+    before using this less restrictive geometry to send any input.
+    """
+    boxes=red_boxes(frame) if boxes is None else boxes
+    if len(boxes)>=3:
+        return None
+    seeds=_light_edge_boxes(frame)
+    if len(seeds)<5:
+        return None
+    return _layout_from_seeds(frame,boxes,seeds,False,None,
+                              light_seeded=True,expand_light=True)
+
+
+def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False,
+                       light_seeded=False,expand_light=False):
     if len(seeds)<3:
         return None
     a=np.asarray(frame.convert("RGB"))
@@ -573,6 +611,8 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
                     blank=not filled and any(abs(x-(bx+bw/2))<px*.18
                                              and abs(y-(by+bh/2))<py*.18
                                              for bx,by,bw,bh in seeds)
+                    if expand_light and not filled and not blank:
+                        blank=_light_face(a,x,y,size)
                 else:
                     blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
             if not filled and not blank:
@@ -597,7 +637,7 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
         # LEVEL heading and connected word geometry must be present.
         if len(slots)<2 or (not timed and red_numbered_level(frame,tesseract_cmd) is None):
             return None
-    elif not timed and sum(t.filled for t in tiles.values())<3:
+    elif not timed and not expand_light and sum(t.filled for t in tiles.values())<3:
         return None
     return GridLayout(len(rows),len(cols),tiles,slots)
 
@@ -895,6 +935,14 @@ def infer_numbered_level(entries, letters, layout, completed=()):
             near.add(identity)
     matches=exact or near
     return next(iter(matches))[0] if len(matches)==1 else None
+
+
+def infer_light_catalog_level(entries,letters,layout,level_hint=None):
+    """Require an exact shape, not nearest-wheel recovery, for light expansion."""
+    if layout is None or any(t.filled for t in layout.tiles.values()):
+        return None
+    candidates=entries_for_level(entries,level_hint) if level_hint is not None else entries
+    return infer_numbered_level(candidates,letters,layout)
 
 
 def observed_completed_words(frame,layout,wheel,cmd=None,letter_cache=None):

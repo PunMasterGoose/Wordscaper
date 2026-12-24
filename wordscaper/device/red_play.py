@@ -4,7 +4,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
 
@@ -151,6 +151,27 @@ class RedPlayState:
             "idle_scans":self.idle_scans,
             "input_recovery":self.input_recovery,
         }
+
+
+def catalog_light_bootstrap(frame,entries,read_wheel,image_shape,*,boxes=None,level_hint=None):
+    """Recover an empty translucent numbered board before trusting its palette.
+
+    Geometry is measured first; no wheel OCR on plain scenery. The live
+    ring, exact wheel and full slot-length multiset must independently
+    resolve a level. A known opening number narrows, but never bypasses,
+    the check. No dictionary candidates are generated here.
+    """
+    layout=catalog_light_layout(frame,boxes)
+    if layout is None or any(t.filled for t in layout.tiles.values()):
+        return None
+    wheel=read_wheel()
+    if not valid_wheel_ring([g.center for g in wheel],image_shape):
+        return None
+    letters="".join(sorted(g.letter.upper() for g in wheel))
+    level=infer_light_catalog_level(entries,letters,layout,level_hint)
+    if level is None:
+        return None
+    return layout,level,wheel
 
 
 def catalog_resume_snapshot(state):

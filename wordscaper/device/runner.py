@@ -38,8 +38,8 @@ from wordscaper.vision.special import (
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
 )
 
-from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer, red_filled
-from wordscaper.device.red_play import RedPlayState, play_red_crossword, catalog_resume_snapshot, catalog_resume_hint
+from wordscaper.vision.red_crossword import red_layout, red_boxes, red_timer, red_filled, star_rush_badge_hint
+from wordscaper.device.red_play import RedPlayState, play_red_crossword, catalog_resume_snapshot, catalog_resume_hint, catalog_light_bootstrap
 
 DIAGNOSTICS = Path("diagnostics")
 
@@ -1144,10 +1144,25 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 timed = (observation.read("red.timer",lambda: red_timer(frame,args.tesseract_cmd))
                          if early_event is None and not crimson and not verified_regular and not drop_session.active else False)
                 red_hint = crimson or timed
-                red = early_event if early_event is not None else (
+                # Expiry can leave a red/dark countdown instead of its
+                # usual blue badge. Even unreadable timer text is safe
+                # to investigate, but not enough to classify a puzzle:
+                # the expanded lattice must match the complete catalog.
+                light_bootstrap = None
+                if (early_event is None and not crimson and not verified_regular
+                        and not drop_session.active and red_state.identity is None
+                        and (timed or star_rush_badge_hint(frame))):
+                    light_bootstrap = observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
+                        frame,entries,lambda: observation.read("wheel.strict",lambda: detect_wheel_letters(
+                            observation.image,tesseract_cmd=args.tesseract_cmd,cache=wheel_cache,require_ring=True)),
+                        observation.image.shape,boxes=boxes,level_hint=opened_level_hint))
+                red = light_bootstrap[0] if light_bootstrap is not None else (early_event if early_event is not None else (
                        observation.read("red",lambda: red_layout(
                            frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))
-                       if red_hint or (not drop_session.active and not verified_regular) else None)
+                       if red_hint or (not drop_session.active and not verified_regular) else None))
+                if light_bootstrap is not None:
+                    red,light_level,light_wheel=light_bootstrap
+                    red_hint=True
                 if red_state.layout is not None and early_event is None:
                     red = red_state.stabilize(frame,red,observation.image,_same_play_surface)
                 if red is not None or red_hint:
@@ -1181,6 +1196,15 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
+                        if light_bootstrap is not None:
+                            # The verified physical grid and wheel supersede
+                            # a guessed palette or unreadable level heading.
+                            red_state.wheel=list(light_wheel)
+                            red_state.reference=observation.image
+                            red_state.level=opened_level_hint=light_level
+                            red_state.require_level=red_state.level_checked=True
+                            print(f"Catalog light bootstrap: LEVEL {light_level} | "
+                                  f"{len(red.tiles)} tiles, {len(red.slots)} exact slots; BANK ONLY.",flush=True)
                     if red is not None:
                         red_missing_scans = 0
                         expected_next = transition_since = None
