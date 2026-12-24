@@ -1,4 +1,5 @@
 """Play event crosswords with independent crimson-tile verification."""
+from collections import Counter
 from dataclasses import dataclass,field,replace
 import time
 import numpy as np
@@ -32,6 +33,7 @@ class RedPlayState:
     require_level: bool = False
     bank_log: tuple | None = None
     bank_stall_scans: int = 0
+    idle_scans: int = 0
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -47,6 +49,7 @@ class RedPlayState:
         self.require_level=False
         self.bank_log=None
         self.bank_stall_scans=0
+        self.idle_scans=0
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
@@ -63,17 +66,27 @@ class RedPlayState:
         self.layout=None
         self.last_candidate_sent=False
 
+    def catalog_shape_verified(self):
+        return bool(self.layout is not None and self.scan is not None
+                    and self.scan.bank_status=="matched" and self.scan.bank_answers
+                    and Counter(s.length for s in self.layout.slots)==
+                        Counter(map(len,self.scan.bank_answers)))
+
     def stabilize(self,frame,detected,image,same_surface):
         if self.layout is not None and self.reference is not None and same_surface(
                 self.reference,image,self.wheel,None):
-            tracked,_=refresh_red_layout(frame,self.layout,detected)
+            # A catalog-matched shape must not grow phantom slots when
+            # scenery or animations become new color seeds. Keep its
+            # independently measured topology while live faces agree.
+            locked=self.catalog_shape_verified()
+            tracked,_=refresh_red_layout(frame,self.layout,None if locked else detected)
             if tracked is not None:
                 # Early scans can lock onto scenery. The incremental tracker
                 # only adds cells, so a phantom slot can otherwise live forever.
                 # After a blocked preflight, prefer an independently measured
                 # grid if it preserves the real red crossings. Swipe preflight
                 # still rechecks wheel and target faces on a separate capture.
-                if (detected is not None and (self.wait_reason or
+                if (not locked and detected is not None and (self.wait_reason or
                         all(t.filled for t in tracked.tiles.values()))
                         and any(not t.filled for t in detected.tiles.values())):
                     old = [t for t in tracked.tiles.values() if t.filled]
@@ -133,6 +146,7 @@ class RedPlayState:
             "independent_wheel_recheck":self.rechecked,
             "retained_tiles":len(self.layout.tiles) if self.layout is not None else 0,
             "bank_stall_scans":self.bank_stall_scans,
+            "idle_scans":self.idle_scans,
         }
 
 

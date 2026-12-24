@@ -1155,6 +1155,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             # Late tiles from the previous swipe invalidate
                             # ranking, but don't warrant a failure backoff.
                             made_progress = made_progress or progressed or red_state.board_advanced
+                            red_state.idle_scans = (0 if progressed or red_state.board_advanced
+                                                    else red_state.idle_scans + 1)
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                             if not progressed and not red_state.board_advanced:
                                 frame.save(DIAGNOSTICS/"red_crossword_wait.png")
@@ -1164,6 +1166,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 print(f"LEVEL {red_state.level}: verified catalog recovery exhausted; "
                                       "paused rather than repeating an unchanged scan. F12 retries.",flush=True)
                                 raise PauseRequested()
+                            if red_state.idle_scans>=6:
+                                print(f"Crossword recovery paused after six scans without verified progress: "
+                                      f"{red_state.wait_reason or 'no confirmed tile changes'}. "
+                                      "Saved red_crossword_wait diagnostics; F12 retries.",flush=True)
+                                raise PauseRequested()
                             level_complete = True
                             break
                     # On an obscured event or a fully filled grid, only an
@@ -1172,7 +1179,22 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         or observation.read("home",lambda: detect_level_button(observation.image,tesseract_cmd=args.tesseract_cmd)) is not None)
                     if not known_navigation:
                         if red is None:
-                            print("Red event evidence; waiting for the tile lattice to stabilize.",flush=True)
+                            red_missing_scans += 1
+                            DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                            frame.save(DIAGNOSTICS/"red_crossword_wait.png")
+                            (DIAGNOSTICS/"red_crossword_wait.json").write_text(json.dumps({
+                                "wait_reason":"event hint without a measured crossword",
+                                "opened_level":opened_level_hint,
+                                "timer_detected":timed,
+                                "colored_square_seeds":len(boxes),
+                                "missing_lattice_scans":red_missing_scans,
+                            },indent=2),encoding="utf-8")
+                            print(f"Event hint only: timer={timed}, colored seeds={len(boxes)}, "
+                                  f"no measured lattice ({red_missing_scans}/6).",flush=True)
+                            if red_missing_scans>=6:
+                                print("Crossword recovery paused: no verified grid after six scans. "
+                                      "Saved red_crossword_wait diagnostics; F12 retries.",flush=True)
+                                raise PauseRequested()
                         level_complete = True
                         break
                     red_state.reset()

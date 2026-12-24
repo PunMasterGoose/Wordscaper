@@ -223,6 +223,77 @@ def _pale_boxes(frame):
     return _square_boxes(mask,w,round(.13*h))
 
 
+def _light_face(a,x,y,size):
+    """Measure a light translucent face against its immediate gutters.
+
+    A white tile over a bright sky can merge with a global pale-color mask.
+    Opposing edges, rather than a fixed absolute brightness, establish it.
+    """
+    corner=round(size*.31); cr=max(2,round(size*.08))
+    inner,outer,span=round(size*.43),round(size*.55),round(size*.32)
+    if not (outer<=x<a.shape[1]-outer and outer<=y<a.shape[0]-outer):
+        return False
+    corners=[a[y+dy*corner-cr:y+dy*corner+cr+1,x+dx*corner-cr:x+dx*corner+cr+1]
+             for dx in (-1,1) for dy in (-1,1)]
+    if sum((q.mean(axis=2)>=140).mean()>=.75 and (q[:,:,2]>=95).mean()>=.75
+           for q in corners)<3:
+        return False
+    sides=((a[y-span:y+span+1,x-inner],a[y-span:y+span+1,x-outer]),
+           (a[y-span:y+span+1,x+inner],a[y-span:y+span+1,x+outer]),
+           (a[y-inner,x-span:x+span+1],a[y-outer,x-span:x+span+1]),
+           (a[y+inner,x-span:x+span+1],a[y+outer,x-span:x+span+1]))
+    strong=[((p.astype(np.int16)-q.astype(np.int16)).mean(axis=1)>=11).mean()>=.65
+            for p,q in sides]
+    return (strong[0] and strong[1]) or (strong[2] and strong[3])
+
+
+def _light_edge_boxes(frame):
+    """Find compact pale squares even when scenery joins their color masks.
+
+    Pair opposed vertical brightness steps of similar length. Deduplicate
+    edge pixels and reject candidates without locally bright corners and
+    opposing contrast. The lattice fitter still verifies multiple rows
+    and columns independently; a timer alone never establishes a board.
+    """
+    w,h=frame.size
+    top,bottom=round(.13*h),round(.60*h)
+    a=np.asarray(frame.convert("RGB"))
+    board=a[top:bottom].astype(np.int16)
+    step=max(2,round(w*.004))
+    delta=(board[:,2*step:]-board[:,:-2*step]).mean(axis=2)
+    up,down=[],[]
+    for x in range(delta.shape[1]):
+        for sign,dest in ((1,up),(-1,down)):
+            v=sign*delta[:,x]
+            for lo,hi in _runs(v>=13):
+                if .035*w<=hi-lo<=.21*w:
+                    dest.append((x+step,lo,hi,float(v[lo:hi].mean())))
+    # Bound noisy scenery cost. Retain the strongest edge segments.
+    up=sorted(up,key=lambda e:-e[3])[:600]
+    down=sorted(down,key=lambda e:-e[3])[:600]
+    matches=[]
+    for x,lo,hi,score in up:
+        for xx,ll,hh,other in down:
+            side=xx-x
+            if not .045*w<=side<=.20*w:
+                continue
+            length=(hi-lo+hh-ll)/2
+            if (.78<=side/length<=1.25 and abs(lo-ll)<=side*.15
+                    and abs(hi-hh)<=side*.15):
+                matches.append((score+other,x+side/2,top+(lo+hi+ll+hh)/4,side))
+    selected=[]
+    for _,x,y,side in sorted(matches,reverse=True):
+        if any(abs(x-a)<=side*.20 and abs(y-b)<=side*.20 for a,b,_ in selected):
+            continue
+        if _light_face(a,round(x),round(y),side):
+            selected.append((x,y,side))
+    if len(selected)<5:
+        return []
+    size=float(np.median([side for _,_,side in selected]))
+    return [(round(x-side/2),round(y-side/2),side,side)
+            for x,y,side in selected if .84*size<=side<=1.18*size]
+
+
 def _dark_face(a,x,y,size):
     """Recognize a dark translucent square by local contrast, not scenery hue.
 
@@ -424,6 +495,16 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     boxes=red_boxes(frame) if boxes is None else boxes
     dark_seeded=False
     if len(boxes)<3:
+        timed=red_timer(frame,tesseract_cmd) if timed is None else timed
+        if timed:
+            # Prefer independently bounded square edges to a connected
+            # global color mask on a completely empty pale timer board.
+            edge_seeds=_light_edge_boxes(frame)
+            if len(edge_seeds)>=5:
+                measured=_layout_from_seeds(frame,boxes,edge_seeds,timed,
+                                            tesseract_cmd,light_seeded=True)
+                if measured is not None:
+                    return measured
         # A dark-blank numbered crossword can be completely unsolved. It
         # has no colored face to seed the lattice and no event timer.
         timed=red_timer(frame,tesseract_cmd) if timed is None else timed
@@ -440,6 +521,10 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
             seeds=seeds+[b for b in boxes if abs(min(b[2:])-size)<=.20*size]
     else:
         seeds=boxes
+    return _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,dark_seeded=dark_seeded)
+
+
+def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False,light_seeded=False):
     if len(seeds)<3:
         return None
     a=np.asarray(frame.convert("RGB"))
@@ -478,7 +563,15 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
             else:
                 filled=any(abs(x-(bx+bw/2))<px*.18 and abs(y-(by+bh/2))<py*.18
                            for bx,by,bw,bh in boxes) or _red_face(a,x,y,size)
-                blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
+                if light_seeded:
+                    # Only independently measured square edges seed this
+                    # topology. A scenery stripe may resemble a pale face
+                    # at the next lattice pitch but lacks a measured box.
+                    blank=not filled and any(abs(x-(bx+bw/2))<px*.18
+                                             and abs(y-(by+bh/2))<py*.18
+                                             for bx,by,bw,bh in seeds)
+                else:
+                    blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
             if not filled and not blank:
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
@@ -491,6 +584,11 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     slots=[s for s in build_slots(tiles) if s.length>=3]
     if len(tiles)<5 or not slots:
         return None
+    if light_seeded:
+        # The edge bootstrap must have both axes and connected crossword
+        # geometry. Avoid selecting an isolated row of landscape/UI shapes.
+        if len(slots)<2 or not any(s.direction=="across" for s in slots) or not any(s.direction=="down" for s in slots):
+            return None
     if dark_seeded:
         # Do not turn home scenery into an event. The independently read
         # LEVEL heading and connected word geometry must be present.
@@ -518,7 +616,7 @@ def red_tile_faces(frame,layout):
                 faces[cell]=False
         elif _red_face(a,x,y,t.width):
             faces[cell]=True
-        elif _pale(a,x,y,t.width) or _dark_face(a,x,y,t.width):
+        elif _pale(a,x,y,t.width) or _dark_face(a,x,y,t.width) or _light_face(a,x,y,t.width):
             faces[cell]=False
     return faces
 
