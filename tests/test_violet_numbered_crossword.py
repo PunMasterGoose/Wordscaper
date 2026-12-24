@@ -61,3 +61,30 @@ class VioletBoardTests(TestCase):
         self.assertEqual([c.word for c in red_play._pending(state)],["ART"])
         state.reset()
         self.assertFalse(state.observed_completed)
+
+    def test_deep_purple_with_very_low_green_is_detected_and_verified(self):
+        image=self.sample()
+        # Darker royal purple with video compression channel variation.
+        data=np.asarray(image).copy()
+        mask=red._violet(data)
+        for green in (3,9,15):
+            with self.subTest(green=green):
+                pixels=data.copy()
+                pixels[mask]=(100,green,215)
+                deep=Image.fromarray(pixels)
+                layout=red.red_layout(deep,timed=False)
+                self.assertIsNotNone(layout)
+                self.assertEqual(len(layout.tiles),7)
+                self.assertEqual(sum(t.filled for t in layout.tiles.values()),6)
+                self.assertTrue(red.violet_surface(deep,layout))
+                faces=red.red_tile_faces(deep,layout)
+                self.assertEqual(len(faces),7)
+                self.assertEqual(sum(faces.values()),6)
+                blanks=[t for t in layout.tiles.values() if not t.filled]
+                done=deep.copy()
+                draw=ImageDraw.Draw(done)
+                for t in blanks:
+                    draw.rounded_rectangle((t.x,t.y,t.x+t.width,t.y+t.height),
+                                           radius=5,fill=(100,green,215))
+                self.assertEqual(red.red_filled_centers(done,blanks,violet=True),
+                                 {t.center for t in blanks})

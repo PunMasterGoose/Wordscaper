@@ -797,6 +797,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     last_transition_popup = 0.0
     quick_until = 0.0
     home_wait_until = 0.0
+    last_verified_progress_at = time.monotonic()
     # Preserve only the special-mode flags across a native USB reconnect.
     # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
@@ -843,9 +844,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         made_progress = False
         drop_candidate_sent = False
         red_candidate_sent = False
+        frame = None
         try:
             resume_catalog=None
             if not automatic_rescan:
+                last_verified_progress_at = time.monotonic()
                 resume_catalog=catalog_resume_snapshot(red_state)
                 expected_next = None
                 transition_confirmed = False
@@ -1063,25 +1066,29 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             print(f"Level {opened_level} opened; analyzing crossword.",flush=True)
                         level_complete = True
                         break
-                    if home_pending:
-                        # Wheel/board colors can resemble a capsule outline.
-                        # Only a real label is actionable; a measured colored
-                        # crossword defeats ambiguous home evidence.
-                        home_boxes=observation.read("red.boxes",lambda: red_boxes(frame))
-                        home_timed=(observation.read("red.timer",lambda: red_timer(
-                            frame,args.tesseract_cmd)) if len(home_boxes)<3 else False)
-                        if len(home_boxes)>=3 or home_timed:
-                            live_board=observation.read("red",lambda: red_layout(
-                                frame,boxes=home_boxes,timed=home_timed,
-                                tesseract_cmd=args.tesseract_cmd))
-                            if live_board is not None and len(live_board.slots)>=2:
-                                home_pending=False
-                                home_wait_until=0.0
-                                verified_regular=retained_recovery=False
+                    if home_pending or time.monotonic() < home_wait_until:
+                        # An unreadable capsule is ambiguous, not proof of
+                        # home. First try retained physical event identity
+                        # (wheel and live faces), even if the current palette
+                        # produces no fresh colored seeds. A verified LEVEL
+                        # button above still takes precedence.
+                        live_board=red_state.stabilize(frame,None,observation.image,_same_play_surface)
+                        if live_board is None:
+                            home_boxes=observation.read("red.boxes",lambda: red_boxes(frame))
+                            home_timed=(observation.read("red.timer",lambda: red_timer(
+                                frame,args.tesseract_cmd)) if len(home_boxes)<3 else False)
+                            if len(home_boxes)>=3 or home_timed:
+                                live_board=observation.read("red",lambda: red_layout(
+                                    frame,boxes=home_boxes,timed=home_timed,
+                                    tesseract_cmd=args.tesseract_cmd))
+                        if live_board is not None and len(live_board.slots)>=2:
+                            home_pending=False
+                            home_wait_until=0.0
+                            verified_regular=retained_recovery=False
                     if home_pending or time.monotonic() < home_wait_until:
                         if home_pending:
                             if time.monotonic() >= home_wait_until:
-                                print("Home screen recognized; waiting for a readable LEVEL button (no crossword scan).",flush=True)
+                                print("Ambiguous home outline; waiting for a readable LEVEL button or verified board.",flush=True)
                                 DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                                 frame.save(DIAGNOSTICS/"navigation_wait.png")
                             home_wait_until = time.monotonic() + 1.5
@@ -2184,6 +2191,30 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             print("Inspect diagnostics/." + (" Retrying automatically." if perpetual else
                   " Correct the issue, then press F12 to retry."), flush=True)
         finally:
+            if running and not stop.is_set():
+                now = time.monotonic()
+                if made_progress:
+                    last_verified_progress_at = now
+                elif now-last_verified_progress_at >= 90.0:
+                    # Individual routing latches can alternate indefinitely.
+                    # Bound the *whole* recovery, not merely one detector's
+                    # local retry counter. Manual F12 restarts the watchdog.
+                    running = rescan_next = args._perpetual_active = False
+                    print("Recovery watchdog: 90 seconds without verified progress; "
+                          "saved recovery_stall diagnostics. F12 retries.",flush=True)
+                    try:
+                        DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
+                        if frame is not None:
+                            frame.save(DIAGNOSTICS/"recovery_stall.png")
+                        (DIAGNOSTICS/"recovery_stall.json").write_text(json.dumps({
+                            "seconds_without_progress":round(now-last_verified_progress_at,2),
+                            "opened_level":opened_level_hint,
+                            "expected_next":expected_next,
+                            "red":red_state.diagnostics(),
+                            "recovery_streak":recovery_streak,
+                        },indent=2),encoding="utf-8")
+                    except OSError:
+                        pass
             if running and not stop.is_set():
                 rescan_next = True
                 recovery_streak = 0 if made_progress or expected_next is not None or time.monotonic() < home_wait_until else recovery_streak + 1

@@ -326,3 +326,88 @@ class HomeRouterTests(TestCase):
         self.assertEqual(retry.failures,0)
         self.assertIsNone(retry.level)
         self.assertEqual(native.tap.call_args.kwargs,{'hold':.15})
+
+
+class AmbiguousHomeRecoveryTests(TestCase):
+    def test_retained_event_board_overrules_unreadable_outline_without_fresh_seeds(self):
+        from wordscaper.device import runner
+        from wordscaper.vision import red_crossword as red
+        from test_violet_numbered_crossword import VioletBoardTests
+        puzzle=VioletBoardTests().sample()
+        next_frame=puzzle.copy()
+        layout=red.red_layout(puzzle,timed=False)
+        self.assertIsNotNone(layout)
+        stop=Event()
+        native=Mock()
+        native.capture.side_effect=[puzzle,next_frame]
+        hotkeys=Mock(); hotkeys.wait_to_start.return_value=True
+        def play(device,frame,measured,state,**kwargs):
+            if frame is puzzle:
+                state.observe(measured,"ACRT")
+                state.reference=np.asarray(puzzle)
+                state.wheel=[SimpleNamespace(letter=c) for c in "ACRT"]
+            else:
+                self.assertIs(frame,next_frame)
+                self.assertEqual(len(measured.tiles),len(layout.tiles))
+                stop.set()
+            return True,frame
+        play_event=Mock(side_effect=play)
+        clear=Mock(side_effect=lambda n,f,**k:f)
+        with TemporaryDirectory() as td:
+            root=Path(td); dictionary=root/'dict.txt'; dictionary.write_text('CAT\n')
+            args=SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                                 max_solutions=25,tesseract_cmd=None)
+            with patch.multiple(runner,Hotkeys=Mock(return_value=hotkeys),
+                    DIAGNOSTICS=root/'diag',load_answer_bank=Mock(return_value=[]),
+                    detect_circled_close=Mock(return_value=None),
+                    red_boxes=Mock(side_effect=lambda f: [(0,0,1,1)]*3 if f is puzzle else []),
+                    red_timer=Mock(return_value=False),
+                    red_layout=Mock(side_effect=lambda f,**k:layout if f is puzzle else None),
+                    special_screen_hints=Mock(return_value=(False,False)),
+                    word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+                    completion_level=Mock(return_value=None),
+                    detect_level_button=Mock(side_effect=[home.LevelScreenProbe(),
+                                                         home.LevelScreenProbe(waiting_for_label=True)]),
+                    pil_to_bgr=Mock(side_effect=np.asarray),
+                    _same_play_surface=Mock(return_value=True),
+                    level_screen_geometry_hint=Mock(return_value=True),
+                    clear_popups=clear,play_red_crossword=play_event,
+                    open_level_if_visible=Mock(side_effect=AssertionError("no verified button")),
+                    wait_for_recovery=Mock()):
+                runner.run_interactive(native,args,stop)
+        self.assertEqual(play_event.call_count,2)
+        clear.assert_not_called()
+
+    def test_global_watchdog_bounds_indefinite_ambiguous_home_wait(self):
+        from wordscaper.device import runner
+        frame=capsule('')
+        stop=Event()
+        native=Mock();native.capture.return_value=frame
+        hotkeys=Mock();hotkeys.wait_to_start.side_effect=[True,False]
+        now=[0.0]
+        def wait(*args,**kwargs):
+            now[0]+=50
+        with TemporaryDirectory() as td:
+            root=Path(td); dictionary=root/'dict.txt'; dictionary.write_text('CAT\n')
+            args=SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                                 max_solutions=25,tesseract_cmd=None)
+            with patch.multiple(runner,Hotkeys=Mock(return_value=hotkeys),
+                    DIAGNOSTICS=root/'diag',load_answer_bank=Mock(return_value=[]),
+                    detect_circled_close=Mock(return_value=None),red_boxes=Mock(return_value=[]),
+                    red_timer=Mock(return_value=False),red_layout=Mock(return_value=None),
+                    special_screen_hints=Mock(return_value=(False,False)),
+                    word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+                    completion_level=Mock(return_value=None),
+                    detect_level_button=Mock(return_value=home.LevelScreenProbe(waiting_for_label=True)),
+                    pil_to_bgr=Mock(side_effect=np.asarray),
+                    level_screen_geometry_hint=Mock(return_value=True),
+                    clear_popups=Mock(side_effect=lambda n,f,**k:f),
+                    open_level_if_visible=Mock(side_effect=AssertionError("no verified button")),
+                    wait_for_recovery=Mock(side_effect=wait)), \
+                 patch.object(runner.time,'monotonic',side_effect=lambda:now[0]):
+                runner.run_interactive(native,args,stop)
+            self.assertTrue((root/'diag'/'recovery_stall.png').is_file())
+            self.assertTrue((root/'diag'/'recovery_stall.json').is_file())
+            self.assertFalse(args._perpetual_active)
+        self.assertEqual(native.capture.call_count,3)
+        native.tap.assert_not_called()

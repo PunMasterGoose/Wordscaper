@@ -52,11 +52,14 @@ def _yellow(a):
 
 
 def _violet(a, *, overlay=False):
-    """Numbered Crest face: saturated violet with white letter glyphs."""
+    """Saturated violet faces with white glyphs, including deep royal purple."""
     r,g,b=a.astype(np.int16).transpose(2,0,1)
-    violet=(r>=50)&(r<=125)&(g>=20)&(g<=90)&(b>=175)&(b-r>=95)&(b-g>=115)&(r-g>=15)
+    # A lower green limit would exclude genuine deep purple squares.
+    # Hue separation, saturation and the independent square/corner test
+    # establish the face, not a minimum amount of green light.
+    violet=(r>=50)&(r<=135)&(g<=90)&(b>=175)&(b-r>=85)&(b-g>=115)&(r-g>=15)
     if overlay:
-        violet |= (r>=40)&(r<=115)&(g>=14)&(g<=80)&(b>=145)&(b-r>=80)&(b-g>=95)&(r-g>=12)
+        violet |= (r>=40)&(r<=125)&(g<=80)&(b>=145)&(b-r>=75)&(b-g>=95)&(r-g>=12)
     return violet
 
 
