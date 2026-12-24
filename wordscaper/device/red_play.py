@@ -4,7 +4,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills, shared_numbered_catalog
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
 
@@ -135,6 +135,7 @@ class RedPlayState:
         return {
             "level":self.level,
             "answer_bank_status":self.scan.bank_status if self.scan else None,
+            "possible_bank_levels":list(self.scan.bank_levels) if self.scan else [],
             "bank_answers":list(self.scan.bank_answers) if self.scan else [],
             "already_filled_words":list(self.scan.completed) if self.scan else [],
             "wheel":"".join(sorted(g.letter for g in self.wheel)),
@@ -276,29 +277,35 @@ def _read_board_level(state,frame,layout,cmd,level_hint,entries=(),letters=""):
 
 
 def _bank_scan(state,frame,layout,wheel,lexicon,entries,cmd):
+    shared=None
     if state.level is None and state.require_level:
         letters="".join(sorted(g.letter for g in wheel))
-        inferred=infer_numbered_level(entries,letters,layout)
+        shared=shared_numbered_catalog(entries,letters,layout)
+        inferred=None if shared else infer_numbered_level(entries,letters,layout)
         method="exact wheel and slot lengths"
-        if inferred is None and entries_for_wheel(entries,letters):
+        if inferred is None and shared is None and entries_for_wheel(entries,letters):
             completed=observed_completed_words(frame,layout,wheel,cmd,state.letter_cache)
-            inferred=infer_numbered_level(entries,letters,layout,completed)
+            shared=shared_numbered_catalog(entries,letters,layout,completed)
+            inferred=None if shared else infer_numbered_level(entries,letters,layout,completed)
             method="exact wheel, nearby slot shape and observed completed words"
         if inferred is not None:
             state.level=inferred
             print(f"Answer bank: recovered LEVEL {inferred} from {method}.",flush=True)
+    options={"shared_catalog":shared} if shared is not None else {}
     scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd,
                              letter_cache=state.letter_cache,level=state.level,
-                             require_level=state.require_level)
+                             require_level=state.require_level,**options)
     if scan.bank_status=="matched":
         # The same physically retained board can momentarily lose readable
         # glyphs under a notification. Do not resend words already observed
         # on fully colored slots. Identity reset clears this evidence.
         state.observed_completed.update(set(scan.completed)&set(scan.bank_answers))
-    status=(scan.level,scan.letters,scan.bank_status,scan.bank_answers)
+    status=(scan.level,scan.letters,scan.bank_status,scan.bank_answers,scan.bank_levels)
     if status!=state.bank_log:
         if scan.bank_status=="matched":
-            print(f"Answer bank: LEVEL {scan.level} | wheel {scan.letters} | "
+            label=(f"LEVEL unknown (identical catalog: {', '.join(map(str,scan.bank_levels))})"
+                   if scan.bank_levels else f"LEVEL {scan.level}")
+            print(f"Answer bank: {label} | wheel {scan.letters} | "
                   f"{len(scan.bank_answers)} audited/catalog words. BANK ONLY: "
                   f"{', '.join(scan.bank_answers)}.",flush=True)
         elif scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
@@ -434,9 +441,10 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     state.wait_reason = None
     state.bank_stall_scans=0
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
+    bank_label=("[BANK shared]" if state.scan.bank_levels else f"[BANK L{state.level}]") if state.scan.bank_status=="matched" else ""
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}"
-          f"{f' [BANK L{state.level}]' if state.scan.bank_status=='matched' else ''}.",flush=True)
+          f"{' '+bank_label if bank_label else ''}.",flush=True)
     state.last_candidate_sent=True
     streak,state.clean_streak=state.clean_streak,0
     swipe_start=time.perf_counter()

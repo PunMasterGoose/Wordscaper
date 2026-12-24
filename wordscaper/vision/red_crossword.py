@@ -1100,6 +1100,7 @@ class RedScan:
     bank_status: str = "unidentified"
     bank_answers: tuple = ()
     completed: tuple = ()
+    bank_levels: tuple = ()  # possible levels for an identical answer set
 
 
 def infer_numbered_level(entries, letters, layout, completed=()):
@@ -1138,6 +1139,40 @@ def infer_numbered_level(entries, letters, layout, completed=()):
     matches=exact or near
     return next(iter(matches))[0] if len(matches)==1 else None
 
+
+
+def shared_numbered_catalog(entries,letters,layout,completed=()):
+    """Find identical answer sets even if the numbered identity is ambiguous.
+
+    Require exact wheel multiplicity and the full independently measured
+    slot-length multiset. Never merge variants, guess a level number or
+    choose between different possible answer lists. Missing/stale tile
+    counts cannot distinguish two otherwise identical word lists, but at
+    least one matching row must have a compatible count or no count.
+    """
+    slots=Counter(s.length for s in layout.slots)
+    if len(layout.slots)<2:
+        return None
+    inventory=Counter(letters)
+    completed=set(completed)
+    matches=set()
+    count_agrees=False
+    for row in entries_for_wheel(entries,letters):
+        level=row.get("level")
+        if not isinstance(level,int) or level<1:
+            continue
+        answers=frozenset(str(w).upper() for w in row.get("answers",()))
+        if (not answers or any(Counter(w)-inventory for w in answers)
+                or Counter(map(len,answers))!=slots or not completed<=answers):
+            continue
+        matches.add((level,answers))
+        count=row.get("tile_count")
+        count_agrees |= count is None or count==len(layout.tiles)
+    levels={level for level,_ in matches}
+    answer_sets={answers for _,answers in matches}
+    if len(levels)<2 or len(answer_sets)!=1 or not count_agrees:
+        return None
+    return tuple(sorted(levels)),tuple(sorted(next(iter(answer_sets))))
 
 def infer_light_catalog_level(entries,letters,layout,level_hint=None):
     """Require an exact shape, not nearest-wheel recovery, for light expansion."""
@@ -1189,7 +1224,7 @@ def _numbered_bank(entries,level,letters,require_level):
     return "matched",set(matches[0])
 
 
-def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cache=None,level=None,require_level=False):
+def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cache=None,level=None,require_level=False,shared_catalog=None):
     """Rank actually constrained words first, then bounded wheel recovery.
 
     A timer board may have no word containing every wheel letter. Missing or
@@ -1200,6 +1235,10 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
     letters="".join(sorted(g.letter.upper() for g in wheel))
     inventory=Counter(letters)
     status,bank_answers=_numbered_bank(entries,level,letters,require_level)
+    bank_levels=()
+    if status=="unreadable-level" and shared_catalog is not None:
+        bank_levels,answers=shared_catalog
+        status,bank_answers="matched",set(answers)
     if status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
         # A numbered board with a catalog entry is not a guessing game.
         # The player will independently reread the heading and wheel.
@@ -1288,7 +1327,7 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
                      if c.word not in primary]
     return RedScan(letters,tuple(p for _,p,_ in pending),
                    ranked_primary[:60],ranked_recovery[:24],level,status,
-                   tuple(sorted(bank_answers)),tuple(sorted(completed)))
+                   tuple(sorted(bank_answers)),tuple(sorted(completed)),bank_levels)
 
 
 def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):
