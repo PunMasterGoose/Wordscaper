@@ -86,6 +86,17 @@ class NativeIOS(_TransportNativeIOS):
         self._pending_preview = None
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
+        # Use measured native publish cadence, not a fixed speed assumption.
+        # If the stream slows, hold each intended glyph across a longer
+        # interval; the healthy path keeps its original pacing.
+        interval = getattr(frame,"info",{}).get("native_frame_interval",0)
+        if isinstance(interval,(int,float)) and .10<=interval<=5:
+            fast=False
+            duration=max(duration or 0,.85,.23*(len(points)-1))
+            start_hold=max(start_hold,min(.42,max(.25,1.8*interval)))
+            waypoint_hold=max(waypoint_hold,min(.24,max(.12,interval)))
+            end_hold=max(end_hold,min(.42,max(.25,1.8*interval)))
+            print(f"Native video slow ({1/interval:.1f} fps); using deliberate contacts.",flush=True)
         if not (0 <= start_hold <= .5 and 0 <= waypoint_hold <= .3 and .10 <= end_hold <= .5):
             raise ValueError("Invalid bounded wheel contact holds.")
         normalized = [normalized_point(point, frame.size) for point in points]

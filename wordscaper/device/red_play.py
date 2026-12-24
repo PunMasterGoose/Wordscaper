@@ -34,6 +34,7 @@ class RedPlayState:
     bank_log: tuple | None = None
     bank_stall_scans: int = 0
     idle_scans: int = 0
+    input_recovery: int = 0
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -50,6 +51,7 @@ class RedPlayState:
         self.bank_log=None
         self.bank_stall_scans=0
         self.idle_scans=0
+        self.input_recovery=0
         self.board_advanced=False
         self.clean_streak=0
         self.attempts.clear()
@@ -147,6 +149,7 @@ class RedPlayState:
             "retained_tiles":len(self.layout.tiles) if self.layout is not None else 0,
             "bank_stall_scans":self.bank_stall_scans,
             "idle_scans":self.idle_scans,
+            "input_recovery":self.input_recovery,
         }
 
 
@@ -396,6 +399,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         state.last_signature=None
         state.board_advanced=True
         state.bank_stall_scans=0
+        state.input_recovery=0
         return False,fresh
     blanks=[t for c,t in layout.tiles.items() if not t.filled and faces.get(c) is False]
     # A retained slot may be hidden by an animation or a spurious edge.
@@ -416,17 +420,19 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     streak,state.clean_streak=state.clean_streak,0
     swipe_start=time.perf_counter()
     path=build_path(candidate.word,wheel)
-    careful=state.attempts[candidate.word]>=3
+    final_retry=state.attempts[candidate.word]>=3
+    careful=final_retry or state.input_recovery>0
     options={}
     if careful:
-        path=_alternate_duplicate_path(candidate.word,wheel,path)
+        if final_retry:
+            path=_alternate_duplicate_path(candidate.word,wheel,path)
         options=dict(duration=max(.85,.23*(len(candidate.word)-1)),
                      start_hold=.24,waypoint_hold=.10,end_hold=.28)
-        print(f"Catalog recovery: deliberate final swipe for {candidate.word}, "
-              "using alternate duplicate positions where available.",flush=True)
+        print(f"Catalog recovery: deliberate swipe for {candidate.word} "
+              f"({'final retry' if final_retry else 'previous gesture not observed'}).",flush=True)
     preview=native.swipe_points(fresh,path,guard=guard,
                         target=candidate.word,wheel=wheel,accelerate=streak>=2 and not careful,
-                        fast=not candidate.recovery and state.attempts[candidate.word] == 1,**options)
+                        fast=not careful and not candidate.recovery and state.attempts[candidate.word] == 1,**options)
     native_video=fresh.info.get("native_frame_id") is not None
     selection = PreviewCheck(native, candidate.word, preview, max_delay=5.5, max_frames=24) if native_video else PreviewCheck(native,candidate.word,preview)
     verify_start=time.perf_counter()
@@ -467,6 +473,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             if selection.verdict=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
                 state.clean_streak=streak+1
             state.confirmed.add(candidate.word)
+            state.input_recovery=0
             # Remember confirmed faces immediately; later animations can no
             # longer temporarily turn them into fake unfilled slots.
             stable=changed & previous
@@ -480,6 +487,13 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             return True,latest
         previous=changed
     timing()
+    # A failed preview with no new faces is an input/visibility problem
+    # until proven otherwise; changing candidate words alone cannot fix it.
+    # Use deliberate contact on the next verified candidate, even on a
+    # first attempt, and restore fast play only after a real tile change.
+    if selection.verdict=="unknown":
+        state.input_recovery=min(3,state.input_recovery+1)
+        print("No selection or confirmed fill observed; next swipe uses deliberate contacts.",flush=True)
     print(f"Red crossword: {candidate.word} not visually confirmed; rescanning.",flush=True)
     return False,latest
 

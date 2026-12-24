@@ -197,3 +197,31 @@ class CatalogLastResortTests(TestCase):
         self.assertGreater(tick[0],6.5)
         self.assertLessEqual(tick[0],10.0)
         native.swipe_points.assert_called_once()
+
+    def test_unknown_unconfirmed_gesture_slows_next_candidate_then_recovers(self):
+        from wordscaper.device import red_play
+        layout,initial,one,both,scan,wheel=two_rows()
+        native=Mock()
+        native.capture.return_value=initial
+        native.swipe_points.side_effect=["unknown","match"]
+        tick=[0.]
+        def fresh(*a,**k):
+            tick[0]+=.7
+            return initial.copy() if native.swipe_points.call_count==1 else both.copy()
+        native.capture_fresh.side_effect=fresh
+        state=red_play.RedPlayState()
+        kw=dict(guard=lambda:None,tesseract_cmd=None,to_bgr=np.asarray,
+                same_surface=lambda *a:True,build_path=lambda w,g:w,
+                lexicon=Lexicon(["CAT","ACT"]),entries=[],batch_limit=1)
+        with patch.object(red_play,"detect_wheel_letters",return_value=wheel), \
+             patch.object(red_play,"scan_red_candidates",return_value=scan), \
+             patch.object(red_play.time,"monotonic",side_effect=lambda:tick[0]):
+            ok,_=red_play.play_red_crossword(native,initial,layout,state,**kw)
+            self.assertFalse(ok)
+            self.assertEqual(state.input_recovery,1)
+            ok,_=red_play.play_red_crossword(native,initial,layout,state,**kw)
+            self.assertTrue(ok)
+        second=native.swipe_points.call_args_list[1]
+        self.assertFalse(second.kwargs["fast"])
+        self.assertGreaterEqual(second.kwargs["waypoint_hold"],.10)
+        self.assertEqual(state.input_recovery,0)

@@ -411,3 +411,57 @@ class AmbiguousHomeRecoveryTests(TestCase):
             self.assertFalse(args._perpetual_active)
         self.assertEqual(native.capture.call_count,3)
         native.tap.assert_not_called()
+
+    def test_bank_handoff_retains_catalog_wheel_and_skips_expensive_navigation(self):
+        from wordscaper.device import runner
+        from test_red_batch import two_rows
+        from wordscaper.vision import red_crossword as red
+        from dataclasses import replace
+        layout,initial,one,_,_,wheel=two_rows()
+        layout.tiles={c:replace(t,filled=(c.row==0)) for c,t in layout.tiles.items()}
+        stop=Event()
+        native=Mock();native.capture.side_effect=[initial,one]
+        hotkeys=Mock();hotkeys.wait_to_start.return_value=True
+        entry={"level":801,"wheel":"ACT","answers":["CAT","ACT"]}
+        def play_bank(device,frame,entries,state,**kwargs):
+            state.entry=entry
+            state.level=801
+            state.reference=np.asarray(initial)
+            state.wheel=list(wheel)
+            return True,True,one
+        def play_event(device,frame,measured,state,**kwargs):
+            self.assertIs(frame,one)
+            self.assertEqual(state.level,801)
+            self.assertEqual(state.wheel,wheel)
+            self.assertTrue(state.level_checked)
+            self.assertTrue(state.require_level)
+            self.assertFalse(state.confirmed)
+            stop.set()
+            return True,frame
+        close=Mock(return_value=None)
+        home_probe=Mock(return_value=home.LevelScreenProbe())
+        bank=Mock(side_effect=play_bank)
+        event=Mock(side_effect=play_event)
+        with TemporaryDirectory() as td:
+            root=Path(td);dictionary=root/'dict.txt';dictionary.write_text('CAT\nACT\n')
+            args=SimpleNamespace(dictionary=dictionary,answer_bank=None,max_words=0,
+                                 max_solutions=25,tesseract_cmd=None)
+            with patch.multiple(runner,Hotkeys=Mock(return_value=hotkeys),
+                    DIAGNOSTICS=root/'diag',load_answer_bank=Mock(return_value=[entry]),
+                    detect_circled_close=close,
+                    red_boxes=Mock(side_effect=lambda f:[(1,1,1,1)]*3 if f is one else []),
+                    red_timer=Mock(return_value=False),
+                    red_layout=Mock(side_effect=lambda f,**k:layout if f is one else None),
+                    special_screen_hints=Mock(return_value=(False,False)),
+                    word_drop_entry=Mock(return_value=None),word_drop_count=Mock(return_value=None),
+                    completion_level=Mock(return_value=None),detect_level_button=home_probe,
+                    pil_to_bgr=Mock(side_effect=np.asarray),_same_play_surface=Mock(return_value=True),
+                    valid_wheel_ring=Mock(return_value=True),
+                    level_screen_geometry_hint=Mock(return_value=True),
+                    clear_popups=Mock(side_effect=lambda n,f,**k:f),play_bank_first=bank,
+                    play_red_crossword=event,wait_for_recovery=Mock()):
+                runner.run_interactive(native,args,stop)
+        close.assert_called_once_with(initial)
+        self.assertEqual(home_probe.call_count,1)
+        bank.assert_called_once()
+        event.assert_called_once()

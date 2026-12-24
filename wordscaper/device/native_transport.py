@@ -8,6 +8,8 @@ import threading
 import time
 from urllib.request import build_opener, ProxyHandler
 from contextlib import suppress
+from collections import deque
+from statistics import median
 
 from PIL import Image
 import numpy as np
@@ -121,6 +123,8 @@ class VideoReader:
         self.stop = threading.Event()
         self.image = None
         self.frame_id = 0
+        self.last_publish = None
+        self.publish_intervals = deque(maxlen=8)
         self.error = None
         self.online = False
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -144,16 +148,25 @@ class VideoReader:
     def clear_image(self, error=None):
         with self.lock:
             self.image = None
+            self.last_publish = None
+            self.publish_intervals.clear()
             self.error = error
             self.online = False
             self.lock.notify_all()
 
     def publish(self, image, decoded_at=None):
         with self.lock:
+            now = time.monotonic()
+            if self.last_publish is not None:
+                self.publish_intervals.append(max(0.0,now-self.last_publish))
+            self.last_publish = now
             self.frame_id += 1
             image.info['native_frame_id'] = self.frame_id
+            image.info['native_published_at'] = now
+            if len(self.publish_intervals)>=3:
+                image.info['native_frame_interval'] = median(self.publish_intervals)
             if decoded_at is not None:
-                image.info['native_conversion_age'] = time.monotonic() - decoded_at
+                image.info['native_conversion_age'] = now - decoded_at
                 image.info['native_replaced_images'] = self.mailbox.replaced
             self.image = image
             self.online = True
@@ -296,7 +309,17 @@ class NativeIOS:
     def capture(self):
         self.check()
         try:
-            return self.reader.capture()
+            image = self.reader.capture()
+            published = image.info.get("native_published_at")
+            if published is not None and time.monotonic()-published > 2.0:
+                # Before a new gesture, do not accept an arbitrarily old
+                # snapshot just because the reader is still marked online.
+                print("Native video stale; waiting for a new frame before input.",flush=True)
+                try:
+                    image = self.reader.capture(timeout=3,after_id=image.info.get("native_frame_id"))
+                except TimeoutError as exc:
+                    raise NativeConnectionLost("Native video stopped publishing fresh frames") from exc
+            return image
         except RuntimeError as exc:
             raise NativeConnectionLost(str(exc)) from exc
 
@@ -311,6 +334,7 @@ class NativeIOS:
             raise NativeConnectionLost(str(exc)) from exc
 
     def send(self, point, event):
+        started = time.perf_counter()
         future = asyncio.run_coroutine_threadsafe(
             self.hid.send_digitizer(*point, event), self.loop)
         try:
@@ -318,6 +342,9 @@ class NativeIOS:
         except Exception as exc:
             future.cancel()
             raise NativeConnectionLost(f"Native touch transmission failed: {exc}") from exc
+        elapsed = time.perf_counter()-started
+        if elapsed >= .12:
+            print(f"Native HID send acknowledgement took {elapsed:.2f}s.",flush=True)
 
     def tap(self, frame, point, *, hold=.06):
         self.check()

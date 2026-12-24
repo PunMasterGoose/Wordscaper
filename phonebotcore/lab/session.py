@@ -106,6 +106,13 @@ class SessionRecorder:
                      reason=reason, native_frame_id=image.info.get("native_frame_id"),
                      size=list(image.size), capture_seconds=capture_seconds,
                      after_action=after_action)
+        # Transport health belongs beside the action and frame ID so offline
+        # triage can distinguish a failed gesture from a starving video feed.
+        for field in ("native_frame_interval","native_conversion_age","native_replaced_images"):
+            if field in image.info:
+                event[field] = image.info[field]
+        if "native_published_at" in image.info:
+            event["native_publish_age"] = max(0.0,time.monotonic()-image.info["native_published_at"])
         try:
             copy = image.copy()
         except Exception:

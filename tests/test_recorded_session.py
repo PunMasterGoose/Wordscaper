@@ -218,3 +218,14 @@ class RecordingTests(TestCase):
         raw.tap.assert_called_once_with(first,(15,30),hold=.15)
         action=next(e for e in self.events(r) if e['event']=='action_start')
         self.assertEqual(action['hold_seconds'],.15)
+
+    def test_frame_health_is_preserved_in_archive_metadata(self):
+        r=self.recorder()
+        im=frame(1)
+        im.info.update(native_frame_interval=.15,native_conversion_age=.08,native_replaced_images=2)
+        r.frame(im,reason="sample",force=True)
+        r.close()
+        event=next(e for e in self.events(r) if e["event"]=="frame")
+        self.assertEqual(event["native_frame_interval"],.15)
+        self.assertEqual(event["native_conversion_age"],.08)
+        self.assertEqual(event["native_replaced_images"],2)

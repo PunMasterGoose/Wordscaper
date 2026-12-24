@@ -30,7 +30,8 @@ from wordscaper.vision.results import collect_completion
 from wordscaper.vision.navigation_ocr import read_navigation_pixels
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
-                                           same_identity, bank_navigation_ready, board_anchors)
+                                           same_identity, bank_navigation_ready, board_anchors,
+                                           exact_catalog_entry)
 from wordscaper.device.wheel_recovery import WheelRecoveryState, play_wheel_recovery, recheck_recovery_wheel
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
@@ -919,10 +920,34 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     made_progress=made_progress or cleared is not frame
                     level_complete=True
                     break
-                # Check the exact circled close control before OCR of a
-                # dimmed level button, Word Drop, or bank-first wheel. This
-                # runs only on a fresh navigation/recovery scan, not a swipe.
-                close = detect_circled_close(frame) if perpetual else None
+                # A positively identified, unfinished event board with
+                # a matching physical wheel is stronger evidence than
+                # generic popup/LEVEL searches. Those scans can take tens
+                # of seconds under CPU load. Explicit reward/expiry modals
+                # above always win; re-enable generic navigation after a
+                # failed event scan or if identity is lost.
+                early_event=None
+                if perpetual and expected_next is None and not drop_session.active:
+                    if red_state.layout is not None and red_state.idle_scans==0:
+                        tracked=red_state.stabilize(frame,None,observation.image,_same_play_surface)
+                        if tracked is not None and any(not t.filled for t in tracked.tiles.values()):
+                            early_event=tracked
+                    if (early_event is None and red_state.identity is None
+                            and bank_first_state.entry is not None and bank_first_state.reference is not None
+                            and _same_play_surface(bank_first_state.reference,observation.image,
+                                                   bank_first_state.wheel,None)):
+                        handoff_boxes=observation.read("red.boxes",lambda: red_boxes(frame))
+                        if len(handoff_boxes)>=3:
+                            handoff=observation.read("red",lambda:red_layout(
+                                frame,boxes=handoff_boxes,timed=False,tesseract_cmd=args.tesseract_cmd))
+                            if handoff is not None and len(handoff.slots)>=2 and any(
+                                    not t.filled for t in handoff.tiles.values()):
+                                early_event=handoff
+                if early_event is not None:
+                    home_wait_until=0.0
+                # Generic close recognition belongs to unverified or stalled
+                # screens, not every successfully retained crossword.
+                close = detect_circled_close(frame) if perpetual and early_event is None else None
                 if close is not None and not popup_retry.ignore(frame,close):
                     cleared = clear_popups(
                         native, frame, guard=lambda:hotkeys.guard(stop),
@@ -951,8 +976,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 # retained crossword/recovery queue can swallow the frame.
                 # Even a stale regular identity must yield to a verified entrance.
                 special_hints = (observation.read("special.hints",lambda: special_screen_hints(frame))
-                                 if perpetual and attempt == 0 else (False,False))
-                scan_home = perpetual and (
+                                 if perpetual and attempt == 0 and early_event is None else (False,False))
+                scan_home = perpetual and early_event is None and (
                     (automatic_rescan and (not verified_regular or expected_next is not None
                          or time.monotonic() < home_wait_until))
                     or ((automatic_rescan or attempt == 0)
@@ -966,7 +991,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                     else prior_home)
                 else:
                     prior_button = None
-                if perpetual and attempt == 0:
+                if perpetual and attempt == 0 and early_event is None:
                     entry = (word_drop_entry(frame,args.tesseract_cmd)
                              if prior_button is None and (special_hints[1]
                                  or time.monotonic() < home_wait_until
@@ -1112,17 +1137,18 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         break
                 # Classify crimson tiles before trusting a cached regular
                 # board. Even disconnected completed columns are event evidence.
-                boxes = observation.read("red.boxes",lambda: red_boxes(frame))
+                boxes = observation.read("red.boxes",lambda: red_boxes(frame)) if early_event is None else []
                 crimson = len(boxes) >= 3
                 # A numbered board normally needs no timer OCR. A new/unknown
                 # screen with a timer, even before any red tiles fill, does.
                 timed = (observation.read("red.timer",lambda: red_timer(frame,args.tesseract_cmd))
-                         if not crimson and not verified_regular and not drop_session.active else False)
+                         if early_event is None and not crimson and not verified_regular and not drop_session.active else False)
                 red_hint = crimson or timed
-                red = (observation.read("red",lambda: red_layout(
+                red = early_event if early_event is not None else (
+                       observation.read("red",lambda: red_layout(
                            frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))
                        if red_hint or (not drop_session.active and not verified_regular) else None)
-                if red_state.layout is not None:
+                if red_state.layout is not None and early_event is None:
                     red = red_state.stabilize(frame,red,observation.image,_same_play_surface)
                 if red is not None or red_hint:
                     # A positive event signal beats stale regular and Word
@@ -1140,6 +1166,18 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         if bank_first_state.level is not None and bank_first_state.reference is not None and _same_play_surface(
                                 bank_first_state.reference,observation.image,bank_first_state.wheel,None):
                             opened_level_hint=bank_first_state.level
+                            if (red is not None and exact_catalog_entry(entries,opened_level_hint,bank_first_state.wheel)
+                                    and valid_wheel_ring([g.center for g in bank_first_state.wheel],observation.image.shape)):
+                                # The bank just measured this exact wheel.
+                                # Carry it across the palette change only
+                                # after comparing the live wheel and board.
+                                # Red confirmation still needs new faces.
+                                red_state.wheel=list(bank_first_state.wheel)
+                                red_state.reference=observation.image
+                                red_state.level=opened_level_hint
+                                red_state.require_level=True
+                                red_state.level_checked=True
+                                print(f"Catalog handoff: retained verified LEVEL {opened_level_hint} and wheel; skipping redundant OCR.",flush=True)
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
