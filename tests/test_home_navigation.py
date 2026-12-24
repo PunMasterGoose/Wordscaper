@@ -119,6 +119,42 @@ class DifficultyButtonTests(TestCase):
         self.assertEqual(probe.button.level,226)
         self.assertLessEqual(abs(probe.button.center[0]-360),10)
 
+    def test_vivid_rim_isolated_from_chromatic_scenery(self):
+        # An original blue-textured backdrop overlaps the broad chroma
+        # mask, joining scenery to both sides of the magenta control.
+        # The actual rim has a distinctly vivid, independent palette.
+        h,w=1561,720
+        background=np.full((h,w,3),(85,90,190),dtype=np.uint8)
+        background[:,230:490]=(200,180,205)
+        xx=np.arange(w); yy=np.arange(h)
+        shade=(5*np.sin(xx[None,:]/11)+4*np.cos(yy[:,None]/15)).astype(np.int16)
+        background=np.clip(background.astype(np.int16)+shade[:,:,None],0,255).astype(np.uint8)
+        im=np.asarray(difficulty_capsule("LEVEL 481",rim=(211,0,248),
+                      background=Image.fromarray(background)))[:,:,::-1].copy()
+        x0,x1=round(w*.10),round(w*.90)
+        y0,y1=round(h*.49),round(h*.91)
+        b,g,r=im[y0:y1:2,x0:x1:2].astype(np.int16).transpose(2,0,1)
+        peak=np.maximum(r,b)
+        old=(peak>=120)&(peak-g>=70)
+        self.assertFalse(home._colored_capsules(old,h,w,x0,y0,2))
+        boxes=home._colored_button_outlines(im)
+        self.assertEqual(len(boxes),1)
+        self.assertLessEqual(abs(boxes[0][0]-190),5)
+        self.assertLessEqual(abs(boxes[0][2]-340),5)
+        with patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+             patch.object(home,'_ocr',return_value='LEVEL481.'):
+            probe=home.probe_level_screen(im)
+        self.assertEqual(probe.button.level,481)
+        self.assertLessEqual(abs(probe.button.center[0]-360),5)
+
+    def test_detached_sparkle_never_repairs_uncertain_digit_or_prefix(self):
+        im=np.asarray(difficulty_capsule())[:,:,::-1].copy()
+        for value in ("LEEL204.", "LEVEL2?4.", "LEVEL", "204."):
+            with self.subTest(value=value), \
+                 patch.object(home,'resolve_tesseract_cmd',return_value='tesseract'), \
+                 patch.object(home,'_ocr',return_value=value):
+                self.assertIsNone(home.probe_level_screen(im).button)
+
     def test_muted_rim_can_still_use_absolute_color_geometry(self):
         # Relative saturation deliberately excludes this subdued rim; the
         # existing geometry remains available when the strong mask is empty.

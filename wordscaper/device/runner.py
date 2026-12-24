@@ -14,7 +14,7 @@ import numpy as np
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
-from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel
+from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel, entries_for_level
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.observation import FrameObservation
 from wordscaper.vision.navigation_diagnostics import (capture_navigation, monitor_navigation, trace_navigation)
@@ -32,7 +32,7 @@ from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlay
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready, board_anchors,
                                            exact_catalog_entry)
-from wordscaper.device.wheel_recovery import WheelRecoveryState, play_wheel_recovery, recheck_recovery_wheel
+from wordscaper.device.wheel_recovery import WheelRecoveryState, play_wheel_recovery, recheck_recovery_wheel, verify_catalog_recovery_wheel
 from wordscaper.vision.special import (
     DropSession, word_drop_count, word_drop_entry, valid_drop_wheel, drop_candidates, read_drop_wheel,
     special_screen_hints, should_probe_word_drop, drop_wheel_matches,
@@ -1719,6 +1719,35 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         opened_level_hint=opened_level_hint,require_complete_wheel=True,
                         observation=observation,
                     )
+                    # A catalog-covered numbered level is not an unknown
+                    # dictionary puzzle just because its wheel OCR changed.
+                    # Use an independently verified wheel or wait for a fresh
+                    # screen; never submit a solution calculated with bad glyphs.
+                    catalog_level=opened_level_hint or report.get("level")
+                    if (bank_first_enabled and catalog_level is not None
+                            and entries_for_level(entries,catalog_level)):
+                        catalog_entry=exact_catalog_entry(entries,catalog_level,wheel)
+                        if catalog_entry is None:
+                            corrected=verify_catalog_recovery_wheel(
+                                observation.image,wheel,entries,catalog_level,
+                                bank=bank_first_state,same_surface=_same_play_surface,
+                                tesseract_cmd=args.tesseract_cmd)
+                            if corrected is None:
+                                print(f"LEVEL {catalog_level}: catalog wheel mismatch; "
+                                      "rechecking without dictionary guesses.",flush=True)
+                                level_complete=True
+                                break
+                            wheel=corrected
+                            catalog_entry=exact_catalog_entry(entries,catalog_level,wheel)
+                            report=dict(report,solutions=[],answer_bank_match=None,
+                                        letters="".join(sorted(g.letter for g in wheel)))
+                        matched=report.get("answer_bank_match")
+                        if (matched is None or matched.get("level")!=catalog_level
+                                or set(matched.get("answers",()))!=set(catalog_entry["answers"])):
+                            # No valid catalog placement: use the verified
+                            # catalog queue, not a dictionary solution even
+                            # if a damaged grid appears internally consistent.
+                            report=dict(report,solutions=[],answer_bank_match=None)
                     # The regular scan may have read a better wheel than the
                     # initial bank-first probe. Reuse those observations once
                     # rather than rebuilding the same unsatisfiable grid.

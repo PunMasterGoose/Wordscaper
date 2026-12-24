@@ -103,7 +103,16 @@ def _colored_button_outlines(image):
     # rim from pastel scenery. Retain the old looser mask as a fallback
     # for genuinely muted button palettes.
     color=(peak>=120)&(peak-g>=70)
-    for mask in (color&(2*g<=peak),color):
+    # Segment locally vivid color families before the broad chroma mask.
+    # A blue mountain or warm sunset can share the old green-distance
+    # threshold across a whole side of the capsule. Mixing these pixels
+    # with a magenta rim breaks its paired-side geometry. Keep the
+    # original relative/absolute masks for desaturated or dim controls.
+    vivid=(peak>=175)&(g<=75)&(peak-g>=100)
+    magenta=vivid&(np.minimum(r,b)>=135)&(np.minimum(r,b)-g>=85)
+    red=vivid&(r-b>=45)
+    blue=vivid&(b-r>=45)
+    for mask in (magenta,red,blue,vivid,color&(2*g<=peak),color):
         boxes=_colored_capsules(mask,h,w,x0,y0,step)
         if boxes:
             return boxes
@@ -234,6 +243,7 @@ def _read_label(image, box, cmd, *, sparkles=False):
     # Both masks isolate the label; never accept a number alone.
     brightness=crop.min(axis=2)
     masks=[brightness>=195,brightness>=165]
+    tight_mask=None
     if sparkles:
         # A resized or dimmed button can have thin antialiased glyphs that
         # disappear at fixed thresholds. Measure contrast within the
@@ -246,12 +256,30 @@ def _read_label(image, box, cmd, *, sparkles=False):
                 masks.insert(0,brightness>=threshold)
             else:
                 masks.append(brightness>=threshold)
+    if sparkles:
+        # The rim glitters outside the centered label. On a dark textured
+        # interior, the wide crop can join a bright sparkle to a digit
+        # (for example 3 becomes 8). Prefer a narrower, higher-contrast
+        # label band only if the excluded margins contain no tall glyphs.
+        # Preserve the full-width read for long labels and large type.
+        inset_x=max(0,round(w*.12)-px)
+        inset_y=max(0,round(h*.24)-py)
+        ink=brightness>=195
+        if inset_x and inset_y:
+            band=ink[inset_y:-inset_y]
+            sides=max(int(band[:,:inset_x].sum(axis=0).max()),
+                      int(band[:,-inset_x:].sum(axis=0).max()))
+            top_bottom=max(int(ink[:inset_y,inset_x:-inset_x].sum(axis=1).max()),
+                           int(ink[-inset_y:,inset_x:-inset_x].sum(axis=1).max()))
+            if sides<.19*h and top_bottom<.12*w:
+                tight_mask=band[:,inset_x:-inset_x].copy()
+                masks.insert(0,tight_mask)
     if np.median(brightness)>160:
         masks.append(crop.max(axis=2)<=95)
     partial=False
     saw_text=False
     for mask in masks:
-        if sparkles:
+        if sparkles and mask is not tight_mask:
             # Animated highlights outside the label often OCR as punctuation.
             # Remove isolated column groups too short to contain a glyph,
             # without trimming the edges of the numeric label.
@@ -267,6 +295,11 @@ def _read_label(image, box, cmd, *, sparkles=False):
         if not .012<=float(mask.mean())<=.65:
             continue
         value=_ocr(mask,cmd,psm=7)
+        # A detached glint may be read as terminal punctuation. Only
+        # trim non-alphanumeric marks; never repair a missing/uncertain
+        # letter or digit. Fresh-frame verification is still mandatory.
+        if sparkles:
+            value=value.strip(".,|_'")
         saw_text |= bool(value)
         match=re.fullmatch(r"LEVEL([1-9]\d{0,5})",value)
         if match:

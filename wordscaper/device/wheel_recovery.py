@@ -15,6 +15,34 @@ from wordscaper.solver.answer_bank import completed_slot_words, entries_for_whee
 from wordscaper.vision.wheel import detect_wheel_letters
 
 
+def verify_catalog_recovery_wheel(image,wheel,entries,level,*,bank=None,
+                                  same_surface=None,tesseract_cmd=None):
+    """A known numbered level must not downgrade to a dictionary queue.
+
+    An exact live wheel is sufficient. Otherwise restore a prior catalog
+    wheel only while its physical glyph pixels are still verified, or read
+    the glyphs independently. Never substitute a letter by catalog guess.
+    """
+    if level is None or not entries_for_level(entries,level):
+        return wheel
+    if complete_wheel(wheel,image) and exact_catalog_entry(entries,level,wheel):
+        return wheel
+    if (bank is not None and bank.level==level and bank.reference is not None
+            and complete_wheel(bank.wheel,image) and exact_catalog_entry(entries,level,bank.wheel)
+            and same_surface is not None and same_surface(bank.reference,image,bank.wheel,None)):
+        print(f"Catalog wheel recovery: retained verified glyphs for LEVEL {level}.",flush=True)
+        return list(bank.wheel)
+    try:
+        fresh=detect_wheel_letters(image,tesseract_cmd=tesseract_cmd,
+                                   force_individual=True,require_ring=True)
+    except (ValueError,RuntimeError,OSError):
+        return None
+    if complete_wheel(fresh,image) and exact_catalog_entry(entries,level,fresh):
+        print(f"Catalog wheel recovery: independently reread LEVEL {level}.",flush=True)
+        return fresh
+    return None
+
+
 def rank_wheel_candidates(letters, layout, entries, lexicon, frequencies, *, bank_answers=None):
     """Use catalog/patterns as ordering hints, never as proof of completion."""
     letters = "".join(sorted(letters.upper()))
@@ -145,6 +173,13 @@ class WheelRecoveryState:
         self.letters,self.reference,self.wheel,self.anchors = letters,image,list(wheel),anchors
         self.layout = layout
         entry=exact_catalog_entry(entries,self.level,wheel)
+        if entry is None and self.level is not None and entries_for_level(entries,self.level):
+            # Defensive check for callers outside the main router too.
+            # A bad OCR label is not permission to use a different word pool.
+            print(f"Wheel recovery: LEVEL {self.level} catalog wheel mismatch; "
+                  "waiting without dictionary guesses.",flush=True)
+            self.reset()
+            return False
         self.ranked,self.observed = rank_wheel_candidates(
             letters,layout,entries,lexicon,frequencies,
             bank_answers=entry["answers"] if entry is not None else None)
@@ -188,6 +223,8 @@ def recheck_recovery_wheel(state,image,entries,lexicon,frequencies,*,tesseract_c
         return False
     known = any(e.get("wheel") == new_letters for e in entries_for_level(entries, state.level))
     if not known:
+        if state.level is not None and entries_for_level(entries,state.level):
+            return False  # never replace a verified numbered wheel with an incompatible read
         try:
             normal = detect_wheel_letters(image,tesseract_cmd=tesseract_cmd)
         except (ValueError,RuntimeError,OSError):
