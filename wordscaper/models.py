@@ -19,6 +19,8 @@ class Tile:
     height: int
     filled: bool = False
     letter: str | None = None
+    # Locally verified unfamiliar fill, scoped to this measured board.
+    fill_rgb: tuple[int, int, int] | None = None
 
     @property
     def center(self) -> tuple[int, int]:

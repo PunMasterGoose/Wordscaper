@@ -491,6 +491,143 @@ def _cyan_face(a,x,y,size):
     return edges>=3
 
 
+
+def _corner_rgb(a,tile):
+    """Find a nearly uniform face from independently sampled inner corners."""
+    x,y=tile.center
+    size=min(tile.width,tile.height)
+    o,r=round(size*.32),max(2,round(size*.075))
+    if not (o+r<=x<a.shape[1]-o-r and o+r<=y<a.shape[0]-o-r):
+        return None
+    corners=[a[y+dy*o-r:y+dy*o+r+1,x+dx*o-r:x+dx*o+r+1].astype(np.int16)
+             for dx in (-1,1) for dy in (-1,1)]
+    colors=np.array([np.median(q,axis=(0,1)) for q in corners])
+    color=np.median(colors,axis=0).astype(np.int16)
+    if sum((np.max(np.abs(q-color),axis=2)<=24).mean()>=.72 for q in corners)<3:
+        return None
+    return color
+
+
+def _unfamiliar_ink(patch,color):
+    """Neutral light or dark ink, separately from the saturated face."""
+    delta=np.max(np.abs(patch.astype(np.int16)-color),axis=2)
+    light=(patch.min(axis=2)>=175)&(delta>=65)
+    dark=(patch.max(axis=2)<=115)&(delta>=65)
+    # A single high-contrast glyph, not two overlapping ink polarities.
+    valid=[m for m in (light,dark) if .025<=m.mean()<=.53]
+    return valid[0] if len(valid)==1 else None
+
+
+def unfamiliar_face_color(a,tile):
+    """Conservative unknown-hue check at an already measured cell.
+
+    Never a global seed: demand a flat saturated face, a centered ink
+    silhouette, and at least three independently bounded square edges.
+    The caller must establish the actual before/after word transition.
+    """
+    color=_corner_rgb(a,tile)
+    if color is None or color.max()<165 or np.ptp(color)<85:
+        return None
+    if _filled_color(color.astype(np.uint8).reshape(1,1,3)).item():
+        return None
+    x,y=tile.center
+    size=min(tile.width,tile.height)
+    inner,span=round(size*.40),max(3,round(size*.29))
+    offsets=sorted({round(size*f) for f in (.51,.54,.57)})
+    h,w=a.shape[:2]
+    def near(strip):
+        return np.max(np.abs(strip.astype(np.int16)-color),axis=2)<=24
+    edges=0
+    for dx,dy in ((-1,0),(1,0),(0,-1),(0,1)):
+        def strip(d):
+            xx,yy=x+dx*d,y+dy*d
+            if dx and 0<=xx<w and span<=yy<h-span:
+                return a[yy-span:yy+span+1,xx:xx+1]
+            if dy and 0<=yy<h and span<=xx<w-span:
+                return a[yy:yy+1,xx-span:xx+span+1]
+            return None
+        inside=strip(inner)
+        if inside is None:
+            continue
+        matched=near(inside)
+        for offset in offsets:
+            outside=strip(offset)
+            if outside is not None and (matched & ~near(outside)).mean()>=.65:
+                edges+=1
+                break
+    if edges<3:
+        return None
+    r=round(size*.36)
+    patch=a[y-r:y+r+1,x-r:x+r+1]
+    if patch.shape[:2]!=(2*r+1,2*r+1) or near(patch).mean()<.40:
+        return None
+    ink=_unfamiliar_ink(patch,color)
+    if ink is None:
+        return None
+    yy,xx=np.nonzero(ink)
+    if not (.075*size<=np.ptp(xx)+1<=.76*size and
+            .26*size<=np.ptp(yy)+1<=.76*size and
+            abs((xx.min()+xx.max())/2-r)<=.18*size and
+            abs((yy.min()+yy.max())/2-r)<=.18*size):
+        return None
+    return tuple(map(int,color))
+
+
+def similar_fill_rgb(a,b):
+    return a is not None and b is not None and max(abs(x-y) for x,y in zip(a,b))<=24
+
+
+def unfamiliar_word_fills(before,after,layout,blanks,word):
+    """Find a new same-color word, never a speculative individual pixel.
+
+    Must be an entire previously blank part of a measured matching-length
+    slot. First discovery requires multiple agreeing tiles; a one-cell
+    crossing needs an independently confirmed hue on this same board.
+    """
+    if before.size!=after.size:
+        return {}
+    a,b=np.asarray(before.convert("RGB")),np.asarray(after.convert("RGB"))
+    changed={}
+    for t in blanks:
+        color=unfamiliar_face_color(b,t)
+        if color is None:
+            continue
+        old=_corner_rgb(a,t)
+        if old is None or np.max(np.abs(old-np.asarray(color)))<55:
+            continue
+        changed[t.center]=color
+    if not changed:
+        return {}
+    colors=list(changed.values())
+    if not all(similar_fill_rgb(colors[0],v) for v in colors):
+        return {}
+    if len(changed)==1 and not any(t.filled and similar_fill_rgb(t.fill_rgb,colors[0])
+                                   for t in layout.tiles.values()):
+        return {}
+    expected=[{layout.tiles[c].center for c in slot.cells if not layout.tiles[c].filled}
+              for slot in layout.slots if slot.length==len(word)]
+    if set(changed) not in expected:
+        return {}
+    # Independent witnesses outside this slot must remain recognizable.
+    # A screen-wide tint, popup or different board must not teach a hue.
+    other=[t for t in layout.tiles.values() if t.center not in changed]
+    unchanged=0
+    for t in other:
+        x,y=t.center
+        r=max(2,round(min(t.width,t.height)*.27))
+        qa=a[y-r:y+r:2,x-r:x+r:2].astype(np.int16)
+        qb=b[y-r:y+r:2,x-r:x+r:2].astype(np.int16)
+        if qa.size and qa.shape==qb.shape and np.mean(np.abs(qa-qb))<=24:
+            unchanged+=1
+    if unchanged<max(2,int(np.ceil(.65*len(other)))):
+        return {}
+    return changed
+
+
+def stable_unfamiliar_fills(previous,current):
+    return bool(current and previous.keys()==current.keys() and
+                all(similar_fill_rgb(previous[k],v) for k,v in current.items()))
+
 def _pale(a,x,y,size, *, strict=False):
     radius=round(size*.36)
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1].astype(np.int16)
@@ -711,7 +848,9 @@ def red_tile_faces(frame,layout):
     violet=violet_surface(a,layout)
     for cell,t in layout.tiles.items():
         x,y=t.center
-        if violet:
+        if t.filled and t.fill_rgb is not None and similar_fill_rgb(t.fill_rgb,unfamiliar_face_color(a,t)):
+            faces[cell]=True
+        elif violet:
             if _red_face(a,x,y,t.width,palette=_violet):
                 faces[cell]=True
             elif _violet_blank_face(a,x,y,t.width):
@@ -843,6 +982,10 @@ def _decorated(patch,tile):
 def _tile_ink(patch,tile):
     # Choose hint contrast from the face itself. White ink on dark empty
     # cells is not a filled square; fill state is independently verified.
+    if tile.filled and tile.fill_rgb is not None:
+        learned_ink=_unfamiliar_ink(patch,np.asarray(tile.fill_rgb))
+        if learned_ink is not None:
+            return learned_ink
     if tile.filled and _yellow(patch).mean()>=.25:
         return patch.max(axis=2)<=170
     if tile.filled:

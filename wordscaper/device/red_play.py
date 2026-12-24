@@ -4,7 +4,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
-from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level
+from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
 
@@ -469,6 +469,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     late_preview_grace=False
     latest=fresh
     previous=set()
+    previous_unfamiliar={}
+    learn_color=state.catalog_shape_verified() and candidate.word in state.scan.bank_answers
     violet=violet_surface(fresh,current)
     while time.monotonic()<deadline:
         guard()
@@ -486,7 +488,16 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         # A word may fill a different slot than OCR predicted. Only accept
         # stable new crimson faces at previously pale physical tile centers.
         changed=red_filled_centers(latest,blanks,violet=violet)
-        if changed & previous:
+        # A previously unseen theme may only be learned from a catalog-
+        # matched board, exact selection and stable full-slot change.
+        unfamiliar={}
+        if (not changed and learn_color and selection.verdict=="match"
+                and same_surface(to_bgr(fresh),to_bgr(latest),wheel,None)
+                and (state.heading_reference is None or
+                     numbered_header_matches(state.heading_reference,latest))):
+            unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
+        learned=unfamiliar if stable_unfamiliar_fills(previous_unfamiliar,unfamiliar) else {}
+        if changed & previous or learned:
             if preview == "mismatch":
                 state.last_signature=None
                 timing()
@@ -497,16 +508,20 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             state.input_recovery=0
             # Remember confirmed faces immediately; later animations can no
             # longer temporarily turn them into fake unfilled slots.
-            stable=changed & previous
-            state.layout.tiles={c:replace(t,filled=True) if t.center in stable else t
+            stable=(changed & previous)|set(learned)
+            state.layout.tiles={c:replace(t,filled=True,fill_rgb=learned.get(t.center,t.fill_rgb)) if t.center in stable else t
                                 for c,t in state.layout.tiles.items()}
             state.last_signature=None
             state.rechecked=False
             timing()
+            if learned:
+                print(f"Catalog color recovery: verified unfamiliar RGB {next(iter(learned.values()))} "
+                      f"on {len(learned)} cells.",flush=True)
             print(f"Red crossword confirmed {candidate.word}; "
-                  f"{len(changed & previous)} newly red tiles.",flush=True)
+                  f"{len(stable)} newly {'colored' if learned else 'red'} tiles.",flush=True)
             return True,latest
         previous=changed
+        previous_unfamiliar=unfamiliar
     timing()
     # A failed preview with no new faces is an input/visibility problem
     # until proven otherwise; changing candidate words alone cannot fix it.
