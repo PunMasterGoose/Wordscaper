@@ -90,3 +90,16 @@ class DarkNumberedTests(TestCase):
         self.assertEqual(scan.bank_status,"matched")
         self.assertEqual({c.word for c in scan.primary+scan.recovery},set(words))
         lex.candidates.assert_not_called()
+
+
+class DarkGutterTest(TestCase):
+    def test_one_pixel_width_change_preserves_dark_blank(self):
+        pixels = np.full((100, 100, 3), 65, dtype=np.uint8)
+        for edge in (21, 79):
+            pixels[edge, :] = 195
+            pixels[:, edge] = 195
+        for width in (54, 55):
+            self.assertTrue(red._dark_face(pixels, 50, 50, width))
+        pixels[:, 79] = 65
+        pixels[:, 21] = 65
+        self.assertFalse(red._dark_face(pixels, 50, 50, 55))
