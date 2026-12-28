@@ -43,7 +43,7 @@ class CyanNumberedTests(TestCase):
         self.assertEqual(layout.occupied_count,7)
         self.assertEqual(sorted(s.length for s in layout.slots),[3,3,3])
         self.assertEqual(red.red_tile_faces(blank,layout),{c:False for c in layout.tiles})
-        for color in ((13,171,228),(18,160,211),(32,165,222)):
+        for color in ((13,171,228),(18,160,211),(32,165,222),(40,123,224)):
             with self.subTest(color=color):
                 first=sample(TOP,color=color)
                 second=sample(TOP|BOTTOM,color=color)
@@ -119,3 +119,4 @@ class CyanNumberedTests(TestCase):
         self.assertEqual(state.attempts,{"CAT":1})
         native.swipe_points.assert_called_once()
         self.assertEqual(native.capture_fresh.call_count,2)
+

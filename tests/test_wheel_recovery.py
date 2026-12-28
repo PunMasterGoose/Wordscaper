@@ -168,11 +168,12 @@ def test_runner_retains_recovery_queue_without_repeating_ocr(tmp_path):
 
     entries = load_answer_bank("data/wordscapes_answers.json")
     analysis = Mock(return_value=({"solutions":[],"level":None},layout,wheel))
+    counter=Mock(return_value=None)
     hints = Mock(return_value=(False,False))
     with patch.multiple(
         runner,Hotkeys=Mock(return_value=hotkeys),DIAGNOSTICS=tmp_path/"diagnostics",
         load_answer_bank=Mock(return_value=entries),detect_circled_close=Mock(return_value=None),
-        special_screen_hints=hints,word_drop_count=Mock(return_value=None),
+        special_screen_hints=hints,word_drop_count=counter,
         completion_level=Mock(return_value=None),detect_level_button=Mock(return_value=None),
         pil_to_bgr=Mock(return_value=image),clear_popups=Mock(return_value=frame),
         play_bank_first=Mock(return_value=(False,False,frame)),_same_play_surface=Mock(return_value=True),
@@ -182,7 +183,10 @@ def test_runner_retains_recovery_queue_without_repeating_ocr(tmp_path):
         runner.run_interactive(native,args,stop)
     assert len(runs) == 2 and runs[0] is runs[1]
     analysis.assert_called_once()
-    hints.assert_called_once()
+    # The cheap entrance hint must run even on a retained wheel, but
+    # expensive Word Drop counter OCR belongs only to the initial frame.
+    assert hints.call_count == 2
+    counter.assert_called_once()
 
 
 def test_recovery_hands_off_on_two_red_frames_without_word_credit(monkeypatch):

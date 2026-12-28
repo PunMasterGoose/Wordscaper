@@ -430,25 +430,29 @@ def test_verified_regular_recovery_skips_special_and_navigation_ocr(tmp_path):
         if len(calls) == 1:
             state.observe(43)
             state.entry = {"level":43,"answers":["CAT"]}
-            state.reference = frame
+            state.reference = np.asarray(frame)
         else:
             stop.set()
         return True,False,frame
 
+    counter=Mock(return_value=None)
     hints=Mock(return_value=(False,False))
     button=Mock(return_value=None)
     completion=Mock(return_value=None)
     with patch.multiple(
         runner,Hotkeys=Mock(return_value=hotkeys),DIAGNOSTICS=tmp_path/"diagnostics",
         load_answer_bank=Mock(return_value=[]),detect_circled_close=Mock(return_value=None),
-        special_screen_hints=hints,word_drop_count=Mock(return_value=None),
-        completion_level=completion,detect_level_button=button,pil_to_bgr=Mock(return_value=frame),
+        special_screen_hints=hints,word_drop_count=counter,
+        completion_level=completion,detect_level_button=button,pil_to_bgr=Mock(return_value=np.asarray(frame)),
         same_identity=Mock(return_value=True),play_bank_first=bank_first,
         wait_for_recovery=Mock(return_value=None),
     ):
         runner.run_interactive(native,args,stop)
     assert len(calls) == 2
-    hints.assert_called_once()
+    # The cheap entrance hint must run even on a retained wheel, but
+    # expensive Word Drop counter OCR belongs only to the initial frame.
+    assert hints.call_count == 2
+    counter.assert_called_once()
     completion.assert_called_once()
     button.assert_called_once()
 

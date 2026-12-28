@@ -23,7 +23,7 @@ def home_image():
 
 def test_detects_numbered_capsule(monkeypatch):
     monkeypatch.setattr(level_button, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
-    monkeypatch.setattr(level_button.pytesseract, "image_to_string", lambda *a, **k: "LEVEL17\n")
+    monkeypatch.setattr(level_button, "_ocr", lambda *a, **k: "LEVEL17")
     result = level_button.detect_level_button(home_image())
     assert result is not None
     assert result.level == 17
@@ -33,7 +33,7 @@ def test_detects_numbered_capsule(monkeypatch):
 
 def test_rejects_other_capsule_labels(monkeypatch):
     monkeypatch.setattr(level_button, "resolve_tesseract_cmd", lambda *a, **k: "tesseract")
-    monkeypatch.setattr(level_button.pytesseract, "image_to_string", lambda *a, **k: "LEVEL")
+    monkeypatch.setattr(level_button, "_ocr", lambda *a, **k: "LEVEL")
     assert level_button.detect_level_button(home_image()) is None
 
 
@@ -76,7 +76,7 @@ def test_completion_requires_both_labels():
     pixels[1235:1260:5, 260:460] = 255
     frame = Image.fromarray(pixels)
     with patch.object(runner, "resolve_tesseract_cmd", return_value="tesseract"), \
-         patch.object(runner.pytesseract, "image_to_string",
+         patch.object(runner, "read_navigation_pixels",
                       side_effect=["TAP TO SKIP", "LEVEL 17\nCOMPLETE",
                                    "TAP TO SKIP", "LEVEL 17", "CONTINUE"]):
         assert runner.completion_level(frame) == 17
@@ -90,7 +90,7 @@ def test_skip_once_and_require_sequential_level():
     native = Mock()
     frame = Image.new("RGB", (720, 1561))
     native.capture.return_value = frame
-    with patch.object(runner, "completion_level", side_effect=[17, None]), \
+    with patch.object(runner, "_verified_skip", side_effect=[(17,(360,1249)), None]), \
          patch.object(runner, "pil_to_bgr", return_value=None), \
          patch.object(runner, "detect_level_button", side_effect=[
              level_button.LevelButton(18, (180, 1100, 360, 90)),
@@ -127,12 +127,12 @@ def test_decorated_home_requires_logo_and_level_label(monkeypatch):
                 2.4,(255,255,255),7)
     monkeypatch.setattr(level_button,"button_outlines",lambda image: [])
     monkeypatch.setattr(level_button,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
-    readings = iter(["W RDSCAPES","LEVEL17"])
-    monkeypatch.setattr(level_button.pytesseract,"image_to_string",lambda *a,**k:next(readings))
+    readings = iter(["WRDSCAPES","LEVEL17"])
+    monkeypatch.setattr(level_button,"_ocr",lambda *a,**k:next(readings))
     result = level_button.detect_level_button(image)
     assert result is not None and result.level == 17
     assert abs(result.center[1]-1141) < 15
-    monkeypatch.setattr(level_button.pytesseract,"image_to_string",lambda *a,**k:"SOMETHING ELSE")
+    monkeypatch.setattr(level_button,"_ocr",lambda *a,**k:"SOMETHING ELSE")
     assert level_button.detect_level_button(image) is None
 
 
@@ -154,8 +154,9 @@ def reward_image():
 def test_collect_requires_numbered_completion(monkeypatch):
     frame = reward_image()
     monkeypatch.setattr(runner,"resolve_tesseract_cmd",lambda *a,**k:"tesseract")
-    labels = iter(["COLLECT","LEVEL 32\\nCOMPLETE".replace("\\n","\n")])
-    monkeypatch.setattr(runner.pytesseract,"image_to_string",lambda *a,**k:next(labels))
+    from wordscaper.vision import results
+    labels = iter(["COLLECT","LEVEL32COMPLETE"])
+    monkeypatch.setattr(results,"_ocr",lambda *a,**k:next(labels,""))
     level,center = runner.collect_completion(frame)
     assert level == 32
     assert abs(center[0]-360)<=2 and abs(center[1]-1167)<=2

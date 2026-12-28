@@ -1599,6 +1599,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         previous_attempt_wheel=geometry_history.wheel,
                     )
                     if handled or progressed or frame is not probe_frame:
+                        if bank_first_state.level is not None and bank_first_state.entry is not None:
+                            opened_level_hint = bank_first_state.level
                         retain_solver_history(bank_first_state)
                     made_progress = made_progress or progressed
                     if handled:
@@ -1759,6 +1761,23 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     # Use an independently verified wheel or wait for a fresh
                     # screen; never submit a solution calculated with bad glyphs.
                     catalog_level=opened_level_hint or report.get("level")
+                    if (bank_first_enabled and opened_level_hint is not None
+                            and valid_wheel_ring([g.center for g in wheel], observation.image.shape)
+                            and not exact_catalog_entry(entries, catalog_level, wheel)):
+                        heading = observation.read("level", lambda: detect_level(
+                            observation.image, tesseract_cmd=args.tesseract_cmd))
+                        if heading is not None and exact_catalog_entry(entries, heading, wheel):
+                            print(f"Recovery: corrected LEVEL {catalog_level} to {heading} from heading and wheel.", flush=True)
+                            opened_level_hint = heading
+                            bank_first_state.reset()
+                            wheel_recovery_state.reset()
+                            geometry_history.reset()
+                            active_signature = active_answer_bank = None
+                            active_completed_words.clear()
+                            verified_words.clear()
+                            attempted_words.clear()
+                            level_complete = True
+                            break
                     if (bank_first_enabled and catalog_level is not None
                             and entries_for_level(entries,catalog_level)):
                         catalog_entry=exact_catalog_entry(entries,catalog_level,wheel)

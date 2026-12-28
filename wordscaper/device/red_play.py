@@ -38,6 +38,10 @@ class RedPlayState:
     input_recovery: int = 0
     paths: CatalogPaths = field(default_factory=CatalogPaths, repr=False)
 
+    # A contradictory, independently re-read crossing may reopen a word
+    # once. Keep this separate from attempts across the current board.
+    reopened: set = field(default_factory=set)
+
     def wait(self, frame, reason):
         if self.wait_reason != reason:
             print(f"Red crossword waiting: {reason}.", flush=True)
@@ -60,6 +64,7 @@ class RedPlayState:
         self.attempts.clear()
         self.letter_cache.clear()
         self.confirmed.clear()
+        self.reopened.clear()
         self.observed_completed.clear()
         self.identity=None
         self.wheel=[]
@@ -208,6 +213,27 @@ def _signature(frame,layout):
     return shape,patches
 
 
+def _endgame_retry(state):
+    """Use fresh crossing evidence only on a numbered, exact-wheel board."""
+    scan = state.scan
+    if (scan is None or state.level is None or scan.level != state.level
+            or scan.bank_status != "matched" or not 1 <= len(scan.patterns) <= 3
+            or not state.wheel or wheel_key("".join(g.letter for g in state.wheel)) != scan.letters):
+        return []
+    for choice in scan.primary:
+        word, pattern = choice.word, choice.pattern
+        if (choice.recovery or not choice.blanks or word in state.reopened
+                or word in scan.completed or word not in scan.bank_answers
+                or state.attempts.get(word,0) >= 3 or "_" not in pattern
+                or sum(c.isalpha() for c in pattern) < 2):
+            continue
+        matches = {w for w in scan.bank_answers if len(w) == len(pattern)
+                   and all(c == "_" or c == letter for c,letter in zip(pattern,w))}
+        if matches == {word}:
+            return [choice]
+    return []
+
+
 def _pending(state):
     if state.scan is None:
         return []
@@ -298,6 +324,19 @@ def _bank_scan(state,frame,layout,wheel,lexicon,entries,cmd):
     scan=scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd,
                              letter_cache=state.letter_cache,level=state.level,
                              require_level=state.require_level,**options)
+    if scan.bank_status == "wheel-mismatch" and state.level is not None:
+        # A second independent heading reader must agree with both the
+        # slot geometry and the catalog wheel before replacing an OCR digit.
+        inferred = infer_numbered_level(entries, scan.letters, layout)
+        if inferred is not None and inferred != state.level:
+            from wordscaper.vision.level import detect_level
+            heading = detect_level(np.asarray(frame.convert("RGB"))[:, :, ::-1].copy(), tesseract_cmd=cmd)
+            if heading == inferred:
+                state.level = inferred
+                state.heading_reference = frame
+                state.observed_completed.clear()
+                scan = scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd,
+                    letter_cache=state.letter_cache,level=inferred,require_level=True)
     if scan.bank_status=="matched":
         # The same physically retained board can momentarily lose readable
         # glyphs under a notification. Do not resend words already observed
@@ -368,6 +407,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
               f"slots {', '.join(state.scan.patterns) or 'unreadable'}; "
               f"{len(state.scan.primary)} candidates, {len(state.scan.recovery)} recovery.",flush=True)
     pending=_pending(state)
+    reopened = False
     if not pending and not state.rechecked:
         # A stalled screen needs independent evidence, not another cached OCR
         # pass. Re-read the wheel once, even when the screenshot is unchanged.
@@ -377,6 +417,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         fresh=native.capture()
         if not same_surface(image,to_bgr(fresh),wheel,None):
             return False,fresh
+        if state.heading_reference is not None and not numbered_header_matches(state.heading_reference,fresh):
+            return state.wait(fresh, "heading changed during catalog recheck")
         current,_=refresh_red_layout(fresh,layout)
         if current is None:
             return False,fresh
@@ -400,6 +442,9 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             _read_board_level(state,fresh,current,tesseract_cmd,level_hint,entries,letters)
         state.scan=_bank_scan(state,fresh,current,wheel,lexicon,entries,tesseract_cmd)
         pending=_pending(state)
+        if not pending:
+            pending = _endgame_retry(state)
+            reopened = bool(pending)
     if not pending:
         if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
             if state.scan.bank_status=="unreadable-level":
@@ -439,10 +484,27 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         max(abs(a-b) for a,b in zip(t.center,q.center)) <= 6
         for t in option.blanks for q in blanks)), None)
     if candidate is None:
+        # A retained width/center can drift when the last reward animates.
+        # Refit once from pixels; never swipe an invisible or inferred blank.
+        if (state.scan.bank_status == "matched" and 1 <= len(state.scan.patterns) <= 3
+                and not state.wait_reason):
+            measured = red_layout(fresh, timed=False, tesseract_cmd=tesseract_cmd)
+            if measured is not None and any(not t.filled for t in measured.tiles.values()):
+                known = [t for t in current.tiles.values() if t.filled]
+                overlap = sum(any(q.filled and max(abs(x-y) for x,y in zip(q.center,t.center)) <= 6
+                                  for q in measured.tiles.values()) for t in known)
+                if overlap >= max(3, .85 * len(known)):
+                    state.layout = measured
+                    state.letter_cache.clear()
+                    state.last_signature = None
+                    state.rechecked = False
         return state.wait(fresh, f"no visible target among {len(pending)} choices "
                           f"({len(blanks)} visible blanks)")
     state.wait_reason = None
     state.bank_stall_scans=0
+    if reopened:
+        state.reopened.add(candidate.word)
+        print(f"Endgame: retrying {candidate.word} on independently verified {candidate.pattern}.", flush=True)
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
     bank_label=("[BANK shared]" if state.scan.bank_levels else f"[BANK L{state.level}]") if state.scan.bank_status=="matched" else ""
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
@@ -457,7 +519,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     else:
         path = build_path(candidate.word, wheel)
     final_retry=state.attempts[candidate.word]>=3
-    careful=final_retry or state.input_recovery>0
+    careful=reopened or final_retry or state.input_recovery>0
     options={}
     if careful:
         if final_retry:
@@ -518,12 +580,21 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
         learned=unfamiliar if stable_unfamiliar_fills(previous_unfamiliar,unfamiliar) else {}
         if changed & previous or learned:
-            if preview == "mismatch":
+            if selection.verdict == "mismatch" or preview == "mismatch":
                 state.last_signature=None
                 timing()
                 return False,latest
             if selection.verdict=="match" and not candidate.recovery and state.attempts[candidate.word]==1:
                 state.clean_streak=streak+1
+            # A delayed fill elsewhere is progress, but cannot by itself
+            # prove that the intended crossing was accepted.
+            if (state.scan.bank_status == "matched" and not candidate.recovery
+                    and not targets.intersection((changed & previous) | set(learned))
+                    and selection.verdict != "match"):
+                state.last_signature = None
+                state.board_advanced = True
+                timing()
+                return False, latest
             state.confirmed.add(candidate.word)
             state.input_recovery=0
             # Remember confirmed faces immediately; later animations can no

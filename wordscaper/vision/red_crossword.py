@@ -72,6 +72,10 @@ def _cyan(a, *, overlay=False):
     """
     r,g,b=a.astype(np.int16).transpose(2,0,1)
     cyan=(r<=65)&(g>=125)&(b>=185)&(g-r>=90)&(b-r>=130)&(b-g>=25)&(b-g<=105)
+    # Flake's deeper blue (around 40,123,224) has less green. Retain
+    # the independent square and gutter checks in _cyan_face.
+    cyan |= ((r<=58)&(g>=110)&(b>=200)&(g-r>=70)&(b-r>=145)
+             &(b-g>=80)&(b-g<=120))
     if overlay:
         cyan |= (r<=60)&(g>=105)&(b>=150)&(g-r>=75)&(b-r>=105)&(b-g>=20)&(b-g<=100)
     return cyan

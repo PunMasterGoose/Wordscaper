@@ -85,6 +85,47 @@ def load_answer_bank(path: str | Path | None) -> list[dict]:
     return _read_bank(file_path.resolve(), stat.st_mtime_ns, stat.st_size)
 
 
+# Additional answers from iPhone Lab sessions. Match only the short legacy
+# catalog rows. Updated catalogs and user-authored puzzle records take priority.
+# The old tile count describes the shorter board, so discard it unless measured.
+_IOS_ADDITIONS = {
+    (410, "AHLLRT", 25, 10): (None, "HALT THRALL"),
+    (411, "BBINOR", 31, 13): (None, "RIBBON"),
+    (412, "EIKNRS", 43, 14): (None, "RINSE SINKER"),
+    (413, "ABBERR", 32, 13): (None, "BARBER"),
+    (414, "AGGHSY", 29, 12): (None, "GASH SHAGGY"),
+    (415, "CDEEFT", 20, 7): (None, "DEFECT"),
+    (416, "DEEGRV", 33, 11): (None, "VERGED"),
+    (417, "DIMOPU", 23, 9): (None, "DIP PODIUM"),
+    (418, "DGIRTU", 32, 13): (None, "TURGID"),
+    (419, "GINPPU", 21, 9): (None, "GUN UPPING"),
+    (420, "CEIKRT", 26, 8): (None, "TICKER TRIKE"),
+    (421, "ALLOSW", 29, 11): (None, "SALLOW"),
+    (422, "ADENPX", 36, 15): (None, "EXPAND"),
+    (423, "BDNOOY", 15, 6): (None, "BOND NOBODY"),
+    (424, "CEIOPS", 38, 11): (None, "COPIES"),
+    (425, "DEHRSW", 24, 9): (None, "SHREW SHREWD"),
+    (426, "DGHOOT", 32, 13): (None, "HOTDOG"),
+    (427, "EEHINR", 19, 7): (None, "HEREIN"),
+    (428, "BELOSU", 35, 13): (None, "BLOUSE LOBE"),
+    (429, "ACLLMY", 23, 7): (None, "CALMLY"),
+    (430, "ABEFLL", 41, 14): (45, "BEFALL"),
+    (431, "DEEFLL", 23, 8): (None, "FELLED"),
+    (432, "AILLPR", 36, 15): (None, "PAIR PILLAR"),
+    (433, "ADINPU", 26, 12): (None, "UNPAID"),
+    (434, "ACLORU", 34, 12): (None, "OCULAR"),
+    (435, "EFFLRU", 16, 6): (None, "LURE RUFFLE"),
+    (436, "ADEHLS", 52, 18): (None, "LASHED"),
+    (437, "BBGRUY", 27, 10): (None, "GRUBBY"),
+    (438, "EEFLRY", 32, 13): (None, "FLYER FREELY LEERY"),
+    (439, "CDEKOO", 21, 6): (None, "COKE COOKED"),
+    (440, "EHIKRS", 43, 13): (None, "SHRIEK"),
+    (441, "BDHIRY", 17, 6): (23, "DRY HYBRID"),
+    (442, "CEIORT", 43, 16): (None, "EROTIC"),
+    (443, "AELSYZ", 24, 10): (28, "SLEAZY"),
+}
+
+
 @lru_cache(maxsize=4)
 def _read_bank(file_path, modified, size):
     """Cache the parsed catalog until a pull changes its timestamp or size."""
@@ -95,6 +136,10 @@ def _read_bank(file_path, modified, size):
     entries = [item for item in puzzles if isinstance(item, dict)]
     for level, pack, wheel, count, words in payload.get("catalog", []):
         answers = words.split()
+        correction = _IOS_ADDITIONS.get((level, wheel, count, len(answers)))
+        if correction and set(answers).isdisjoint(correction[1].split()):
+            count, extra = correction
+            answers.extend(extra.split())
         entries.append({
             "id": f"catalog-{level}-{wheel.lower()}",
             "level": level, "pack": pack, "wheel": wheel,

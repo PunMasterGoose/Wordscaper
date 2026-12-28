@@ -356,7 +356,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         # must still independently agree with the catalog.
         level = opened_level if opened_level is not None else heading_level
         layout = observed_layout
-        if level is not None and not entries_for_level(entries, level):
+        if opened_level is None and level is not None and not entries_for_level(entries, level):
             return False,False,frame
         wheel = (observed_wheel if observed_wheel is not None else
                  observe("wheel.strict", lambda: detect_wheel_letters(
@@ -387,6 +387,16 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             level = entry["level"]
         else:
             entry = exact_catalog_entry(entries,level,wheel)
+            if entry is None and opened_level is not None:
+                # A misread home digit (439 read as 432) otherwise poisons
+                # every subsequent rescan. Require live heading AND exact ring.
+                heading_level = observe("level", lambda: detect_level(
+                    reference, tesseract_cmd=tesseract_cmd))
+                entry = exact_catalog_entry(entries, heading_level, wheel)
+                if entry is not None:
+                    print(f"Catalog: corrected LEVEL {level} to {heading_level} from heading and wheel.", flush=True)
+                    level = heading_level
+                    previously_confirmed, previously_attempted = (), None
             if entry is None:
                 return False,False,frame
         if state.level == level and state.wheel:
