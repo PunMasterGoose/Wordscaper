@@ -194,9 +194,16 @@ def level_screen_geometry_hint(image):
 def _home_logo(image,cmd):
     if not cmd or not _logo_shape(image):
         return False
-    mask,_,_=_logo_mask(image)
+    mask,h,_=_logo_mask(image)
     # The O can be a colored sun, absent in the white glyph mask.
-    return _ocr(mask>0,cmd,psm=7) in {"WORDSCAPES","WRDSCAPES","W0RDSCAPES"}
+    labels={"WORDSCAPES","WRDSCAPES","W0RDSCAPES"}
+    # The seasonal badge and background highlights can overlap the wide
+    # logo crop. Try the title line alone before the full-height fallback.
+    top=round(.16*h)-round(.13*h)
+    bottom=round(.213*h)-round(.13*h)
+    if _ocr(mask[top:bottom]>0,cmd,psm=7) in labels:
+        return True
+    return _ocr(mask>0,cmd,psm=7) in labels
 
 
 def _decorated_button(image, cmd, logo_confirmed):
