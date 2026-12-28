@@ -336,6 +336,14 @@ def _light_edge_boxes(frame):
 
 
 def _dark_face(a,x,y,size):
+    """Allow one pixel of width jitter when sampling the narrow gutter."""
+    if _dark_face_at_size(a,x,y,size):
+        return True
+    return (size >= 40 and round(size*.54) != round((size-1)*.54)
+            and _dark_face_at_size(a,x,y,size-1))
+
+
+def _dark_face_at_size(a,x,y,size):
     """Recognize a dark translucent square by local contrast, not scenery hue.
 
     Dark faces and pale faces are opposite polarities. Reward art may cover
