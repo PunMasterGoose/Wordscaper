@@ -240,6 +240,24 @@ def _decorated_button(image, cmd, logo_confirmed):
     return matches[0] if len(matches)==1 else None
 
 
+def _exclude_detached_rim(mask):
+    """Exclude narrow edge fragments separated from the label by a wide gap."""
+    height, width = mask.shape
+    left, right = 0, width
+    for reverse, side in ((False, mask), (True, mask[:, ::-1])):
+        columns = np.flatnonzero(side.any(axis=0))
+        if not len(columns) or columns[0] != 0:
+            continue
+        gaps = np.flatnonzero(np.diff(columns) > .7 * height)
+        if len(gaps) and columns[gaps[0]] + 1 <= .14 * height:
+            cut = int(columns[gaps[0]]) + 1
+            if reverse:
+                right = width - cut
+            else:
+                left = cut
+    return mask[:, left:right]
+
+
 def _read_label(image, box, cmd, *, sparkles=False):
     x,y,w,h=box
     px,py=round(w*.08),round(h*.18)
@@ -301,6 +319,8 @@ def _read_label(image, box, cmd, *, sparkles=False):
                     mask[:,l:r]=False
         if not .012<=float(mask.mean())<=.65:
             continue
+        if not sparkles:
+            mask = _exclude_detached_rim(mask)
         value=_ocr(mask,cmd,psm=7)
         # A detached glint may be read as terminal punctuation. Only
         # trim non-alphanumeric marks; never repair a missing/uncertain
