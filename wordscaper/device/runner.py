@@ -417,7 +417,7 @@ def save_swipe_path(image, word: str, points, output: Path) -> None:
     cv2.imwrite(str(output), canvas)
 
 
-def _skip_prompt_level(frame, tesseract_cmd=None):
+def _skip_prompt_level(frame, tesseract_cmd=None, band=(.777, .824)):
     """Require both the numbered completion heading and the skip prompt."""
     w, h = frame.size
     if w >= h:
@@ -427,7 +427,7 @@ def _skip_prompt_level(frame, tesseract_cmd=None):
         crop = frame.crop((int(w*left), int(h*top), int(w*right), int(h*bottom)))
         return np.asarray(crop.convert("RGB")).min(axis=2) > 210
 
-    prompt = white_text(.30, .777, .70, .824)
+    prompt = white_text(.30, band[0], .70, band[1])
     if not .02 < prompt.mean() < .16:
         return None
     # Completion banners have appeared at both upper and central heights.
@@ -454,12 +454,23 @@ def _skip_prompt_level(frame, tesseract_cmd=None):
     return None
 
 
+def _verified_skip(frame, cmd):
+    # The compact seasonal layout puts the prompt above its usual band.
+    # Keep the contact inside the same band that produced the exact text.
+    for band in ((.777, .824), (.745, .787)):
+        level = _skip_prompt_level(frame, cmd, band)
+        if level is not None:
+            return level, (frame.width // 2, round(frame.height * sum(band) / 2))
+    return None
+
+
 @trace_navigation("numbered completion")
 def completion_level(frame, tesseract_cmd=None):
     reward = collect_completion(frame,tesseract_cmd)
     if reward is not None:
         return reward[0]
-    return _skip_prompt_level(frame,tesseract_cmd)
+    prompt = _verified_skip(frame, tesseract_cmd)
+    return prompt[0] if prompt else None
 
 
 def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=None, perpetual=False):
@@ -488,11 +499,11 @@ def skip_completion(native, level, *, guard, tesseract_cmd=None, popup_retry=Non
         native.tap(current,reward[1])
         collected = True
         print(f"Level {level} complete. Collected level reward.",flush=True)
-    elif _skip_prompt_level(current,tesseract_cmd) == level:
+    elif (prompt := _verified_skip(current, tesseract_cmd)) and prompt[0] == level:
         # Never use the skip coordinate merely because a reward heading
         # was detected. The exact TAP TO SKIP prompt must be present.
         guard()
-        native.tap(current, (current.width // 2, round(current.height * .80)))
+        native.tap(current, prompt[1])
         print(f"Level {level} complete. Skipped the results animation.", flush=True)
     deadline = time.monotonic() + 8
     check_popup = time.monotonic() + 2.0
@@ -821,6 +832,28 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     recovery_streak = 0
     attempted_words = {}
 
+    def advance_results(finished):
+        nonlocal opened_level_hint, active_signature, active_answer_bank
+        nonlocal expected_next, transition_confirmed, transition_since, made_progress, quick_until
+        wheel_recovery_state.reset()
+        geometry_history.reset()
+        opened_level_hint = None
+        active_signature = active_answer_bank = None
+        active_completed_words.clear()
+        verified_words.clear()
+        expected_next = finished + 1
+        transition_confirmed = True
+        transition_since = time.monotonic()
+        made_progress = True
+        frame = skip_completion(
+            native, finished, guard=lambda: hotkeys.guard(stop), perpetual=perpetual,
+            tesseract_cmd=args.tesseract_cmd,popup_retry=popup_retry,
+        )
+        quick_until = time.monotonic() + 1.25
+        if frame is not None and args.max_words != 0:
+            print(f"Press F12 to open LEVEL {finished + 1}.", flush=True)
+        return frame
+
     def retain_solver_history(state):
         geometry_history.merge(state.reference,state.wheel,state.anchors,
                                state.confirmed,state.attempts,_same_play_surface)
@@ -1036,6 +1069,24 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 wait_for_recovery(.35,lambda:hotkeys.guard(stop))
                             else:
                                 print("Word Drop entrance confirmation obscured; retrying.",flush=True)
+                        level_complete = True
+                        break
+                # A completed event may still have board-like animation or
+                # capsule outlines. Check its exact numbered result before
+                # grid reconstruction, generic popup OCR or a wheel reread.
+                # Modal, bonus and visible home controls keep priority.
+                if (perpetual and attempt == 0 and early_event is None
+                        and prior_button is None and not drop_session.active
+                        and not any(special_hints) and not verified_regular
+                        and red_state.level is not None and red_state.layout is not None
+                        and (red_state.idle_scans or all(
+                            t.filled for t in red_state.layout.tiles.values()))):
+                    result = observation.read("completion", lambda: completion_level(
+                        frame, args.tesseract_cmd))
+                    if result == red_state.level:
+                        red_state.reset()
+                        red_missing_scans = 0
+                        frame = advance_results(result)
                         level_complete = True
                         break
                 # A numbered LEVEL button is affirmative navigation evidence.
@@ -1620,23 +1671,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         made_progress = level_complete = True
                         break
                 if finished is not None:
-                    wheel_recovery_state.reset()
-                    geometry_history.reset()
-                    opened_level_hint = None
-                    active_signature = active_answer_bank = None
-                    active_completed_words.clear()
-                    verified_words.clear()
-                    expected_next = finished + 1
-                    transition_confirmed = True
-                    transition_since = time.monotonic()
-                    made_progress = True
-                    frame = skip_completion(
-                        native, finished, guard=lambda: hotkeys.guard(stop), perpetual=perpetual,
-                        tesseract_cmd=args.tesseract_cmd,popup_retry=popup_retry,
-                    )
-                    quick_until = time.monotonic() + 1.25
-                    if frame is not None and args.max_words != 0:
-                        print(f"Press F12 to open LEVEL {finished + 1}.", flush=True)
+                    frame = advance_results(finished)
                     level_complete = True
                     break
                 elif attempt == 0 and automatic_rescan and not verified_regular:

@@ -1357,10 +1357,18 @@ def red_filled(frame,tile):
     return _red(patch).mean()>=.48 or ((_yellow(patch)|_violet(patch)|_cyan(patch)).mean()>=.35 and _red_face(np.asarray(frame.convert("RGB")),x,y,tile.width))
 
 
-def red_filled_centers(frame,tiles,*,violet=False):
-    # Convert the full native image once, rather than once for each yellow
-    # face during a live verification poll.
-    a=np.asarray(frame.convert("RGB"))
-    if violet:
-        return {t.center for t in tiles if _red_face(a,*t.center,t.width,palette=_violet)}
-    return {t.center for t in tiles if _filled_at(a,t)}
+def red_filled_centers(frame,tiles,*,violet=False,focus=None):
+    """Check predicted blanks first, retaining full coverage on a miss."""
+    a = np.asarray(frame if frame.mode == "RGB" else frame.convert("RGB"))
+
+    def filled(t):
+        if violet:
+            return _red_face(a, *t.center, t.width, palette=_violet)
+        return _filled_at(a, t)
+
+    if focus:
+        hits = {t.center for t in tiles if t.center in focus and filled(t)}
+        if hits:
+            return hits
+        return {t.center for t in tiles if t.center not in focus and filled(t)}
+    return {t.center for t in tiles if filled(t)}

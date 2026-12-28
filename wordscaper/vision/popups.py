@@ -125,29 +125,32 @@ def detect_circled_close(frame):
     # Tolerate antialiasing and video compression on the thin circular rim.
     near = np.asarray(Image.fromarray(light.astype("uint8") * 255)
                       .filter(ImageFilter.MaxFilter(3))) > 0
-    cy, cx = np.nonzero(light)
     best = []
     for radius in range(10, 47):
-        valid = ((cx >= radius + 1) & (cx < width - radius - 1)
-                 & (cy >= radius + 1) & (cy < height - radius - 1))
-        x, y = cx[valid], cy[valid]
-        if not len(x):
-            continue
+        # Test the same four cardinal gaps and diagonals on contiguous
+        # slices. Only surviving centers need coordinate arrays and rim tests.
+        pad = radius + 1
+        if 2 * pad >= min(height, width):
+            break
+        def shifted(mask, dx, dy):
+            return mask[pad+dy:height-pad+dy, pad+dx:width-pad+dx]
 
-        # The two diagonals reach about halfway from the center to the rim
-        # in each axis. The four cardinal sectors must be empty.
-        for fraction in (.29, .44):
-            d = max(2, round(radius * fraction))
-            keep = (near[y-d, x-d] & near[y-d, x+d]
-                    & near[y+d, x-d] & near[y+d, x+d])
-            x, y = x[keep], y[keep]
+        keep = shifted(light, 0, 0).copy()
         for fraction in (.46, .70):
             d = max(3, round(radius * fraction))
-            keep = ~(light[y-d, x] | light[y+d, x]
-                     | light[y, x-d] | light[y, x+d])
-            x, y = x[keep], y[keep]
+            keep &= ~(shifted(light, d, 0) | shifted(light, -d, 0)
+                      | shifted(light, 0, d) | shifted(light, 0, -d))
+        for fraction in (.29, .44):
+            d = max(2, round(radius * fraction))
+            for dx, dy in ((-d,-d), (d,-d), (-d,d), (d,d)):
+                keep &= shifted(near, dx, dy)
+        if not keep.any():
+            continue
+        y, x = np.nonzero(keep)
         if not len(x):
             continue
+        x += pad
+        y += pad
 
         # Any accepted 24-point rim has at most ONE missing near sample.
         # Test eight of those same points first; failing two is a provably

@@ -4,6 +4,7 @@ from dataclasses import dataclass,field,replace
 import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
+from wordscaper.device.catalog_paths import CatalogPaths
 from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills, shared_numbered_catalog
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
@@ -35,6 +36,7 @@ class RedPlayState:
     bank_stall_scans: int = 0
     idle_scans: int = 0
     input_recovery: int = 0
+    paths: CatalogPaths = field(default_factory=CatalogPaths, repr=False)
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -54,6 +56,7 @@ class RedPlayState:
         self.input_recovery=0
         self.board_advanced=False
         self.clean_streak=0
+        self.paths = CatalogPaths()
         self.attempts.clear()
         self.letter_cache.clear()
         self.confirmed.clear()
@@ -448,7 +451,11 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     state.last_candidate_sent=True
     streak,state.clean_streak=state.clean_streak,0
     swipe_start=time.perf_counter()
-    path=build_path(candidate.word,wheel)
+    if state.scan.bank_status == "matched":
+        state.paths.prepare(state.level, wheel, state.scan.bank_answers, build_path)
+        path = state.paths.take(candidate.word, wheel, build_path)
+    else:
+        path = build_path(candidate.word, wheel)
     final_retry=state.attempts[candidate.word]>=3
     careful=final_retry or state.input_recovery>0
     options={}
@@ -480,6 +487,9 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     previous_unfamiliar={}
     learn_color=state.catalog_shape_verified() and candidate.word in state.scan.bank_answers
     violet=violet_surface(fresh,current)
+    # Only use measured, currently blank centers, never a predicted crossing.
+    targets = {t.center for t in candidate.blanks}
+    focus = targets if learn_color and not candidate.recovery else None
     while time.monotonic()<deadline:
         guard()
         next_frame=native.capture_fresh(latest,timeout=.25)
@@ -495,7 +505,9 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             late_preview_grace=True
         # A word may fill a different slot than OCR predicted. Only accept
         # stable new crimson faces at previously pale physical tile centers.
-        changed=red_filled_centers(latest,blanks,violet=violet)
+        # Check the expected slot first. A different slot can accept the
+        # same letters, so fall back to the remaining blanks on a miss.
+        changed = red_filled_centers(latest, blanks, violet=violet, focus=focus)
         # A previously unseen theme may only be learned from a catalog-
         # matched board, exact selection and stable full-slot change.
         unfamiliar={}

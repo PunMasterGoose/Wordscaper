@@ -213,7 +213,10 @@ class NativeIOS(_TransportNativeIOS):
                         Path("diagnostics").mkdir(exist_ok=True)
                         latest.crop(preview.box).save("diagnostics/last_preview.png")
             # Begin polling sooner only with a readable full selection.
-            settle = (.025 if verdict == "match" else .08) if fast else .18
+            # With a live stream and a complete selection the verifier
+            # can poll immediately. Keep settling for slow and uncertain input.
+            immediate = fast and verdict == "match" and frame.info.get("native_frame_id") is not None
+            settle = 0 if immediate else ((.025 if verdict == "match" else .08) if fast else .18)
             time.sleep(max(0, settle-(time.monotonic()-released)) if preview else settle)
             return verdict
 

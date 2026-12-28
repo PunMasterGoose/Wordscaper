@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from wordscaper.device.native_ios import PreviewCheck
+from wordscaper.device.catalog_paths import CatalogPaths
 
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.red_crossword import red_boxes, red_layout, _filled_color, catalog_light_layout, infer_light_catalog_level
@@ -455,6 +456,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     progress = False
     latest = frame
     clean_streak = 0
+    paths = CatalogPaths()
     for word in pending:
         word_start = time.perf_counter()
         guard()
@@ -482,8 +484,10 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         state.attempted.add(word)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Bank-first submitting {word}.",flush=True)
+        if not paths.key:
+            paths.prepare(level, wheel, pending, build_path)
         swipe_start = time.perf_counter()
-        preview = native.swipe_points(before,build_path(word,wheel),guard=guard,
+        preview = native.swipe_points(before,paths.take(word, wheel, build_path),guard=guard,
                             target=word, wheel=wheel, accelerate=clean_streak >= 2,
                             fast=state.attempts[word] == 1)
         selection = PreviewCheck(native, word, preview)
@@ -499,7 +503,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             guard()
             fresh = native.capture_fresh(latest,timeout=.30)
             if fresh is None:
-                time.sleep(.04)
+                # capture_fresh already waited for a new frame.
                 continue
             latest = fresh
             selection.observe(fresh)
@@ -558,7 +562,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             # Never reuse coordinates after an unrecognized transition.
             if not same_identity(state,reference,to_bgr(latest),same_surface):
                 return True,progress,latest
-        time.sleep(.04 if accepted else .12)
+        if not accepted:
+            time.sleep(.12)
     state.exhausted = not bool(state.pending())
     unresolved = words - state.confirmed
     if unresolved and all(state.attempts.get(w,0) >= 1 for w in unresolved):
