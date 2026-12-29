@@ -240,6 +240,9 @@ class NumberedQueue:
                        self.previous_word.startswith(text) and not word.startswith(text))
             control.sent(word, check.verdict, path, time.monotonic()-started, delayed)
             if check.verdict=="mismatch":
+                control.failure("preview mismatch",latest,target=word,delayed=delayed,
+                                previous_word=self.previous_word)
+            if check.verdict=="mismatch":
                 # Both stale previews and actual errors require live evidence
                 # before continuing. Never infer acceptance from a prefix.
                 self.delayed_after = latest.info.get("native_frame_id")

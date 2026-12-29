@@ -132,3 +132,13 @@ def note_ocr(*, cached):
             monitor.ocr_hits += 1
         else:
             monitor.ocr_calls += 1
+
+
+def failure_timings():
+    """Snapshot the running detector without reading files or raw OCR text."""
+    monitor = _monitor.get()
+    if monitor is None:
+        return {}
+    return dict(scan_seconds=round(time.monotonic()-monitor.started,3),
+                ocr_launches=monitor.ocr_calls,ocr_cache_hits=monitor.ocr_hits,
+                recent_phases=list(monitor.history))

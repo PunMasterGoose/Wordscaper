@@ -52,7 +52,7 @@ One launcher invocation creates a single rolling recording under
 recording. Exit with Esc to finalize the ZIP. The existing frame count and
 128 MiB image budget apply across all reconnects. Earlier folders are untouched.
 
-To publish only a small text summary to a folder you already sync, create a
+To publish the summary and failure diagnostics to a folder you already sync, create a
 dedicated folder and set the following variable in PowerShell with its real path.
 Restart the launcher after setting it.
 
@@ -66,6 +66,37 @@ attempts, unresolved answers, recovery and performance metrics. It excludes
 screenshots, console logs and device identifiers. Folder synchronization and
 access permissions are managed separately. Remove the setting by replacing
 the path with `$null`. Restart PowerShell for changed settings to take effect.
+
+### Failure evidence
+
+With the report folder configured, perpetual 2.0 play automatically writes
+up to three rotating `Wordscaper-failure-1.txt` through
+`Wordscaper-failure-3.txt` files and up to three cropped JPEGs. Each text file
+contains JSON. Use the timestamp to find the newest incident, and only pair it
+with the image named in its `image` field. Check `image_sha256` if synchronization
+may still be in progress. A slot can contain an older JPEG when the new report
+has no image.
+
+The first eligible watchdog stage is 20 seconds. A preview mismatch, conflicting
+board, blocked entrance, startup recognition failure, exception or reconnect can
+also trigger a report. Reports include the last 100 structured events, word
+attempts, frame timing and available OCR and solver evidence. Raw console text,
+traceback messages and ZIPs stay local. An independent worker limits image
+attempts to one per 30 seconds and skips excess requests when busy. It uses
+the existing frame and never sends input. An image is saved only on positive
+game recognition and omits the top 13% and bottom 6%. Recognition and cropping
+cannot guarantee that overlays are absent. Use a private destination.
+
+To keep logs without new screenshots, set `WORDSCAPER_FAILURE_IMAGES` to
+`0`. To return to the original summary alone, set `WORDSCAPER_FAILURE_REPORTS`
+to `0`. For example, to disable pictures for one run in PowerShell, use
+
+```powershell
+$env:WORDSCAPER_FAILURE_IMAGES = "0"
+.\Start_Wordscaper_2.bat
+```
+
+Changing these settings leaves previously synced files in place.
 
 ## Validation and rollback
 

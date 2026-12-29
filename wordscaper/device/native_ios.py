@@ -395,6 +395,8 @@ async def run_session(args):
                         if recognized:
                             print(f"AutoLaunch: verified {recognized}.", flush=True)
                         else:
+                            if control:
+                                control.failure("startup screen unconfirmed",frame)
                             print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
                                   "open Wordscapes and press F12 when ready.", flush=True)
                     args._perpetual_active = startup.finish_launch(bool(recognized), was_playing)
@@ -455,6 +457,12 @@ def _run_connections(args):
         from .supervisor import Supervisor, History
         directory = Path("diagnostics")/"wordscaper"
         control = args._control = Supervisor(History(directory))
+        folder = os.getenv("WORDSCAPER_REPORT_DIR")
+        if folder and os.getenv("WORDSCAPER_FAILURE_REPORTS","1") != "0":
+            from .failure_reports import FailureReports
+            control.failures = FailureReports(folder,getattr(args,"tesseract_cmd",None))
+            mode = "logs and cropped game images" if control.failures.images else "logs only"
+            print(f"Failure reports enabled ({mode}) in {folder}",flush=True)
         print(f"Wordscaper Live: {(directory/'live.html').resolve()}",flush=True)
     try:
         while True:
@@ -480,6 +488,7 @@ def _run_connections(args):
                 reconnecting = True
                 if control:
                     control.log("reconnect",type(exc).__name__)
+                    control.failure("native reconnect",error_type=type(exc).__name__)
                 print(
                     f"Native session interrupted: {exc}. Reconnecting in 5s "
                     "(play state preserved; F12 resumes if paused; Esc exits).",
@@ -502,3 +511,5 @@ def _run_connections(args):
             from .supervisor import Phase
             control.enter(Phase.STOP)
             control.history.close()
+            if control.failures is not None:
+                control.failures.close()

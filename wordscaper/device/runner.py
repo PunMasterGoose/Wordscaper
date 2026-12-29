@@ -2567,8 +2567,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 )
 
         except ConflictingBoard:
+            if control:
+                control.failure("conflicting board",frame,opened_hint=opened_level_hint)
             print("Screen conflicts with active level. Waiting for fresh evidence.",flush=True)
         except EntranceBlocked:
+            control.failure("entrance blocked",frame,button_level=session.stalled_entrance)
             control.enter(Phase.WATCH)
             print("Entrance still blocked. Monitoring for a screen change.",flush=True)
         except PauseRequested:
@@ -2589,6 +2592,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             running = False
             raise
         except Exception as exc:
+            if control:
+                control.failure("analysis exception",frame,error_type=type(exc).__name__,
+                                functions=[f.name for f in traceback.extract_tb(exc.__traceback__)[-6:]])
             print(f"Puzzle analysis stopped safely: {exc}", flush=True)
             DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
             try:
@@ -2613,6 +2619,15 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     control.progress()
                 if control and control.phase == Phase.WATCH:
                     stage = 0
+                if control and stage >= 20 and control.failures is not None:
+                    control.failure(f"stall {stage}",frame,idle_seconds=round(elapsed,2),
+                                    recovery_target=stage,opened_hint=opened_level_hint,
+                                    expected_next=expected_next,queue_level=numbered.level,
+                                    queue_misses=numbered.misses,queue_deferred=numbered.deferred,
+                                    previous_word=numbered.previous_word,
+                                    bank_fallback=bank_first_state.fallback_reason,
+                                    word_drop_active=drop_session.active,word_drop_left=drop_session.count,
+                                    crossword=red_state.diagnostics())
                 if stage >= 90:
                     stall_snapshot = red_state.diagnostics()
                 if stage:

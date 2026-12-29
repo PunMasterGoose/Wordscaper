@@ -127,6 +127,7 @@ class History:
 class Supervisor:
     def __init__(self, history, clock=time.monotonic):
         self.history, self.clock = history, clock
+        self.failures = None
         self.run = str(time.time_ns())
         self.start = self.activity = self.board_start = clock()
         self.last_display = -100
@@ -142,7 +143,19 @@ class Supervisor:
         self.launch = False
         self.enter(Phase.PAUSED)
 
+    def failure(self, reason, frame=None, **details):
+        if self.failures is None:
+            return
+        try:
+            from wordscaper.vision.navigation_diagnostics import failure_timings
+            details["navigation"] = failure_timings()
+            self.failures.submit(reason,self,frame,details)
+        except Exception as exc:
+            print(f"Failure report unavailable ({type(exc).__name__}).",flush=True)
+
     def log(self, kind="", payload=None):
+        if self.failures is not None:
+            self.failures.note(self.level,kind,payload)
         now = self.clock()
         metrics = None
         if now-self.last_display >= 1 or kind in ("state","clear","stall"):
