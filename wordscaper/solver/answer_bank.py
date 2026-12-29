@@ -126,6 +126,10 @@ _IOS_ADDITIONS = {
     (444, "ABCEHL", 35, 11): (None, "BLEACH CABLE"),
     (445, "AFNNOT", 24, 11): (None, "NONFAT"),
     (446, "DDEEGR", 25, 8): (33, "DREDGE GREED"),
+    (447, "IKNNSY", 21, 9): (None, "SKIN SKINNY"),
+    (448, "EFILLT", 54, 19): (None, "FILLET"),
+    (449, "ABDDEE", 22, 9): (26, "BEADED"),
+    (450, "CEEPRY", 24, 9): (33, "CREPE CREEPY"),
 }
 
 

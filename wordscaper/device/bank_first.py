@@ -262,6 +262,7 @@ class BankFirstState:
     completed: bool = False
     stalled_scans: int = 0
     fallback_reason: str | None = None
+    session: object = None
 
     def defer_to_geometry(self, reason):
         """Latch geometry mode for this level; a verified new level resets it."""
@@ -456,6 +457,9 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         for word,count in previously_attempted.items():
             if word in words and not set(word) & changed:
                 state.attempts[word] = max(state.attempts.get(word,0),count)
+    record = state.session.board(level, (g.letter for g in wheel), words) if state.session else None
+    if record:
+        record.restore(state.attempts, state.confirmed)
     pending = state.pending()
     if not pending:
         state.exhausted = True
@@ -467,7 +471,11 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
     latest = frame
     clean_streak = 0
     paths = CatalogPaths()
-    for word in pending:
+    for index, word in enumerate(pending):
+        # Re-enter the screen router every four catalog inputs. This also
+        # prevents one long round from starving navigation and the watchdog.
+        if record and index >= (1 if state.session.stage >= 20 else 4):
+            return True,progress,latest
         word_start = time.perf_counter()
         guard()
         # Animations can temporarily hide glyphs between accepted words.
@@ -497,12 +505,19 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         if not paths.key:
             paths.prepare(level, wheel, pending, build_path)
         swipe_start = time.perf_counter()
-        preview = native.swipe_points(before,paths.take(word, wheel, build_path),guard=guard,
-                            target=word, wheel=wheel, accelerate=clean_streak >= 2,
-                            fast=state.attempts[word] == 1)
+        precision = state.attempts[word] > 1 or bool(record and (
+            state.session.stage >= 20 or len(words-state.confirmed) <= 1))
+        options = dict(start_hold=.24, waypoint_hold=.10, end_hold=.28) if precision and record else {}
+        preview = native.swipe_points(before, paths.take(word, wheel, build_path), guard=guard,
+                            target=word, wheel=wheel, accelerate=clean_streak>=2 and not precision,
+                            fast=not precision, **options)
+        if record:
+            record.sent(word, state.attempts[word], preview)
         selection = PreviewCheck(native, word, preview)
         verify_start = time.perf_counter()
         deadline = time.monotonic()+(2.0 if len(words-state.confirmed) == 1 else 1.4)
+        if precision and record:
+            deadline += .6
         latest = before
         previous = None
         accepted = False
@@ -517,6 +532,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 continue
             latest = fresh
             selection.observe(fresh)
+            if record:
+                record.previews[word] = selection.verdict
             current = to_bgr(fresh)
             # Blank event boards can enter catalog play. Stop the green
             # queue immediately once two frames prove a red grid. The
@@ -556,10 +573,12 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
         clean_streak = clean_streak+1 if accepted and selection.verdict == "match" and state.attempts[word]==1 else 0
         print(f"Word timing {word}: ready {swipe_start-word_start:.2f}s | "
               f"swipe {verify_start-swipe_start:.2f}s | verify {time.perf_counter()-verify_start:.2f}s",flush=True)
-        if preview == "mismatch":
+        if selection.verdict == "mismatch" or preview == "mismatch":
             state.defer_to_geometry("selection differs from target; rereading live crossings")
             return True,progress,latest
         if accepted:
+            if record:
+                record.confirmed.add(word)
             state.confirmed.add(word)
             progress = True
             # Settle against the latest visually confirmed board so several

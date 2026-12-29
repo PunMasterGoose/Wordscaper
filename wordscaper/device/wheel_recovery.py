@@ -92,8 +92,11 @@ class WheelRecoveryState:
     layout: object | None = field(default=None,repr=False)
     consecutive_misses: int = 0
     rechecked: bool = False
+    session: object = None
+    record: object = None
 
     def reset(self):
+        self.record = None
         self.level = None
         self.letters = ""
         self.reference = None
@@ -119,7 +122,7 @@ class WheelRecoveryState:
         # for unconfirmed words. Visible completed strings come last.
         return sorted((w for w in self.ranked
                        if w not in self.confirmed and self.attempts.get(w,0) < 2),
-                      key=lambda w:(w in self.observed,self.attempts.get(w,0)))
+                      key=lambda w:(self.attempts.get(w,0),w in self.observed))
 
     def matches(self,image,same_surface):
         return (not self.completed and self.reference is not None
@@ -180,6 +183,9 @@ class WheelRecoveryState:
                   "waiting without dictionary guesses.",flush=True)
             self.reset()
             return False
+        self.record = self.session.board(self.level, letters, entry["answers"]) if self.session and entry else None
+        if self.record:
+            self.record.restore(self.attempts, self.confirmed)
         self.ranked,self.observed = rank_wheel_candidates(
             letters,layout,entries,lexicon,frequencies,
             bank_answers=entry["answers"] if entry is not None else None)
@@ -272,6 +278,8 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
     reference = to_bgr(frame)
     if not state.matches(reference,same_surface):
         return False,False,frame
+    if state.record:
+        limit = min(limit, 1 if state.session.stage >= 20 else 4)
     pending = state.pending()[:limit]
     if not pending:
         return False,False,frame
@@ -286,9 +294,13 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
         baseline = _anchored_squares(state,image)
         state.attempts[word] = state.attempts.get(word,0)+1
         print(f"Wheel recovery trying {word} ({state.attempts[word]}/2).",flush=True)
+        careful = state.record and (state.attempts[word]>1 or state.session.stage>=20)
+        options = dict(start_hold=.24, waypoint_hold=.10, end_hold=.28) if careful else {}
         preview = native.swipe_points(before,build_path(word,state.wheel),guard=guard,
-                                      target=word,wheel=state.wheel)
-        deadline = time.monotonic()+1.5
+                                      target=word,wheel=state.wheel,**options)
+        if state.record:
+            state.record.sent(word, state.attempts[word], preview)
+        deadline = time.monotonic()+(2.2 if careful else 1.5)
         latest = before
         previous = None
         accepted = False
@@ -332,6 +344,8 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
             state.consecutive_misses += 1
             return True,progress,latest
         if accepted:
+            if state.record:
+                state.record.confirmed.add(word)
             state.confirmed.add(word)
             state.consecutive_misses = 0
             progress = True

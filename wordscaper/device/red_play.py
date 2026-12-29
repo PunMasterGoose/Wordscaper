@@ -5,6 +5,8 @@ import time
 import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.device.catalog_paths import CatalogPaths
+from wordscaper.device.reliability import unique_missing, save_verified
+from wordscaper.vision.red_crossword import RedCandidate, calibrated_fills
 from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills, shared_numbered_catalog
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
@@ -41,6 +43,8 @@ class RedPlayState:
     # A contradictory, independently re-read crossing may reopen a word
     # once. Keep this separate from attempts across the current board.
     reopened: set = field(default_factory=set)
+    session: object = None
+    supplemental_path: object = None
 
     def wait(self, frame, reason):
         if self.wait_reason != reason:
@@ -234,6 +238,32 @@ def _endgame_retry(state):
     return []
 
 
+def _record(state):
+    scan = state.scan
+    if state.session and scan and scan.bank_status == "matched" and scan.level == state.level:
+        record = state.session.board(state.level, scan.letters, scan.bank_answers)
+        if record:
+            record.restore(state.attempts, state.confirmed)
+            state.reopened.update(record.reopened)
+            return record
+
+
+def _missing_candidate(state, record, lexicon):
+    # Only after independent wheel OCR and bank exhaustion. One trial per
+    # puzzle, with one known physical slot and no compatible catalog answer.
+    scan = state.scan
+    if (not record or record.trials or len(scan.patterns) != 1
+            or len(scan.open_tiles) != 1 or not scan.open_tiles[0]):
+        return None
+    pattern = scan.patterns[0]
+    if any(len(w)==len(pattern) and all(a=="_" or a==b for a,b in zip(pattern,w))
+           for w in scan.bank_answers):
+        return None
+    word = unique_missing(lexicon, scan.letters, pattern, set(scan.completed))
+    if word and word not in state.attempts:
+        return RedCandidate(word, scan.open_tiles[0], pattern)
+
+
 def _pending(state):
     if state.scan is None:
         return []
@@ -253,6 +283,10 @@ def _pending(state):
     normal=sorted((c for c in choices if c.word not in finished
                    and state.attempts.get(c.word,0)<(1 if c.recovery else 2)),
                   key=rank)
+    if state.session and state.scan.bank_status == "matched":
+        # No uncertain retry can outrank an untried answer, even when
+        # broken geometry puts that answer in the recovery list.
+        normal.sort(key=lambda c: state.attempts.get(c.word,0))
     if normal or state.scan.bank_status!="matched":
         return normal
     # Final recovery is ONLY for a catalog word with an actual crossing
@@ -406,7 +440,9 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         print(f"Red crossword scan: wheel {letters}; "
               f"slots {', '.join(state.scan.patterns) or 'unreadable'}; "
               f"{len(state.scan.primary)} candidates, {len(state.scan.recovery)} recovery.",flush=True)
+    record = _record(state)
     pending=_pending(state)
+    trial = None
     reopened = False
     if not pending and not state.rechecked:
         # A stalled screen needs independent evidence, not another cached OCR
@@ -424,7 +460,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             return False,fresh
         revised=detect_wheel_letters(to_bgr(fresh),tesseract_cmd=tesseract_cmd,
                                      force_individual=True,require_ring=True)
-        if valid_wheel_ring([g.center for g in revised],image.shape):
+        valid_reread = valid_wheel_ring([g.center for g in revised],image.shape)
+        if valid_reread:
             revised_letters="".join(sorted(g.letter for g in revised))
             if _wheel_order(revised)!=_wheel_order(wheel):
                 print(f"Red crossword: independent wheel reread {letters} -> {revised_letters}.",flush=True)
@@ -441,10 +478,15 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
             _read_board_level(state,fresh,current,tesseract_cmd,level_hint,entries,letters)
         state.scan=_bank_scan(state,fresh,current,wheel,lexicon,entries,tesseract_cmd)
+        record = _record(state)
         pending=_pending(state)
-        if not pending:
+        if not pending and valid_reread:
             pending = _endgame_retry(state)
             reopened = bool(pending)
+            if not pending:
+                trial = _missing_candidate(state, record, lexicon)
+                if trial:
+                    pending = [trial]
     if not pending:
         if state.scan.bank_status in {"wheel-mismatch","ambiguous-level","unreadable-level"}:
             if state.scan.bank_status=="unreadable-level":
@@ -504,9 +546,11 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     state.bank_stall_scans=0
     if reopened:
         state.reopened.add(candidate.word)
+        if record:
+            record.reopened.add(candidate.word)
         print(f"Endgame: retrying {candidate.word} on independently verified {candidate.pattern}.", flush=True)
     state.attempts[candidate.word]=state.attempts.get(candidate.word,0)+1
-    bank_label=("[BANK shared]" if state.scan.bank_levels else f"[BANK L{state.level}]") if state.scan.bank_status=="matched" else ""
+    bank_label=("[dictionary trial]" if trial else "[BANK shared]" if state.scan.bank_levels else f"[BANK L{state.level}]") if state.scan.bank_status=="matched" else ""
     print(f"Red crossword{' recovery' if candidate.recovery else ''}: "
           f"{candidate.pattern} -> {candidate.word}"
           f"{' '+bank_label if bank_label else ''}.",flush=True)
@@ -519,7 +563,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     else:
         path = build_path(candidate.word, wheel)
     final_retry=state.attempts[candidate.word]>=3
-    careful=reopened or final_retry or state.input_recovery>0
+    careful=bool(reopened or trial or state.attempts[candidate.word]>1 or state.input_recovery>0
+                 or (state.session and state.session.stage>=20))
     options={}
     if careful:
         if final_retry:
@@ -531,6 +576,10 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     preview=native.swipe_points(fresh,path,guard=guard,
                         target=candidate.word,wheel=wheel,accelerate=streak>=2 and not careful,
                         fast=not careful and not candidate.recovery and state.attempts[candidate.word] == 1,**options)
+    if record:
+        record.sent(candidate.word, state.attempts[candidate.word], preview)
+        if trial:
+            record.trials.add(candidate.word)
     native_video=fresh.info.get("native_frame_id") is not None
     selection = PreviewCheck(native, candidate.word, preview, max_delay=5.5, max_frames=24) if native_video else PreviewCheck(native,candidate.word,preview)
     verify_start=time.perf_counter()
@@ -542,12 +591,13 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     # Keep the ordinary fast path (return immediately on two filled frames),
     # but allow late native frames to settle before routing or retrying.
     started=time.monotonic()
-    deadline=started+(6.5 if native_video else 1.6)
+    deadline=started+(6.5 if native_video else 1.6)+(1.0 if careful else 0)
     late_preview_grace=False
     latest=fresh
     previous=set()
     previous_unfamiliar={}
     learn_color=state.catalog_shape_verified() and candidate.word in state.scan.bank_answers
+    palette = record.colors if record and learn_color else ()
     violet=violet_surface(fresh,current)
     # Only use measured, currently blank centers, never a predicted crossing.
     targets = {t.center for t in candidate.blanks}
@@ -559,6 +609,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             continue
         latest=next_frame
         selection.observe(latest)
+        if record:
+            record.previews[candidate.word] = selection.verdict
         # A late exact preview means the video is still showing the gesture.
         # Allow a bounded extra animation interval, not another swipe.
         if (native_video and not late_preview_grace and preview=="unknown"
@@ -578,6 +630,12 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 and (state.heading_reference is None or
                      numbered_header_matches(state.heading_reference,latest))):
             unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
+            if palette and not unfamiliar:
+                # The exact preview and live wheel are still required. A
+                # retained color can survive a fresh geometry calibration.
+                hits = calibrated_fills(latest, blanks, palette)
+                if set(hits) == targets and not candidate.recovery:
+                    unfamiliar = hits
         learned=unfamiliar if stable_unfamiliar_fills(previous_unfamiliar,unfamiliar) else {}
         if changed & previous or learned:
             if selection.verdict == "mismatch" or preview == "mismatch":
@@ -595,6 +653,8 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 state.board_advanced = True
                 timing()
                 return False, latest
+            if record and not trial:
+                record.confirmed.add(candidate.word)
             state.confirmed.add(candidate.word)
             state.input_recovery=0
             # Remember confirmed faces immediately; later animations can no
@@ -602,10 +662,17 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
             stable=(changed & previous)|set(learned)
             state.layout.tiles={c:replace(t,filled=True,fill_rgb=learned.get(t.center,t.fill_rgb)) if t.center in stable else t
                                 for c,t in state.layout.tiles.items()}
+            if (trial and state.supplemental_path and selection.verdict=="match"
+                    and stable==targets and same_surface(image,to_bgr(latest),wheel,None)
+                    and candidate.word in observed_completed_words(
+                        latest,state.layout,wheel,tesseract_cmd,{})):
+                save_verified(state.supplemental_path, state.level, letters, candidate.word)
             state.last_signature=None
             state.rechecked=False
             timing()
             if learned:
+                if record:
+                    record.colors.update(learned.values())
                 print(f"Catalog color recovery: verified unfamiliar RGB {next(iter(learned.values()))} "
                       f"on {len(learned)} cells.",flush=True)
             print(f"Red crossword confirmed {candidate.word}; "
@@ -625,6 +692,39 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     return False,latest
 
 
+def try_last_unseen(native, frame, layout, state, *, guard, to_bgr, same_surface,
+                    build_path, tesseract_cmd):
+    """One elimination attempt for a hidden slot, never infer completion."""
+    record = _record(state)
+    word = record.last_untried() if record else None
+    if (not word or state.session.stage < 20 or state.reference is None
+            or state.layout is None or len(layout.tiles) < 5
+            or not all(t.filled for t in layout.tiles.values())
+            or not same_surface(state.reference, to_bgr(frame), state.wheel, None)):
+        return False
+    guard()
+    fresh = native.capture()
+    image = to_bgr(fresh)
+    if (not same_surface(state.reference, image, state.wheel, None)
+            or red_numbered_level(fresh, tesseract_cmd) != state.level):
+        return False
+    revised = detect_wheel_letters(image, tesseract_cmd=tesseract_cmd,
+                                   force_individual=True, require_ring=True)
+    if (not valid_wheel_ring([g.center for g in revised], image.shape)
+            or _wheel_order(revised) != _wheel_order(state.wheel)):
+        return False
+    current, faces = refresh_red_layout(fresh, layout)
+    if current is None or sum(faces.values()) < .9*len(layout.tiles):
+        return False
+    guard()
+    print(f"Elimination: verified LEVEL {state.level}, one untried answer {word}.", flush=True)
+    verdict = native.swipe_points(fresh, build_path(word, revised), guard=guard,
+                                  target=word, wheel=revised, fast=False, end_hold=.28)
+    record.sent(word, 1, verdict)
+    state.attempts[word] = 1
+    return True
+
+
 def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
                        to_bgr,same_surface,build_path,lexicon,entries,wheel_cache=None,
                        batch_limit=1,level_hint=None):
@@ -637,6 +737,8 @@ def play_red_crossword(native,frame,layout,state,*,guard,tesseract_cmd,
     """
     any_progress=any_sent=any_advanced=False
     limit=max(1,min(int(batch_limit),12))
+    if state.session:
+        limit = min(limit, 1 if state.session.stage>=20 or state.input_recovery else 4)
     for index in range(limit):
         progressed,frame=_play_red_word(native,frame,layout,state,guard=guard,
             tesseract_cmd=tesseract_cmd,to_bgr=to_bgr,same_surface=same_surface,

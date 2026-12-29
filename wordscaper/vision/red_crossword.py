@@ -76,6 +76,9 @@ def _cyan(a, *, overlay=False):
     # the independent square and gutter checks in _cyan_face.
     cyan |= ((r<=58)&(g>=110)&(b>=200)&(g-r>=70)&(b-r>=145)
              &(b-g>=80)&(b-g<=120))
+    # White theme and high contrast. Scenery still has to pass the
+    # physical square, corner and gutter tests at the fitted pitch.
+    cyan |= (r>=35)&(r<75)&(g>80)&(b>190)&(b-r>130)&(b-g>95)
     if overlay:
         cyan |= (r<=60)&(g>=105)&(b>=150)&(g-r>=75)&(b-r>=105)&(b-g>=20)&(b-g<=100)
     return cyan
@@ -636,9 +639,36 @@ def unfamiliar_word_fills(before,after,layout,blanks,word):
     return changed
 
 
+def calibrated_fills(frame, blanks, colors):
+    """Apply only this board's proven colors at known tile centers."""
+    if not colors:
+        return {}
+    a = np.asarray(frame.convert("RGB"))
+    found = {}
+    for tile in blanks:
+        rgb = unfamiliar_face_color(a, tile)
+        if rgb and any(similar_fill_rgb(rgb, color) for color in colors):
+            found[tile.center] = rgb
+    return found
+
+
 def stable_unfamiliar_fills(previous,current):
     return bool(current and previous.keys()==current.keys() and
                 all(similar_fill_rgb(previous[k],v) for k,v in current.items()))
+
+def white_board_hint(frame):
+    """Cheap routing hint only. Exact catalog geometry and wheel still gate input."""
+    w,h = frame.size
+    sample = np.asarray(frame.crop((0,round(.13*h),w,round(.56*h))).convert("RGB"))[::6,::6]
+    return sample.size > 0 and (sample.min(axis=2)>240).mean() >= .055
+
+
+def _white_face(a, tile):
+    x,y = tile.center
+    r = round(tile.width*.46)
+    patch = a[y-r:y+r,x-r:x+r]
+    return patch.size > 0 and (patch.min(axis=2)>240).mean()>.30
+
 
 def _coin_blank(a, x, y, size):
     """A gold reward inside a black square at a measured crossword center."""
@@ -849,6 +879,13 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
             cell=Cell(ri-rows.start,ci-cols.start)
             side=round(size)
             tiles[cell]=Tile(cell,x-side//2,y-side//2,side,side,filled=filled)
+    if light_seeded and expand_light and len(tiles) >= 8:
+        # In high contrast the white face survives even around reward art.
+        # Use a board-wide consensus first. A bright ice shelf can pass
+        # the legacy opposed-edge test without containing any white face.
+        white = {c:t for c,t in tiles.items() if _white_face(a,t)}
+        if len(white) >= max(8, .85*len(tiles)):
+            tiles = white
     slots=build_slots(tiles)
     # Eliminate stray highlights that aren't part of any word.
     used={cell for slot in slots if slot.length>=3 for cell in slot.cells}
@@ -1135,6 +1172,7 @@ class RedScan:
     bank_answers: tuple = ()
     completed: tuple = ()
     bank_levels: tuple = ()  # possible levels for an identical answer set
+    open_tiles: tuple = ()
 
 
 def infer_numbered_level(entries, letters, layout, completed=()):
@@ -1361,7 +1399,8 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
                      if c.word not in primary]
     return RedScan(letters,tuple(p for _,p,_ in pending),
                    ranked_primary[:60],ranked_recovery[:24],level,status,
-                   tuple(sorted(bank_answers)),tuple(sorted(completed)),bank_levels)
+                   tuple(sorted(bank_answers)),tuple(sorted(completed)),bank_levels,
+                   tuple(blanks for _,_,blanks in pending))
 
 
 def red_candidates(frame,layout,wheel,lexicon,entries,cmd=None):

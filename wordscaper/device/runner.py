@@ -14,6 +14,10 @@ import numpy as np
 
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
+from wordscaper.device.reliability import Session, supplements
+from wordscaper.device.red_play import try_last_unseen
+from wordscaper.vision.red_crossword import white_board_hint
+from wordscaper.solver.answer_bank import IndexedAnswerBank
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel, entries_for_level
 from wordscaper.vision.analyze import analyze_image, _green_face
 from wordscaper.vision.observation import FrameObservation
@@ -789,6 +793,17 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
 
     bank_path = Path(args.answer_bank).resolve() if args.answer_bank else None
     entries = load_answer_bank(bank_path)
+    extra_path = bank_path.with_name(bank_path.stem + ".learned.jsonl") if bank_path else None
+    extra = supplements(extra_path, lexicon) if extra_path else {}
+    if extra:
+        updated = []
+        for row in entries:
+            more = extra.get((row.get("level"), row.get("wheel")), set()) - set(row["answers"])
+            if more and row.get("catalog"):
+                answers = row["answers"] + sorted(more)
+                row = dict(row, answers=answers, slot_lengths=sorted(map(len, answers)), tile_count=None)
+            updated.append(row)
+        entries = IndexedAnswerBank(updated)
     levels = sorted({str(entry.get("level")) for entry in entries})
     print(f"Answer bank: {bank_path} | {len(entries)} puzzles"
           + (" | levels " + ", ".join(levels) if 0 < len(levels) <= 12 else ""),
@@ -810,8 +825,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     quick_until = 0.0
     home_wait_until = 0.0
     last_verified_progress_at = time.monotonic()
-    # Preserve only the special-mode flags across a native USB reconnect.
-    # Attempted words are intentionally rebuilt so an interrupted swipe can be retried.
+    # Keep evidence, never coordinates, across an automatic USB reconnect.
+    session = getattr(args, "_word_session", None) if rescan_next else None
+    if session is None:
+        session = Session()
+    args._word_session = session
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     bank_first_state = BankFirstState()
     wheel_recovery_state = WheelRecoveryState()
@@ -819,6 +837,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     popup_retry = PopupRetryState()
     home_input_retry = LevelOpenRetry()
     red_state = RedPlayState()
+    if perpetual:
+        bank_first_state.session = wheel_recovery_state.session = red_state.session = session
+        red_state.supplemental_path = extra_path
     red_missing_scans = 0
     opened_level_hint = None
     wheel_cache = WheelReadCache()
@@ -835,6 +856,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     def advance_results(finished):
         nonlocal opened_level_hint, active_signature, active_answer_bank
         nonlocal expected_next, transition_confirmed, transition_since, made_progress, quick_until
+        session.records.clear()
         wheel_recovery_state.reset()
         geometry_history.reset()
         opened_level_hint = None
@@ -876,6 +898,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         running = perpetual
         args._perpetual_active = perpetual
         made_progress = False
+        exhausted = False
         drop_candidate_sent = False
         red_candidate_sent = False
         frame = None
@@ -883,6 +906,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             resume_catalog=None
             if not automatic_rescan:
                 last_verified_progress_at = time.monotonic()
+                session.progress()
+                session.records.clear()
                 resume_catalog=catalog_resume_snapshot(red_state)
                 expected_next = None
                 transition_confirmed = False
@@ -924,6 +949,19 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             for attempt in range(3):
                 frame_started = time.perf_counter()
                 frame = native.capture()
+                if (session.stage >= 120 and not session.reconnected and session.stale >= 0
+                        and frame.info.get("native_frame_id") is not None):
+                    hotkeys.guard(stop)
+                    probe = native.capture_fresh(frame, timeout=1.5)
+                    if probe is None:
+                        session.stale += 1
+                        if session.stale >= 2:
+                            session.reconnected = True
+                            raise NativeConnectionLost("Watchdog: video stopped publishing new frames")
+                        level_complete = True
+                        break
+                    session.stale = -1  # healthy, probe once per stall
+                    frame = probe
                 capture_navigation(frame)
                 observation = FrameObservation(frame,pil_to_bgr)
                 if resume_catalog is not None:
@@ -1202,7 +1240,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 light_bootstrap = None
                 if (early_event is None and not crimson and not verified_regular
                         and not drop_session.active and red_state.identity is None
-                        and (timed or star_rush_badge_hint(frame))):
+                        and (timed or star_rush_badge_hint(frame) or white_board_hint(frame))):
                     light_bootstrap = observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
                         frame,entries,lambda: observation.read("wheel.strict",lambda: detect_wheel_letters(
                             observation.image,tesseract_cmd=args.tesseract_cmd,cache=wheel_cache,require_ring=True)),
@@ -1282,15 +1320,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 frame.save(DIAGNOSTICS/"red_crossword_wait.png")
                                 (DIAGNOSTICS/"red_crossword_wait.json").write_text(
                                     json.dumps(red_state.diagnostics(), indent=2), encoding="utf-8")
-                            if red_state.bank_stall_scans>=3:
-                                print(f"LEVEL {red_state.level}: verified catalog recovery exhausted; "
-                                      "paused rather than repeating an unchanged scan. F12 retries.",flush=True)
-                                raise PauseRequested()
-                            if red_state.idle_scans>=6:
-                                print(f"Crossword recovery paused after six scans without verified progress: "
-                                      f"{red_state.wait_reason or 'no confirmed tile changes'}. "
-                                      "Saved red_crossword_wait diagnostics; F12 retries.",flush=True)
-                                raise PauseRequested()
+                            exhausted = red_state.bank_stall_scans>=3 or red_state.idle_scans>=6
                             level_complete = True
                             break
                     # On an obscured event or a fully filled grid, only an
@@ -1298,6 +1328,13 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     known_navigation = (observation.read("completion",lambda: completion_level(frame,args.tesseract_cmd)) is not None
                         or observation.read("home",lambda: detect_level_button(observation.image,tesseract_cmd=args.tesseract_cmd)) is not None)
                     if not known_navigation:
+                        if (red is not None and perpetual and session.stage>=20 and
+                                try_last_unseen(native,frame,red,red_state,
+                                    guard=lambda:hotkeys.guard(stop),to_bgr=pil_to_bgr,
+                                    same_surface=_same_play_surface,build_path=build_wheel_path,
+                                    tesseract_cmd=args.tesseract_cmd)):
+                            level_complete = True
+                            break
                         if red is None:
                             red_missing_scans += 1
                             DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
@@ -1311,10 +1348,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             },indent=2),encoding="utf-8")
                             print(f"Event hint only: timer={timed}, colored seeds={len(boxes)}, "
                                   f"no measured lattice ({red_missing_scans}/6).",flush=True)
-                            if red_missing_scans>=6:
-                                print("Crossword recovery paused: no verified grid after six scans. "
-                                      "Saved red_crossword_wait diagnostics; F12 retries.",flush=True)
-                                raise PauseRequested()
+                            exhausted = red_missing_scans>=6
                         level_complete = True
                         break
                     red_state.reset()
@@ -1358,7 +1392,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             level_complete = True
                             break
                         print("Wheel recovery exhausted legal candidates on the same board. "
-                              "Saved diagnostics; press F12 for a fresh attempt.",flush=True)
+                              "Saved diagnostics. Rechecking board.",flush=True)
                         DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                         frame.save(DIAGNOSTICS / "wheel_recovery_exhausted.png")
                         (DIAGNOSTICS / "wheel_recovery_exhausted.json").write_text(json.dumps({
@@ -1367,7 +1401,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             "confirmed":sorted(wheel_recovery_state.confirmed),
                             "visible_completed":sorted(wheel_recovery_state.observed),
                         },indent=2),encoding="utf-8")
-                        running = rescan_next = args._perpetual_active = False
+                        exhausted = True
                         level_complete = True
                         break
                     probe_frame = frame
@@ -2092,6 +2126,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 current_image = observation.image
                 attempted_words = geometry_history.matching_attempts(current_image,_same_play_surface,wheel)
                 verified_words.update(geometry_history.matching(current_image,_same_play_surface,wheel))
+            record = None
+            if perpetual and matched_bank and sorted(matched_bank.get("wheel","")) == sorted(report["letters"]):
+                record = session.board(matched_bank.get("level"), matched_bank["wheel"], matched_bank["answers"])
+                if record:
+                    record.restore(attempted_words, verified_words)
             blocked = filled_words | active_completed_words | verified_words
             pending_words = eligible_words(
                 safe_words, blocked, attempted_words if perpetual else {}
@@ -2192,6 +2231,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                     target=word, wheel=wheel,
                                     fast=perpetual and attempted_words.get(word) == 1)
 
+                if record:
+                    record.sent(word, attempted_words[word], preview)
                 selection = PreviewCheck(native, word, preview)
                 after, verification = wait_for_any_slot_confirmation(
                     native,
@@ -2203,6 +2244,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     timeout=5.0,
                     guard=lambda: hotkeys.guard(stop),
                 )
+                if record:
+                    record.previews[word] = selection.verdict
                 if verification.get("mode") == "red-handoff":
                     print("New red crossword tiles detected. Rechecking event board.",flush=True)
                     made_progress = True
@@ -2246,6 +2289,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     break
 
                 verified_words.add(word)
+                if record:
+                    record.confirmed.add(word)
                 if perpetual:
                     geometry_history.remember(pil_to_bgr(after),wheel,layout,word,_same_play_surface)
                 made_progress = True
@@ -2340,22 +2385,65 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 now = time.monotonic()
                 if made_progress:
                     last_verified_progress_at = now
-                elif now-last_verified_progress_at >= 90.0:
-                    # Individual routing latches can alternate indefinitely.
-                    # Bound the *whole* recovery, not merely one detector's
-                    # local retry counter. Manual F12 restarts the watchdog.
-                    running = rescan_next = args._perpetual_active = False
-                    print("Recovery watchdog: 90 seconds without verified progress; "
-                          "saved recovery_stall diagnostics. F12 retries.",flush=True)
+                    session.progress()
+                elapsed = now-last_verified_progress_at
+                stage = session.next_stage(elapsed, exhausted and not made_progress)
+                if stage >= 90:
+                    stall_snapshot = red_state.diagnostics()
+                if stage:
+                    print(f"Recovery: {elapsed:.0f}s without progress, stage {stage}.", flush=True)
+                    red_state.last_signature = None
+                    red_state.rechecked = False
+                    if stage >= 10:
+                        wheel_cache = WheelReadCache()
+                        if red_state.layout and any(not t.filled for t in red_state.layout.tiles.values()):
+                            red_state.reference = None
+                        red_state.letter_cache.clear()
+                        if bank_first_state.entry is not None:
+                            bank_first_state.reference = None
+                        if wheel_recovery_state.record:
+                            wheel_recovery_state.reset()
+                    if stage >= 20:
+                        red_state.input_recovery = 1
+                    if stage >= 30:
+                        red_state.layout = None
+                        red_state.level_checked = False
+                    if stage >= 45:
+                        red_state.reset()
+                        bank_first_state.reset()
+                        wheel_recovery_state.reset()
+                        geometry_history.reset()
+                        red_missing_scans = 0
+                        active_signature = active_answer_bank = None
+                        active_completed_words.clear()
+                        verified_words.clear()
+                        attempted_words.clear()
+                    if stage >= 60:
+                        quick_until = home_wait_until = 0
+                        if not transition_confirmed:
+                            expected_next = transition_since = None
+                    if stage >= 90:
+                        opened_level_hint = None
+                        recovery_streak = 0
+                        first_scan = True
+                if stage >= 90:
+                    # A puzzle gets a second pass. Unknown screens never
+                    # justify restarting navigation or clearing popup guards.
+                    if stage >= 180 or not session.records:
+                        running = rescan_next = args._perpetual_active = False
+                        print("Recovery standby. F12 retries.",flush=True)
+                    else:
+                        print("Automatic recovery: reacquiring board with word history.",flush=True)
                     try:
                         DIAGNOSTICS.mkdir(parents=True,exist_ok=True)
                         if frame is not None:
                             frame.save(DIAGNOSTICS/"recovery_stall.png")
                         (DIAGNOSTICS/"recovery_stall.json").write_text(json.dumps({
                             "seconds_without_progress":round(now-last_verified_progress_at,2),
+                            "words": {str(key):rec.snapshot() for key,rec in session.records.items()},
                             "opened_level":opened_level_hint,
                             "expected_next":expected_next,
-                            "red":red_state.diagnostics(),
+                            "red":stall_snapshot,
                             "recovery_streak":recovery_streak,
                         },indent=2),encoding="utf-8")
                     except OSError:
