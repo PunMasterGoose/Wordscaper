@@ -123,6 +123,9 @@ _IOS_ADDITIONS = {
     (441, "BDHIRY", 17, 6): (23, "DRY HYBRID"),
     (442, "CEIORT", 43, 16): (None, "EROTIC"),
     (443, "AELSYZ", 24, 10): (28, "SLEAZY"),
+    (444, "ABCEHL", 35, 11): (None, "BLEACH CABLE"),
+    (445, "AFNNOT", 24, 11): (None, "NONFAT"),
+    (446, "DDEEGR", 25, 8): (33, "DREDGE GREED"),
 }
 
 

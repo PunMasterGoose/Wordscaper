@@ -640,6 +640,27 @@ def stable_unfamiliar_fills(previous,current):
     return bool(current and previous.keys()==current.keys() and
                 all(similar_fill_rgb(previous[k],v) for k,v in current.items()))
 
+def _coin_blank(a, x, y, size):
+    """A gold reward inside a black square at a measured crossword center."""
+    r = round(.55 * size)
+    if not (r <= x < a.shape[1]-r and r <= y < a.shape[0]-r):
+        return False
+    # Coin tiles can have a green, translucent background. Require the
+    # centered gold disc and all four outline strokes, even on a rescan.
+    d = max(2, round(.24 * size))
+    patch = a[y-d:y+d:3, x-d:x+d:3]
+    red, green, blue = patch.transpose(2, 0, 1)
+    if ((red > 200) & (green > 115) & (blue < 85)).mean() < .65:
+        return False
+    inner = round(.41 * size)
+    for axis, u, v in ((a, x, y), (a.swapaxes(0, 1), y, x)):
+        for start, end in ((v-r, v-inner), (v+inner, v+r+1)):
+            strip = axis[start:end, u-d:u+d]
+            if not ((strip.max(axis=2) < 85).mean(axis=1) >= .75).any():
+                return False
+    return True
+
+
 def _pale(a,x,y,size, *, strict=False):
     radius=round(size*.36)
     patch=a[y-radius:y+radius+1,x-radius:x+radius+1].astype(np.int16)
@@ -823,7 +844,7 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
                         blank=_light_face(a,x,y,size)
                 else:
                     blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
-            if not filled and not blank:
+            if not filled and not blank and not _coin_blank(a,x,y,size):
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)
             side=round(size)
@@ -865,11 +886,12 @@ def red_tile_faces(frame,layout):
         elif violet:
             if _red_face(a,x,y,t.width,palette=_violet):
                 faces[cell]=True
-            elif _violet_blank_face(a,x,y,t.width):
+            elif _violet_blank_face(a,x,y,t.width) or _coin_blank(a,x,y,t.width):
                 faces[cell]=False
         elif _red_face(a,x,y,t.width):
             faces[cell]=True
-        elif _pale(a,x,y,t.width) or _dark_face(a,x,y,t.width) or _light_face(a,x,y,t.width):
+        elif (_pale(a,x,y,t.width) or _dark_face(a,x,y,t.width)
+              or _light_face(a,x,y,t.width) or _coin_blank(a,x,y,t.width)):
             faces[cell]=False
     return faces
 
