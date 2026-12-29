@@ -250,6 +250,21 @@ class RecordedTransport:
         self.pending = None
         self.latest = None
 
+    def attach(self, device):
+        """Start a native stream in the same rolling recording."""
+        if self.pending:
+            self.recorder.event("after_action_missing", action_id=self.pending[0])
+        self.pending = self.latest = None
+        self.device = device
+        # The new reader restarts frame IDs at one, but action IDs and
+        # filenames must remain unique for the entire invocation.
+        with self.recorder.frame_lock:
+            self.recorder.last_key = self.recorder.last_ref = None
+            self.recorder.last_image = None
+            self.recorder.last_sample = -float("inf")
+        self.recorder.event("native_stream", previous_actions=self.action_id)
+        return self
+
     def __getattr__(self, name):
         return getattr(self.device, name)
 

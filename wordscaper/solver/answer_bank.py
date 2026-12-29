@@ -172,6 +172,7 @@ _IOS_ADDITIONS = {
     (536, "BDEILL", 38, 14): (None, "BILLED"),
     (537, "DEEERV", 17, 6): (None, "VEERED"),
     (538, "EFGGIOR", 29, 8): (33, "FORGE"),
+    (594, "BELLTU", 30, 11): (None, "BELT BULLET"),
 }
 
 

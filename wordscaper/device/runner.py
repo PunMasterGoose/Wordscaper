@@ -439,6 +439,8 @@ def _skip_prompt_level(frame, tesseract_cmd=None, band=(.777, .824)):
     # Completion banners have appeared at both upper and central heights.
     headings = [white_text(.16, .18, .84, .27),
                 white_text(.10, .34, .90, .47)]
+    if band[0] < .77:
+        headings.append(white_text(.10, .23, .90, .326))
     headings = [mask for mask in headings if .025 < mask.mean() < .40]
     if not headings:
         return None
@@ -812,7 +814,11 @@ def eligible_words(words, blocked, attempts, max_attempts=3):
 
 def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     with monitor_navigation(DIAGNOSTICS):
-        if getattr(args, "record_session", False):
+        if hasattr(args,"_launch_recording"):
+            recording = args._launch_recording
+            device = recording.attach(native) if recording is not None else native
+            _run_interactive(device,args,stop,controls=controls)
+        elif getattr(args, "record_session", False):
             from phonebotcore.lab.session import record_session
             with record_session(native, Path("lab-runs")/"ios-sessions",
                                 max_frames=getattr(args, "record_frames", 120)) as recorded:
@@ -875,7 +881,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         last_activity_at = control.activity
         expected_next = control.expected
         transition_confirmed = expected_next is not None
-    drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
+    drop_session = getattr(args,"_live_drop",None) if control and rescan_next else None
+    if drop_session is None:
+        drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
+    if control:
+        args._live_drop = drop_session
     numbered = NumberedQueue()
     bank_first_state = BankFirstState()
     wheel_recovery_state = WheelRecoveryState()
@@ -962,6 +972,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 last_activity_at = time.monotonic()
                 session.progress()
                 if control:
+                    control.surface = None
                     control.record = control.expected = control.opened = control.level = None
                     control.wheel = ""
                     control.stage = 0
@@ -1025,7 +1036,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             wait_for_recovery(5,lambda:hotkeys.guard(stop))
                         queue_active = level_complete = True
                         break
-                if (session.stage >= 120 and not session.reconnected and session.stale >= 0
+                if (session.stage >= (60 if control else 120) and not session.reconnected and session.stale >= 0
                         and frame.info.get("native_frame_id") is not None):
                     hotkeys.guard(stop)
                     probe = native.capture_fresh(frame, timeout=1.5)
@@ -1040,6 +1051,13 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     frame = probe
                 capture_navigation(frame)
                 observation = FrameObservation(frame,pil_to_bgr)
+                if (control and not drop_session.active and expected_next is None
+                        and opened_level_hint is None and numbered.record is None
+                        and control.same_board(observation.image,_same_play_surface)):
+                    # This is a level hint only. The queue still has to read
+                    # the live ring, match the bank and pass fresh preflight.
+                    opened_level_hint = control.level
+                    print(f"Verified retained board for LEVEL {control.level}.",flush=True)
                 if resume_catalog is not None:
                     resumed=catalog_resume_hint(resume_catalog,frame,observation.image,_same_play_surface)
                     resume_catalog=None
@@ -1144,6 +1162,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         opened_level_hint, args.tesseract_cmd, wheel_cache,
                         guard=lambda: hotkeys.guard(stop), to_bgr=pil_to_bgr,
                         same_surface=_same_play_surface, build_path=build_wheel_path)
+                    if (control and numbered.record is control.record and control.record
+                            and numbered.matches(frame,observation.image,_same_play_surface)):
+                        control.remember(observation.image,numbered.wheel)
                     if numbered.deferred:
                         bank_first_state.fallback_reason = "numbered answer pass finished"
                         if sent is False:
@@ -1485,6 +1506,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 wheel_cache=wheel_cache,batch_limit=8 if perpetual else 1,
                                 level_hint=opened_level_hint,
                             )
+                            if (control and control.record and red_state.level == control.level
+                                    and red_state.reference is not None and red_state.wheel
+                                    and red_state.scan and red_state.scan.bank_status=="matched"):
+                                control.remember(red_state.reference,red_state.wheel)
                             red_candidate_sent = red_state.last_candidate_sent
                             # Late tiles from the previous swipe invalidate
                             # ranking, but don't warrant a failure backoff.
@@ -1653,6 +1678,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                     drop_reference, cached_drop_wheel = current_drop, wheel_drop
                             if valid_drop_wheel(wheel_drop, frame):
                                 letters = "".join(sorted(g.letter for g in wheel_drop))
+                                # A slow animation can lower the counter after
+                                # the post-swipe verification deadline.
+                                if (control and letters == drop_session.letters
+                                        and drop_session.count is not None and count < drop_session.count):
+                                    made_progress = True
                                 drop_session.observe(letters, count)
                                 candidates = drop_candidates(
                                     lexicon, letters, drop_frequencies, drop_session.attempted
@@ -2662,14 +2692,17 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     except OSError:
                         pass
                 if control and stage and control.escalate(stage):
-                    # HID and the video reader share one tunnel lifetime.
-                    # A transport refresh always recreates both endpoints.
+                    # Recognition latency is not a transport failure. The
+                    # reader and HID already raise on failed operations.
                     if stage == 180:
                         control.enter(Phase.WATCH)
-                    control.launch = bool(stage==120 and getattr(args,"startup",None)
-                                          and frame is not None and not stop.is_set()
-                                          and numbered_game(frame,args.tesseract_cmd,control))
-                    raise NativeConnectionLost(f"Watchdog stage {stage}, refreshing native services")
+                    if (stage == 120 and getattr(args,"startup",None)
+                            and frame is not None and not stop.is_set()
+                            and numbered_game(frame,args.tesseract_cmd,control)):
+                        control.launch = True
+                        raise NativeConnectionLost("Verified stalled game, refreshing before relaunch")
+                    print("Watchdog: retaining stream, checking fresh screen evidence.",flush=True)
+
             if running and not stop.is_set():
                 rescan_next = True
                 recovery_streak = 0 if made_progress or expected_next is not None or time.monotonic() < home_wait_until else recovery_streak + 1

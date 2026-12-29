@@ -29,11 +29,12 @@ reconnection.
   monitoring waits for a different recognized screen or manual F12 control.
 - At 5, 10, 20, 30 and 45 seconds of stalled progress, the existing watchdog
   progressively refreshes observations, wheel evidence, contacts and solver
-  state. Exhausted routes can advance the local reset. At 60 and 90 seconds,
-  native recovery refreshes both HID and video because they share a tunnel.
+  state. Exhausted routes can advance the local reset. Starting at 60 seconds,
+  the watchdog checks whether video frames are advancing. Slow recognition
+  alone no longer forces repeated USB resets at 60 and 90 seconds.
   At 120 seconds a launch-enabled session may reopen the game without killing
   it if the current numbered puzzle is recognized before and after reconnect.
-  At 180 seconds the session reconnects and monitors passively. Two fresh
+  At 180 seconds the session monitors passively. Two fresh
   agreeing observations permit one reassessment per recognized screen until
   progress. Time thresholds run between operations. F12 pauses stay manual.
 - The local SQLite event log in `diagnostics/wordscaper/levels.sqlite3`
@@ -44,15 +45,38 @@ reconnection.
   checks the live board again. Close the bot before deleting local history.
   Lab recordings are separate and can contain private screenshots.
 
+## Recording and optional reports
+
+One launcher invocation creates a single rolling recording under
+`lab-runs/ios-sessions`. Native reconnects append stream markers in that
+recording. Exit with Esc to finalize the ZIP. The existing frame count and
+128 MiB image budget apply across all reconnects. Earlier folders are untouched.
+
+To publish only a small text summary to a folder you already sync, create a
+dedicated folder and set the following variable in PowerShell with its real path.
+Restart the launcher after setting it.
+
+```powershell
+[Environment]::SetEnvironmentVariable("WORDSCAPER_REPORT_DIR", "G:\My Drive\Wordscaper", "User")
+```
+
+The summary is off by default. It replaces `Wordscaper-latest.txt` about every
+30 seconds during play and on stalls or shutdown. It includes level, word
+attempts, unresolved answers, recovery and performance metrics. It excludes
+screenshots, console logs and device identifiers. Folder synchronization and
+access permissions are managed separately. Remove the setting by replacing
+the path with `$null`. Restart PowerShell for changed settings to take effect.
+
 ## Validation and rollback
 
-Use the existing Lab test environment. Put the four original ZIPs for the
+Use the existing Lab test environment. Put the Dec 29 stall ZIPs and the four original ZIPs for the
 410, 511, 531 and 538 regressions in a local directory outside the repository.
 From PowerShell run the following with your recording directory substituted.
 
 ```powershell
 $env:WORDSCAPER_REPLAYS = "D:\LabArchives"
 $env:WORDSCAPER_410_ZIP = Join-Path $env:WORDSCAPER_REPLAYS "ios_20261228_213806_116741.zip"
+$env:WORDSCAPER_STALL_ZIPS = $env:WORDSCAPER_REPLAYS
 py -m pytest tests -q
 ```
 

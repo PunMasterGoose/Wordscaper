@@ -24,6 +24,40 @@ class Phase(str, Enum):
     STOP = "Stopped"
 
 
+class RunReport:
+    """One optional, bounded text report. No images or raw console output."""
+    def __init__(self):
+        destination = os.environ.get("WORDSCAPER_REPORT_DIR")
+        self.folder = Path(destination) if destination else None
+        self.events = deque(maxlen=100)
+        self.next_write = 0
+        self.warned = False
+
+    def update(self,stamp,level,kind,payload,metrics):
+        if not self.folder:
+            return
+        if kind in ("stall","recovered","clear","reconnect","board","mismatch","submission","confirmed"):
+            detail = ""
+            if kind in ("stall","recovered","reconnect"):
+                detail = str(payload)
+            elif kind in ("submission","mismatch"):
+                detail = str(payload.get("word",""))+" "+str(payload.get("preview",""))
+            self.events.append(f"{time.strftime('%H:%M:%S',time.localtime(stamp))} L{level} {kind} {detail}")
+        if not metrics or (stamp < self.next_write and kind!="stall" and payload!="Stopped"):
+            return
+        self.next_write = stamp+30
+        try:
+            path = self.folder/"Wordscaper-latest.txt"
+            temp = path.with_suffix(f".{os.getpid()}.tmp")
+            lines = [time.ctime(stamp)] + [f"{k}  {v}" for k,v in metrics.items()]
+            temp.write_text("\n".join(lines+[""]+list(self.events)),encoding="utf-8")
+            temp.replace(path)
+        except OSError as exc:
+            if not self.warned:
+                print(f"Report folder unavailable ({exc}). Continuing locally.",flush=True)
+                self.warned = True
+
+
 class History:
     """Single bounded writer. Device operations never wait on the dashboard."""
     def __init__(self, directory):
@@ -58,10 +92,12 @@ class History:
             db.execute("CREATE INDEX IF NOT EXISTS lookup ON events(level,wheel,kind)")
             self.slow = set(db.execute("""SELECT level,wheel FROM events WHERE kind='mismatch'
                                         GROUP BY level,wheel HAVING count(*)>=2"""))
+            report = RunReport()
             target = self.directory/"live.html"
             temp = target.with_suffix(f".{os.getpid()}.tmp")
             while (item := self.jobs.get()) is not None:
                 run, stamp, level, wheel, kind, payload, metrics = item
+                report.update(stamp,level,kind,payload,metrics)
                 try:
                     if kind:
                         with db:
@@ -95,6 +131,7 @@ class Supervisor:
         self.start = self.activity = self.board_start = clock()
         self.last_display = -100
         self.level = self.expected = self.opened = self.record = None
+        self.surface = None
         self.wheel = ""
         self.phase = Phase.PAUSED
         self.cleared = set()
@@ -144,6 +181,7 @@ class Supervisor:
             self.log("clear",dict(elapsed=self.clock()-self.start,
                                   duration=self.clock()-self.board_start,
                                   final=self.record.snapshot() if self.record else {}))
+        self.surface = None
         self.level, self.expected = level, level+1
         self.record, self.wheel, self.opened = None, "", None
         self.progress()
@@ -171,12 +209,29 @@ class Supervisor:
                 self.clear(self.level)
             self.level, self.record, self.expected = level, record, None
             self.wheel = "".join(sorted(g.letter for g in wheel))
+            self.surface = None
             self.board_start = self.clock()
             self.health.clear()
             self.log("board",dict(answers=sorted(record.answers),
                                   centers=[(g.letter,g.center) for g in wheel]))
             self.enter(Phase.BANK)
         return True
+
+    def remember(self, image, wheel):
+        if self.record and self.wheel == "".join(sorted(g.letter for g in wheel)):
+            self.surface = (image, tuple(wheel))
+
+    def same_board(self, image, matches):
+        """Compare live ring and board interior, excluding the animated timer."""
+        if not self.surface or not self.record or self.expected or self.opened:
+            return False
+        previous, wheel = self.surface
+        if previous.shape != image.shape or not matches(previous,image,wheel,None):
+            return False
+        import numpy as np
+        region = slice(round(.13*len(image)), round(.53*len(image)), 2)
+        old, new = previous[region,::2], image[region,::2]
+        return bool(old.std()>20 and np.mean(np.abs(old.astype(np.int16)-new)>25)<.01)
 
     def careful(self):
         return (any(self.health) or (not self.health and

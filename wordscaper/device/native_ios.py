@@ -429,6 +429,20 @@ async def run_session(args):
 
 
 def run_native(args):
+    if not getattr(args, "record_session", False):
+        return _run_connections(args)
+    from phonebotcore.lab.session import record_session
+    # Keep the writer, archive and action counter alive across USB resets.
+    with record_session(None, Path("lab-runs")/"ios-sessions",
+                        max_frames=getattr(args,"record_frames",120)) as recording:
+        args._launch_recording = recording
+        try:
+            return _run_connections(args)
+        finally:
+            del args._launch_recording
+
+
+def _run_connections(args):
     transport = getattr(args, "ios_transport", "usb")
     if transport == "wifi" and not args.ios_udid:
         raise SystemExit("Wi-Fi requires --udid for the previously paired iPhone.")
@@ -464,6 +478,8 @@ def run_native(args):
                 if not reconnecting and not isinstance(exc, NativeConnectionLost):
                     raise
                 reconnecting = True
+                if control:
+                    control.log("reconnect",type(exc).__name__)
                 print(
                     f"Native session interrupted: {exc}. Reconnecting in 5s "
                     "(play state preserved; F12 resumes if paused; Esc exits).",
