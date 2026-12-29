@@ -1,0 +1,144 @@
+"""One pass over a uniquely identified numbered puzzle, independent of tile colors."""
+from dataclasses import dataclass, field
+import time
+
+from wordscaper.device.bank_first import complete_wheel, exact_catalog_entry
+from wordscaper.device.catalog_paths import CatalogPaths
+from wordscaper.device.native_ios import PreviewCheck
+from wordscaper.vision.level import detect_level
+from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_matches
+from wordscaper.vision.wheel import detect_wheel_letters
+from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words
+from collections import Counter
+
+
+def resume_priority(frame, wheel, answers, cmd):
+    """Optional cold-start ordering hint. Never remove answers or grant credit."""
+    try:
+        layout = unfamiliar_catalog_layout(frame) or red_layout(frame, timed=False, tesseract_cmd=cmd)
+        if (layout is None or not any(t.filled for t in layout.tiles.values())
+                or Counter(s.length for s in layout.slots) != Counter(map(len, answers))):
+            return set()
+        lengths = {s.length for s in layout.slots if any(not layout.tiles[c].filled for c in s.cells)}
+        if not lengths:
+            return set()
+        done = observed_completed_words(frame, layout, wheel, cmd)
+        return {w for w in answers if len(w) in lengths and w not in done}
+    except (ValueError, RuntimeError, OSError):
+        return set()
+
+
+@dataclass
+class NumberedQueue:
+    level: int | None = None
+    reference: object = None
+    heading: object = None
+    wheel: list = field(default_factory=list)
+    paths: CatalogPaths = field(default_factory=CatalogPaths)
+    record: object = None
+    streak: int = 0
+    deferred: bool = False
+    misses: int = 0
+    preferred: set = field(default_factory=set)
+
+    def matches(self, frame, image, same_surface):
+        return (self.reference is not None
+                and same_surface(self.reference, image, self.wheel, None)
+                and (self.heading is None or numbered_header_matches(self.heading, frame)))
+
+    def identify(self, obs, entries, session, opened, cmd, cache, same_surface):
+        if self.deferred:
+            return False
+        if self.record is not None and opened in (None, self.level) and self.matches(
+                obs.frame, obs.image, same_surface):
+            return True
+        visible = obs.read("queue.heading", lambda: red_numbered_level(obs.frame, cmd))
+        if visible is None and opened is None:
+            visible = obs.read("level", lambda: detect_level(obs.image, tesseract_cmd=cmd))
+        level = visible or opened
+        if level is None or (visible and opened and visible != opened):
+            return False
+        try:
+            wheel = obs.read("wheel.strict", lambda: detect_wheel_letters(
+                obs.image, tesseract_cmd=cmd, cache=cache, require_ring=True))
+        except ValueError:
+            return False
+        if not wheel or not complete_wheel(wheel, obs.image):
+            return False
+        entry = exact_catalog_entry(entries, level, wheel)
+        if entry is None:
+            return False
+        answers = frozenset(w.upper() for w in entry["answers"])
+        record = session.board(level, (g.letter for g in wheel), answers)
+        if record is None or record.answers != answers:
+            return False
+        if self.record is not record:
+            # A newly opened level always starts directly with the bank.
+            # On manual mid-board starts only, push likely solved words back.
+            self.preferred = (resume_priority(obs.frame, wheel, answers, cmd)
+                              if opened is None and not record.attempts else set())
+        self.level, self.record = level, record
+        self.wheel, self.reference = list(wheel), obs.image
+        self.heading = obs.frame if numbered_header_matches(obs.frame, obs.frame) else None
+        self.streak = 0
+        print(f"Answer queue: LEVEL {level}, exact wheel, {len(answers)} answers.", flush=True)
+        return True
+
+    def step(self, native, obs, entries, session, opened, cmd, cache, *,
+             guard, to_bgr, same_surface, build_path):
+        """Return True only after an input. Always route the next frame afresh."""
+        if not self.identify(obs, entries, session, opened, cmd, cache, same_surface):
+            # During a fill animation, even the heading can briefly change.
+            # Never swipe through it or discard the queue on one such frame.
+            if self.record is not None and not self.deferred and self.misses < 2:
+                self.misses += 1
+                guard()
+                time.sleep(.15)
+                return None
+            return False
+        record = self.record
+        pending = sorted(record.answers - record.confirmed - record.attempts.keys(),
+                         key=lambda w: (w not in self.preferred, -len(w), w))
+        if not pending:
+            self.deferred = True
+            print("Answer queue finished. Checking results or remaining crossings.", flush=True)
+            return False
+        word = pending[0]
+        self.paths.prepare(self.level, self.wheel, pending, build_path)
+        guard()
+        before = native.capture_fresh(obs.frame, timeout=.45)
+        if before is None or not self.matches(before, to_bgr(before), same_surface):
+            # Never let the caller act on an observation superseded by a
+            # failed preflight. Return to navigation without sending input.
+            self.misses += 1
+            if self.misses >= 3:
+                self.deferred = True
+            return None
+        self.misses = 0
+        guard()
+        print(f"Answer queue L{self.level}: {word} ({len(pending)} left).", flush=True)
+        verdict = native.swipe_points(before, self.paths.take(word, self.wheel, build_path),
+                                      guard=guard, target=word, wheel=self.wheel,
+                                      fast=True, accelerate=self.streak >= 2)
+        record.sent(word, 1, verdict)
+        check = PreviewCheck(native, word, verdict)
+        # Allow the preview to resolve and the wheel to settle. Never wait
+        # on the appearance, shape or color of the crossword itself.
+        latest = before
+        deadline = time.monotonic() + (.85 if len(pending) == 1 else .35)
+        while time.monotonic() < deadline:
+            guard()
+            fresh = native.capture_fresh(latest, timeout=.12)
+            if fresh is None:
+                break
+            latest = fresh
+            check.observe(fresh)
+            if check.verdict == "mismatch":
+                break
+            time.sleep(.025)
+        record.previews[word] = check.verdict
+        self.streak = self.streak + 1 if check.verdict == "match" else 0
+        if check.verdict == "mismatch":
+            self.deferred = True
+            print("Answer queue: preview mismatch, rechecking the board.", flush=True)
+        return True

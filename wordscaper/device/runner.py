@@ -33,6 +33,7 @@ from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
 from wordscaper.vision.navigation_ocr import read_navigation_pixels
 from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
+from wordscaper.device.numbered_queue import NumberedQueue
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready, board_anchors,
                                            exact_catalog_entry)
@@ -831,6 +832,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         session = Session()
     args._word_session = session
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
+    numbered = NumberedQueue()
     bank_first_state = BankFirstState()
     wheel_recovery_state = WheelRecoveryState()
     geometry_history = VerifiedBoardWords()
@@ -854,9 +856,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     attempted_words = {}
 
     def advance_results(finished):
-        nonlocal opened_level_hint, active_signature, active_answer_bank
+        nonlocal numbered, opened_level_hint, active_signature, active_answer_bank
         nonlocal expected_next, transition_confirmed, transition_since, made_progress, quick_until
         session.records.clear()
+        numbered = NumberedQueue()
         wheel_recovery_state.reset()
         geometry_history.reset()
         opened_level_hint = None
@@ -900,6 +903,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         made_progress = False
         exhausted = False
         drop_candidate_sent = False
+        queue_active = False
         red_candidate_sent = False
         frame = None
         try:
@@ -908,6 +912,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 last_verified_progress_at = time.monotonic()
                 session.progress()
                 session.records.clear()
+                numbered = NumberedQueue()
                 resume_catalog=catalog_resume_snapshot(red_state)
                 expected_next = None
                 transition_confirmed = False
@@ -1028,6 +1033,52 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         made_progress = True
                         level_complete = True
                         break
+                def read_home_probe():
+                    return observation.read("home.probe", lambda: detect_level_button(
+                        observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True))
+
+                def queue_screen():
+                    if numbered.matches(frame, observation.image, _same_play_surface):
+                        return True
+                    if level_screen_geometry_hint(observation.image):
+                        probe = read_home_probe()
+                        button = probe.button if isinstance(probe, LevelScreenProbe) else probe
+                        if button is not None:
+                            return False
+                    counter, entrance = observation.read("special.hints", lambda: special_screen_hints(frame))
+                    if entrance and word_drop_entry(frame, args.tesseract_cmd) is not None:
+                        return False
+                    return not counter or word_drop_count(frame, args.tesseract_cmd) is None
+
+                # Results can arrive before the last catalog answer, especially
+                # after a restart. Only advance on an explicit matching result.
+                if (numbered.record is not None and expected_next is None
+                        and attempt == 0 and not drop_session.active and close is None
+                        and not numbered.matches(frame, observation.image, _same_play_surface)):
+                    finished_queue = observation.read("completion", lambda: completion_level(
+                        frame, args.tesseract_cmd))
+                    if finished_queue == numbered.level:
+                        frame = advance_results(finished_queue)
+                        level_complete = True
+                        break
+
+                # A numbered puzzle with a unique answer set needs no grid.
+                # Route every frame through popup and transition guards first.
+                if (bank_first_enabled and entries and attempt == 0 and close is None
+                        and expected_next is None and early_event is None
+                        and not drop_session.active and not numbered.deferred
+                        and red_state.identity is None and bank_first_state.entry is None
+                        and queue_screen()):
+                    sent = numbered.step(native, observation, entries, session,
+                        opened_level_hint, args.tesseract_cmd, wheel_cache,
+                        guard=lambda: hotkeys.guard(stop), to_bgr=pil_to_bgr,
+                        same_surface=_same_play_surface, build_path=build_wheel_path)
+                    if numbered.deferred:
+                        bank_first_state.fallback_reason = "numbered answer pass finished"
+                    if sent is not False:
+                        queue_active = True
+                        level_complete = True
+                        break
                 # If both the physical wheel and known board still match,
                 # this is regular play, not a special puzzle or navigation.
                 # Do not launch unrelated OCR subprocesses on that frame.
@@ -1073,9 +1124,6 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         frame,entries,wheel_on_frame,observation.image.shape,
                         opened_level_hint,args.tesseract_cmd))
 
-                def read_home_probe():
-                    return observation.read("home.probe", lambda: detect_level_button(
-                        observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True))
                 if scan_home and not special_hints[1]:
                     prior_home = read_home_probe()
                     prior_button = (prior_home.button if isinstance(prior_home,LevelScreenProbe)
@@ -1115,6 +1163,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 red_state.reset()
                                 red_missing_scans = 0
                                 opened_level_hint = None
+                                numbered = NumberedQueue()
                                 active_signature = active_answer_bank = None
                                 active_completed_words.clear()
                                 verified_words.clear()
@@ -1195,9 +1244,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             popup_retry.reset()
                             red_state.reset()
                             red_missing_scans = 0
+                            numbered = NumberedQueue()
                             opened_level_hint = opened_level
                             made_progress = True
-                            print(f"Level {opened_level} opened; analyzing crossword.",flush=True)
+                            print(f"Level {opened_level} opened; checking answer bank.",flush=True)
                         level_complete = True
                         break
                     if home_pending or time.monotonic() < home_wait_until:
@@ -1788,11 +1838,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         verified_words.clear()
                         attempted_words.clear()
                         made_progress = True
-                        print(f"Level {opened_level} opened; analyzing crossword.", flush=True)
+                        print(f"Level {opened_level} opened; checking answer bank.", flush=True)
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
                         popup_retry.reset()
+                        numbered = NumberedQueue()
                         opened_level_hint = opened_level
                         red_state.reset()
                         if perpetual:
@@ -2424,7 +2475,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     last_verified_progress_at = now
                     session.progress()
                 elapsed = now-last_verified_progress_at
-                stage = session.next_stage(elapsed, exhausted and not made_progress)
+                # One finite pass is not a stall. It cannot credit a solved
+                # word or reset the clock for the subsequent fallback.
+                stage = 0 if queue_active else session.next_stage(elapsed, exhausted and not made_progress)
                 if stage >= 90:
                     stall_snapshot = red_state.diagnostics()
                 if stage:
@@ -2502,7 +2555,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             if running and not stop.is_set():
                 rescan_next = True
                 recovery_streak = 0 if made_progress or expected_next is not None or time.monotonic() < home_wait_until else recovery_streak + 1
-                if not made_progress:
+                if not made_progress and not queue_active:
                     navigating = expected_next is not None or time.monotonic() < home_wait_until
                     delay = .12 if navigating or drop_candidate_sent or red_candidate_sent else recovery_delay(recovery_streak)
                     if not navigating:
