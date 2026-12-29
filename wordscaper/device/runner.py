@@ -2419,9 +2419,31 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     print(f"Recovery: {elapsed:.0f}s without progress, stage {stage}.", flush=True)
                     red_state.last_signature = None
                     red_state.rechecked = False
+                    # A timeout is not evidence of a new puzzle. Keep a catalog-
+                    # verified lattice only when a fresh frame still supports it.
+                    retain_red = False
+                    if stage >= 10 and red_state.catalog_shape_verified() and (
+                            red_state.reference is not None and expected_next is None
+                            and not transition_confirmed and not drop_session.active):
+                        try:
+                            recovery_frame = native.capture()
+                            recovery_image = pil_to_bgr(recovery_frame)
+                            previous_layout = red_state.layout
+                            tracked = red_state.stabilize(
+                                recovery_frame, None, recovery_image, _same_play_surface)
+                            retain_red = bool(tracked is not None
+                                and set(tracked.tiles) == set(previous_layout.tiles)
+                                and all(not tile.filled or tracked.tiles[cell].filled
+                                        for cell, tile in previous_layout.tiles.items()))
+                            if not retain_red:
+                                red_state.layout = previous_layout
+                        except Exception:
+                            retain_red = False
+                        if retain_red:
+                            print("Recovery: retaining verified catalog geometry and word history.", flush=True)
                     if stage >= 10:
                         wheel_cache = WheelReadCache()
-                        if red_state.layout and any(not t.filled for t in red_state.layout.tiles.values()):
+                        if not retain_red and red_state.layout and any(not t.filled for t in red_state.layout.tiles.values()):
                             red_state.reference = None
                         red_state.letter_cache.clear()
                         if bank_first_state.entry is not None:
@@ -2430,10 +2452,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             wheel_recovery_state.reset()
                     if stage >= 20:
                         red_state.input_recovery = 1
-                    if stage >= 30:
+                    if stage >= 30 and not retain_red:
                         red_state.layout = None
                         red_state.level_checked = False
-                    if stage >= 45:
+                    if stage >= 45 and not retain_red:
                         red_state.reset()
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
