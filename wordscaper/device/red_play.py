@@ -86,6 +86,20 @@ class RedPlayState:
                     and Counter(s.length for s in self.layout.slots)==
                         Counter(map(len,self.scan.bank_answers)))
 
+    def retain_verified(self,frame,image,same_surface):
+        """Recheck fixed geometry without carrying a stale wheel onto another level."""
+        if (not self.catalog_shape_verified() or self.level is None
+                or self.scan.level != self.level or self.reference is None
+                or (self.heading_reference is not None
+                    and not numbered_header_matches(self.heading_reference,frame))):
+            return False
+        tracked = self.stabilize(frame,None,image,same_surface)
+        if tracked is None:
+            return False
+        self.reference = image
+        self.idle_scans = 0
+        return True
+
     def stabilize(self,frame,detected,image,same_surface):
         if self.layout is not None and self.reference is not None and same_surface(
                 self.reference,image,self.wheel,None):
@@ -277,6 +291,9 @@ def _record(state):
         if record:
             record.restore(state.attempts, state.confirmed)
             state.reopened.update(record.reopened)
+            if state.catalog_shape_verified():
+                record.colors.update(t.fill_rgb for t in state.layout.tiles.values()
+                                     if t.filled and t.fill_rgb is not None)
             return record
 
 
@@ -318,7 +335,9 @@ def _pending(state):
     if state.session and state.scan.bank_status == "matched":
         # No uncertain retry can outrank an untried answer, even when
         # broken geometry puts that answer in the recovery list.
-        normal.sort(key=lambda c: state.attempts.get(c.word,0))
+        # A missing glyph in a completed word must not put that answer
+        # ahead of a visible crossing. Prefer untried, fitting answers.
+        normal.sort(key=lambda c: (state.attempts.get(c.word,0), c.recovery))
     if normal or state.scan.bank_status!="matched":
         return normal
     # Final recovery is ONLY for a catalog word with an actual crossing
@@ -425,6 +444,17 @@ def _bank_scan(state,frame,layout,wheel,lexicon,entries,cmd):
             print("Answer bank: no numbered heading; using event/dictionary recovery.",flush=True)
         state.bank_log=status
     return scan
+
+
+def _healthy_frame(info, now, previous_id):
+    frame_id = info.get("native_frame_id")
+    interval = info.get("native_frame_interval")
+    published = info.get("native_published_at")
+    age = info.get("native_conversion_age")
+    return (isinstance(frame_id,int) and isinstance(previous_id,int) and frame_id>previous_id
+            and isinstance(interval,(int,float)) and 0 < interval <= .08
+            and isinstance(published,(int,float)) and 0 <= now-published < .25
+            and isinstance(age,(int,float)) and 0 <= age < .18)
 
 
 def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
@@ -567,7 +597,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 known = [t for t in current.tiles.values() if t.filled]
                 overlap = sum(any(q.filled and max(abs(x-y) for x,y in zip(q.center,t.center)) <= 6
                                   for q in measured.tiles.values()) for t in known)
-                if overlap >= max(3, .85 * len(known)):
+                if overlap >= max(3, .85 * len(known)) and not state.catalog_shape_verified():
                     state.layout = measured
                     state.letter_cache.clear()
                     state.last_signature = None
@@ -624,7 +654,10 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
     # but allow late native frames to settle before routing or retrying.
     started=time.monotonic()
     deadline=started+(6.5 if native_video else 1.6)+(1.0 if careful else 0)
+    normal_deadline = deadline
     late_preview_grace=False
+    previous_id = fresh.info.get("native_frame_id")
+    healthy_frames = 0
     latest=fresh
     previous=set()
     previous_unfamiliar={}
@@ -638,9 +671,23 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         guard()
         next_frame=native.capture_fresh(latest,timeout=.25)
         if next_frame is None:
+            healthy_frames = 0
+            deadline = max(deadline, normal_deadline)
             continue
         latest=next_frame
         selection.observe(latest)
+        if native_video and record and not careful:
+            now = time.monotonic()
+            info = latest.info
+            healthy_frames = healthy_frames+1 if _healthy_frame(info,now,previous_id) else 0
+            previous_id = info.get("native_frame_id")
+            # A slow feed or late selection still gets its full grace window.
+            # Return for a fresh observation, never credit a timeout.
+            if (healthy_frames>=6 and preview=="match" and now-started>=2.0
+                    and not previous and not previous_unfamiliar):
+                deadline = min(deadline, now+.40)
+            else:
+                deadline = max(deadline, normal_deadline)
         if record:
             record.previews[candidate.word] = selection.verdict
         # A late exact preview means the video is still showing the gesture.
@@ -663,13 +710,12 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 and same_surface(to_bgr(fresh),to_bgr(latest),wheel,None)
                 and (state.heading_reference is None or
                      numbered_header_matches(state.heading_reference,latest))):
-            unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
-            if palette and not unfamiliar:
-                # A verified word and live wheel are still required. A
-                # retained color can survive a fresh geometry calibration.
+            if palette and not candidate.recovery:
                 hits = calibrated_fills(latest, blanks, palette)
-                if set(hits) == targets and not candidate.recovery:
+                if set(hits) == targets:
                     unfamiliar = hits
+            if not unfamiliar:
+                unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
         learned=unfamiliar if stable_unfamiliar_fills(previous_unfamiliar,unfamiliar) else {}
         if learned and read_back and (set(learned)!=targets or not _read_new_word(
                 latest,current,wheel,learned,candidate.word,tesseract_cmd)):

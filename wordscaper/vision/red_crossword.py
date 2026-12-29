@@ -639,6 +639,25 @@ def unfamiliar_word_fills(before,after,layout,blanks,word):
     return changed
 
 
+def _measured_color(a, tile, colors):
+    """Require real ink and gutters, allowing one pixel of pitch rounding."""
+    if not colors:
+        return None
+    x,y = tile.center
+    d = round(tile.width*.28)
+    if not (d < x < a.shape[1]-d and d < y < a.shape[0]-d):
+        return None
+    corners = a[[y-d,y-d,y+d,y+d],[x-d,x+d,x-d,x+d]].astype(np.int16)
+    if not any((np.abs(corners-c).max(axis=1)<=32).sum()>=2 for c in colors):
+        return None
+    for dx,dy in ((0,0),(0,1),(1,0),(0,-1),(-1,0),(1,1),(-1,1),(1,-1),(-1,-1)):
+        probe = tile if not (dx or dy) else replace(tile,x=tile.x+dx,y=tile.y+dy)
+        rgb = unfamiliar_face_color(a,probe)
+        if rgb and any(similar_fill_rgb(rgb,c) for c in colors):
+            return rgb
+    return None
+
+
 def calibrated_fills(frame, blanks, colors):
     """Apply only this board's proven colors at known tile centers."""
     if not colors:
@@ -646,8 +665,8 @@ def calibrated_fills(frame, blanks, colors):
     a = np.asarray(frame.convert("RGB"))
     found = {}
     for tile in blanks:
-        rgb = unfamiliar_face_color(a, tile)
-        if rgb and any(similar_fill_rgb(rgb, color) for color in colors):
+        rgb = _measured_color(a, tile, colors)
+        if rgb:
             found[tile.center] = rgb
     return found
 
@@ -835,24 +854,11 @@ def unfamiliar_catalog_layout(frame):
         seeds = _square_boxes(mask,w,top)
         if len(seeds)<3:
             continue
-        layout = _layout_from_seeds(frame,seeds,seeds,False,None)
-        if layout is None or len(layout.slots)<2:
-            continue
-        measured = {}
-        for cell,tile in layout.tiles.items():
-            if not tile.filled:
-                if not _white_face(a,tile):
-                    continue
-                measured[cell] = tile
-            else:
-                rgb = unfamiliar_face_color(a,tile)
-                if similar_fill_rgb(rgb,color):
-                    measured[cell] = replace(tile,fill_rgb=rgb)
-        slots = [slot for slot in build_slots(measured) if slot.length>=3]
-        used = {cell for slot in slots for cell in slot.cells}
-        tiles = {cell:t for cell,t in measured.items() if cell in used}
-        if len(slots)>=2 and sum(t.filled for t in tiles.values())>=3:
-            return GridLayout(layout.rows,layout.cols,tiles,slots)
+        # Check every fitted position before pruning short runs. One
+        # missing square can otherwise hide the rest of a word.
+        layout = _layout_from_seeds(frame,seeds,seeds,False,None,adaptive=color)
+        if layout is not None and len(layout.slots)>=2:
+            return layout
     return None
 
 
@@ -875,7 +881,7 @@ def catalog_light_layout(frame, boxes=None):
 
 
 def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False,
-                       light_seeded=False,expand_light=False):
+                       light_seeded=False,expand_light=False,adaptive=None):
     if len(seeds)<3:
         return None
     a=np.asarray(frame.convert("RGB"))
@@ -902,12 +908,22 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
     violet=sum(_violet_at(a,round(x+bw/2),round(y+bh/2),min(bw,bh))
                for x,y,bw,bh in boxes)>=3
     dark_positions=({(ri,ci) for ri,ci,x,y in positions if _dark_face(a,x,y,size)}
-                    if not violet else set())
+                    if not violet and adaptive is None else set())
     strict_pale=len(dark_positions)>=3
     for ri in rows:
         y=round(y0+ri*py)
         for ci in cols:
             x=round(x0+ci*px)
+            if adaptive is not None:
+                cell=Cell(ri-rows.start,ci-cols.start)
+                side=round(size)
+                tile=Tile(cell,x-side//2,y-side//2,side,side)
+                rgb=_measured_color(a,tile,(adaptive,))
+                if rgb:
+                    tiles[cell]=replace(tile,filled=True,fill_rgb=rgb)
+                elif _white_face(a,tile) and (_pale(a,x,y,size) or _light_face(a,x,y,size)):
+                    tiles[cell]=tile
+                continue
             if violet:
                 filled=_red_face(a,x,y,size,palette=_violet)
                 blank=not filled and _violet_blank_face(a,x,y,size)
@@ -959,7 +975,7 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
     return GridLayout(len(rows),len(cols),tiles,slots)
 
 
-def red_tile_faces(frame,layout):
+def red_tile_faces(frame,layout,*,measured=None):
     """Independently sample the actual faces at a previously measured grid.
 
     A missing/occluded tile is unknown, not a deleted cell or a blank.
@@ -967,10 +983,17 @@ def red_tile_faces(frame,layout):
     a=np.asarray(frame.convert("RGB"))
     faces={}
     violet=violet_surface(a,layout)
+    colors = []
+    for t in layout.tiles.values():
+        if t.filled and t.fill_rgb and not any(similar_fill_rgb(t.fill_rgb,c) for c in colors):
+            colors.append(t.fill_rgb)
     for cell,t in layout.tiles.items():
         x,y=t.center
-        if t.filled and t.fill_rgb is not None and similar_fill_rgb(t.fill_rgb,unfamiliar_face_color(a,t)):
+        rgb = _measured_color(a,t,(t.fill_rgb,) if t.fill_rgb else colors)
+        if rgb:
             faces[cell]=True
+            if measured is not None:
+                measured[cell]=rgb
         elif violet:
             if _red_face(a,x,y,t.width,palette=_violet):
                 faces[cell]=True
@@ -992,12 +1015,13 @@ def refresh_red_layout(frame,known,detected=None):
     filled cells. Newly detected aligned cells may extend the lattice.
     Return (layout, directly visible faces), or (None,{}) on lost identity.
     """
-    faces=red_tile_faces(frame,known)
+    measured={}
+    faces=red_tile_faces(frame,known,measured=measured)
     if len(faces)<max(4,int(np.ceil(.65*len(known.tiles)))):
         return None,{}
     if any(known.tiles[c].filled and not value for c,value in faces.items()):
         return None,{}
-    tiles={c:replace(t,filled=t.filled or faces.get(c,False))
+    tiles={c:replace(t,filled=t.filled or faces.get(c,False),fill_rgb=measured.get(c,t.fill_rgb))
            for c,t in known.tiles.items()}
     if detected is not None:
         # Measured rows/columns may have different numerical origins
@@ -1430,7 +1454,13 @@ def scan_red_candidates(frame,layout,wheel,lexicon,entries,cmd=None,*,letter_cac
     # catalog words solely because a matching length exists.
     all_blanks=tuple(t for t in layout.tiles.values() if not t.filled)
     if all_blanks:
+        # With a complete catalog shape, a missed glyph on a solved
+        # slot cannot justify swiping a word of a closed length.
+        verified = (status == "matched" and Counter(s.length for s in layout.slots)
+                    == Counter(map(len, bank_answers)))
         for word in exact-completed-set(primary):
+            if verified and len(word) not in lengths:
+                continue
             priority=(False,0,-frequency[word],-len(word),word)
             if word not in recovery:
                 recovery[word]=(priority,RedCandidate(word,all_blanks,"?",True))

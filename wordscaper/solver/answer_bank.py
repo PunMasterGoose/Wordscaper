@@ -146,6 +146,12 @@ _IOS_ADDITIONS = {
     (464, "DENPRU", 54, 19): (57, "UNDER"),
     (465, "GLNSUY", 29, 11): (36, "SLUG SNUGLY"),
     (466, "CEFNOR", 45, 17): (50, "CONFER"),
+    (467, "EFGLNU", 34, 11): (37, "ENGULF"),
+    (468, "OPSSTU", 46, 15): (54, "POST TOSSUP"),
+    (469, "ADEEHL", 28, 9): (32, "HEALED"),
+    (470, "ELNOOS", 33, 10): (None, "LOOSEN NOOSE SOON"),
+    (471, "ACFLNO", 33, 11): (37, "FALCON"),
+    (472, "AEGLRV", 57, 19): (61, "GRAVEL"),
 }
 
 

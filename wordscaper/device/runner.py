@@ -1058,6 +1058,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         return observation.read("wheel.strict",lambda: detect_wheel_letters(
                             observation.image,tesseract_cmd=args.tesseract_cmd,
                             cache=wheel_cache,require_ring=True))
+                    if entries and not seeds and not white_board_hint(frame):
+                        colored = observation.read("red.catalog_color",lambda: recover_colored_catalog(
+                            frame,entries,wheel_on_frame,observation.image.shape,
+                            opened_level_hint,args.tesseract_cmd))
+                        if colored is not None:
+                            return colored
                     blank = observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
                         frame,entries,wheel_on_frame,observation.image.shape,
                         boxes=seeds,level_hint=opened_level_hint))
@@ -1214,7 +1220,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             # evidence used by the normal route before waiting.
                             if (live_board is None and len(home_boxes)<3 and not drop_session.active
                                     and not any(special_hints)
-                                    and (white_board_hint(frame) or session.stage>=5 or opened_level_hint is not None)):
+                                    and (white_board_hint(frame) or session.stage>=5 or opened_level_hint is not None
+                                         or (entries and not automatic_rescan))):
                                 verified = read_catalog_board(home_boxes)
                                 if verified is not None:
                                     live_board = verified[0]
@@ -1262,11 +1269,16 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 # to investigate, but not enough to classify a puzzle:
                 # the expanded lattice must match the complete catalog.
                 light_bootstrap = None
-                if (early_event is None and not crimson and not verified_regular
+                # A nearly solved grid can have too few white tiles to pass
+                # the blank-board hint. Probe it on resume and after a missed
+                # catalog pass before falling back to expensive grid searches.
+                recover_catalog = (perpetual and attempt==0 and bool(entries)
+                                   and (not automatic_rescan or session.stage>=5))
+                if (early_event is None and not crimson and (not verified_regular or recover_catalog)
                         and not drop_session.active
                         and (red_state.identity is None or red_state.reference is None)
-                        and (timed or star_rush_badge_hint(frame) or white_board_hint(frame)
-                             or session.stage>=5 or opened_level_hint is not None)):
+                        and (recover_catalog or timed or star_rush_badge_hint(frame)
+                             or white_board_hint(frame) or opened_level_hint is not None)):
                     light_bootstrap = read_catalog_board(boxes)
                 red = light_bootstrap[0] if light_bootstrap is not None else (early_event if early_event is not None else (
                        observation.read("red",lambda: red_layout(
@@ -2425,20 +2437,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     if stage >= 10 and red_state.catalog_shape_verified() and (
                             red_state.reference is not None and expected_next is None
                             and not transition_confirmed and not drop_session.active):
-                        try:
-                            recovery_frame = native.capture()
-                            recovery_image = pil_to_bgr(recovery_frame)
-                            previous_layout = red_state.layout
-                            tracked = red_state.stabilize(
-                                recovery_frame, None, recovery_image, _same_play_surface)
-                            retain_red = bool(tracked is not None
-                                and set(tracked.tiles) == set(previous_layout.tiles)
-                                and all(not tile.filled or tracked.tiles[cell].filled
-                                        for cell, tile in previous_layout.tiles.items()))
-                            if not retain_red:
-                                red_state.layout = previous_layout
-                        except Exception:
-                            retain_red = False
+                        # No input here. Use the last observation and recheck
+                        # again on a fresh capture before the next gesture.
+                        if frame is not None:
+                            retain_red = red_state.retain_verified(
+                                frame, pil_to_bgr(frame), _same_play_surface)
                         if retain_red:
                             print("Recovery: retaining verified catalog geometry and word history.", flush=True)
                     if stage >= 10:
@@ -2455,8 +2458,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     if stage >= 30 and not retain_red:
                         red_state.layout = None
                         red_state.level_checked = False
-                    if stage >= 45 and not retain_red:
-                        red_state.reset()
+                    if stage >= 45:
+                        if not retain_red:
+                            red_state.reset()
                         bank_first_state.reset()
                         wheel_recovery_state.reset()
                         geometry_history.reset()
