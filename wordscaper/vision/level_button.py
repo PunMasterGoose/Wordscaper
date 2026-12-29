@@ -119,6 +119,16 @@ def _colored_button_outlines(image):
     return []
 
 
+def _supported_rim(side):
+    """Locate the strongest contiguous strip, excluding detached scenery."""
+    support = side.mean(axis=0)
+    columns = np.flatnonzero(support >= .45)
+    if not len(columns):
+        return None
+    strips = np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1)
+    return max(strips, key=lambda strip: support[strip].sum())
+
+
 def _colored_capsules(color,h,w,x0,y0,step):
     """Measure both sides and rims in a candidate chromatic mask."""
     def sx(f):
@@ -154,10 +164,13 @@ def _colored_capsules(color,h,w,x0,y0,step):
             if (min(left.any(axis=1).mean(),right.any(axis=1).mean())<.68
                     or max(left.mean(),right.mean())>.60):
                 continue
-            lx=np.flatnonzero(left.any(axis=0))+sx(.12)
-            rx=np.flatnonzero(right.any(axis=0))+sx(.64)
-            l=x0+int(lx.min())*step
-            rr=x0+(int(rx.max())+1)*step
+            # One matching flower or sparkle outside a side must not
+            # stretch the label crop. Require vertical support on each rim.
+            lx,rx=_supported_rim(left),_supported_rim(right)
+            if lx is None or rx is None:
+                continue
+            l=x0+(sx(.12)+int(lx[0]))*step
+            rr=x0+(sx(.64)+int(rx[-1])+1)*step
             # The difficulty footer may be a continuation of the bottom
             # band. Measure only a rim roughly as thick as the top one.
             end=min(bottom_end,bottom+max(2,top_end-top))
