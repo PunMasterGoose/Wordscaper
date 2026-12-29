@@ -149,3 +149,73 @@ def test_missing_resume_geometry_still_submits(puzzle, monkeypatch):
     monkeypatch.setattr(queue, "unfamiliar_catalog_layout", Mock(side_effect=ValueError("no grid")))
     assert step()
     assert native.swipe_points.call_args.kwargs["target"] == "REEKED"
+
+
+def test_verified_opening_and_wheel_survive_noise(puzzle, monkeypatch):
+    state, step, native, frame, entries, wheel = puzzle
+    monkeypatch.setattr(queue, "red_numbered_level", lambda *a: 431)
+    frame.info["native_frame_interval"] = .31
+    assert step(481)
+    assert state.level == 481
+    assert native.capture_fresh.call_args_list[0].kwargs["timeout"] == pytest.approx(.93)
+
+
+def test_conflicting_valid_wheels_block_swipe(puzzle, monkeypatch):
+    state, step, native, frame, entries, wheel = puzzle
+    entries.append(dict(level=431, wheel="DEEEKR", answers=["EEK"]))
+    monkeypatch.setattr(queue, "red_numbered_level", lambda *a: 431)
+    assert not step(481)
+    native.swipe_points.assert_not_called()
+
+
+def test_pastel_header_tolerates_brightness_but_not_changed_digits():
+    def heading(brightness, number):
+        frame = Image.new("RGB", (720,1561), (230,215,226))
+        draw = ImageDraw.Draw(frame)
+        for x in range(283,394,20):
+            draw.rectangle((x,122,x+12,152),fill=(110,110,110))
+            draw.rectangle((x+2,123,x+9,149),fill=(brightness,)*3)
+        draw.rectangle((number,122,number+12,152),fill=(112,112,112))
+        return frame
+    base = heading(251,420)
+    assert queue.numbered_header_matches(base,heading(242,420))
+    assert not queue.numbered_header_matches(base,heading(251,440))
+
+
+def test_watchdog_uses_last_submission_not_queue_start(puzzle, monkeypatch, tmp_path):
+    """A slow pass followed by failed preflights still gets a bounded fallback."""
+    from threading import Event
+    import time
+    from wordscaper.device import runner
+
+    _, _, native, frame, entries, _ = puzzle
+    clock = [0]
+    stop = Event()
+    controls = Mock()
+    controls.wait_to_start.side_effect = [True, False]
+    native.capture.return_value = frame
+    dictionary = tmp_path / "dict.txt"
+    dictionary.write_text("RED\nEEK\n")
+    args = SimpleNamespace(dictionary=dictionary, answer_bank=None, max_words=0,
+                           tesseract_cmd=None, max_solutions=25)
+    def step(*a, **kwargs):
+        clock[0] += 66 if clock[0] < 198 else 7
+        if clock[0] <= 198:
+            return True
+        if clock[0] == 205:
+            return None
+        raise ValueError("handoff")
+    def wait(*args):
+        stop.set()
+    for name, value in {
+        "DIAGNOSTICS": tmp_path, "load_answer_bank": lambda path: entries,
+        "time": SimpleNamespace(monotonic=lambda: clock[0], perf_counter=time.perf_counter),
+        "detect_star_rush_timeout": lambda *a: None, "prize_dash_panel": lambda f: None,
+        "detect_circled_close": lambda f: None, "level_screen_geometry_hint": lambda a: False,
+        "special_screen_hints": lambda f: (False,False), "wait_for_recovery": wait,
+    }.items():
+        monkeypatch.setattr(runner, name, value)
+    monkeypatch.setattr(queue.NumberedQueue, "step", step)
+    runner.run_interactive(native, args, stop, controls=controls)
+    assert clock[0] == 212
+    assert args._word_session.stage == 10

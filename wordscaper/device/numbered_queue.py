@@ -55,8 +55,8 @@ class NumberedQueue:
         visible = obs.read("queue.heading", lambda: red_numbered_level(obs.frame, cmd))
         if visible is None and opened is None:
             visible = obs.read("level", lambda: detect_level(obs.image, tesseract_cmd=cmd))
-        level = visible or opened
-        if level is None or (visible and opened and visible != opened):
+        level = opened or visible
+        if level is None:
             return False
         try:
             wheel = obs.read("wheel.strict", lambda: detect_wheel_letters(
@@ -68,6 +68,15 @@ class NumberedQueue:
         entry = exact_catalog_entry(entries, level, wheel)
         if entry is None:
             return False
+        if visible and opened and visible != opened:
+            # Only a verified opening with an exact live ring can override
+            # a noisy heading. Never override two competing valid entries.
+            if (exact_catalog_entry(entries, visible, wheel) is not None
+                    or not numbered_header_matches(obs.frame, obs.frame)
+                    or (self.heading is not None and not numbered_header_matches(
+                        self.heading, obs.frame))):
+                return False
+            print(f"Answer queue: using opened LEVEL {opened} and wheel over OCR {visible}.", flush=True)
         answers = frozenset(w.upper() for w in entry["answers"])
         record = session.board(level, (g.letter for g in wheel), answers)
         if record is None or record.answers != answers:
@@ -106,7 +115,11 @@ class NumberedQueue:
         word = pending[0]
         self.paths.prepare(self.level, self.wheel, pending, build_path)
         guard()
-        before = native.capture_fresh(obs.frame, timeout=.45)
+        # A 3 fps stream can miss a fixed 450 ms deadline during a single
+        # delayed conversion. Always require a newer frame before input.
+        interval = obs.frame.info.get("native_frame_interval", 0)
+        timeout = min(1.5, max(.45, interval*3)) if isinstance(interval, (int,float)) else .45
+        before = native.capture_fresh(obs.frame, timeout=timeout)
         if before is None or not self.matches(before, to_bgr(before), same_surface):
             # Never let the caller act on an observation superseded by a
             # failed preflight. Return to navigation without sending input.

@@ -115,7 +115,33 @@ def red_numbered_level(frame,cmd=None):
     return int(match.group(1)) if match else None
 
 
+def _heading_outline(frame):
+    # On pastel boards compression changes how much white text survives
+    # thresholding. The dark shadow of each glyph remains well defined.
+    w,h = frame.size
+    region = frame.crop((round(.30*w), round(.065*h), round(.70*w), round(.105*h)))
+    gray = np.asarray(region.convert("L"), dtype=np.float32)
+    if gray.size and np.mean(gray >= 190) > .60:
+        ink = np.maximum(195-gray, 0)
+        if np.count_nonzero(ink > 25) >= 60:
+            return ink
+    return None
+
+
 def numbered_header_matches(reference,frame):
+    if reference.size != frame.size:
+        return False
+    left, right = _heading_outline(reference), _heading_outline(frame)
+    if left is not None and right is not None:
+        # Compare the digits separately so the constant LEVEL prefix
+        # cannot hide a changed number.
+        start, end = round(.58*left.shape[1]), round(.84*left.shape[1])
+        for a,b in ((left,right),(left[:,start:end],right[:,start:end])):
+            a, b = a-a.mean(), b-b.mean()
+            scale = float(np.sqrt(np.sum(a*a)*np.sum(b*b)))
+            if scale == 0 or np.sum(a*b) < .95*scale:
+                return False
+        return True
     a,b=numbered_header_mask(reference),numbered_header_mask(frame)
     if a.shape!=b.shape:
         return False
@@ -935,6 +961,11 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
     dark_positions=({(ri,ci) for ri,ci,x,y in positions if _dark_face(a,x,y,size)}
                     if not violet and adaptive is None else set())
     strict_pale=len(dark_positions)>=3
+    # Opaque black blanks cannot coexist with pale background fragments.
+    # Count several independently bounded faces before suppressing pale seeds.
+    opaque = strict_pale and sum(
+        a[y,x].max() <= 24 for ri,ci,x,y in positions if (ri,ci) in dark_positions
+    ) >= 3
     for ri in rows:
         y=round(y0+ri*py)
         for ci in cols:
@@ -965,7 +996,7 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
                     if expand_light and not filled and not blank:
                         blank=_light_face(a,x,y,size)
                 else:
-                    blank=not filled and ((ri,ci) in dark_positions or _pale(a,x,y,size,strict=strict_pale))
+                    blank=not filled and ((ri,ci) in dark_positions or (not opaque and _pale(a,x,y,size,strict=strict_pale)))
             if not filled and not blank and not _coin_blank(a,x,y,size):
                 continue
             cell=Cell(ri-rows.start,ci-cols.start)

@@ -825,7 +825,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     last_transition_popup = 0.0
     quick_until = 0.0
     home_wait_until = 0.0
-    last_verified_progress_at = time.monotonic()
+    last_activity_at = time.monotonic()
     # Keep evidence, never coordinates, across an automatic USB reconnect.
     session = getattr(args, "_word_session", None) if rescan_next else None
     if session is None:
@@ -909,7 +909,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         try:
             resume_catalog=None
             if not automatic_rescan:
-                last_verified_progress_at = time.monotonic()
+                last_activity_at = time.monotonic()
                 session.progress()
                 session.records.clear()
                 numbered = NumberedQueue()
@@ -1075,6 +1075,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         same_surface=_same_play_surface, build_path=build_wheel_path)
                     if numbered.deferred:
                         bank_first_state.fallback_reason = "numbered answer pass finished"
+                    if sent is True:
+                        # A first submission is bounded queue activity, not a
+                        # confirmed fill. Failed preflights never renew time.
+                        last_activity_at = time.monotonic()
+                        session.progress()
+                        recovery_streak = 0
                     if sent is not False:
                         queue_active = True
                         level_complete = True
@@ -2472,11 +2478,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             if running and not stop.is_set():
                 now = time.monotonic()
                 if made_progress:
-                    last_verified_progress_at = now
+                    last_activity_at = now
                     session.progress()
-                elapsed = now-last_verified_progress_at
-                # One finite pass is not a stall. It cannot credit a solved
-                # word or reset the clock for the subsequent fallback.
+                elapsed = now-last_activity_at
+                # Keep the remaining idle budget across temporary misses.
                 stage = 0 if queue_active else session.next_stage(elapsed, exhausted and not made_progress)
                 if stage >= 90:
                     stall_snapshot = red_state.diagnostics()
@@ -2543,7 +2548,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         if frame is not None:
                             frame.save(DIAGNOSTICS/"recovery_stall.png")
                         (DIAGNOSTICS/"recovery_stall.json").write_text(json.dumps({
-                            "seconds_without_progress":round(now-last_verified_progress_at,2),
+                            "seconds_without_progress":round(now-last_activity_at,2),
                             "words": {str(key):rec.snapshot() for key,rec in session.records.items()},
                             "opened_level":opened_level_hint,
                             "expected_next":expected_next,

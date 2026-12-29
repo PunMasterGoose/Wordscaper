@@ -161,6 +161,9 @@ _IOS_ADDITIONS = {
     (479, "EGHHIT", 20, 7): (30, "EIGHTH HEIGHT"),
     (480, "EHIMRT", 60, 18): (64, "MIRTH"),
     (481, "DEEEKR", 12, 4): (19, "REED REEKED"),
+    (482, "AEEHLR", 39, 14): (None, "HEALER"),
+    (485, "CDEIKK", 17, 6): (21, "KICKED"),
+    (486, "BDELMMU", 20, 5): (28, "DUEL MUMBLE"),
 }
 
 
