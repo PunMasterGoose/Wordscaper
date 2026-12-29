@@ -570,8 +570,12 @@ def _entrance_stable(first,second):
 
 class LevelOpenRetry:
     """Bounded input recovery for a verified but unresponsive LEVEL control."""
-    def __init__(self):
+    def __init__(self, session=None):
+        self.session = session
         self.reset()
+
+    def recovering(self, level):
+        return self.session is not None and self.session.stalled_entrance == level
 
     def reset(self):
         self.level = None
@@ -585,6 +589,11 @@ class LevelOpenRetry:
         x,y = button.center
         width = button.bounds[2]
         held = getattr(native,"supports_held_tap",False) is True
+        if self.recovering(button.level):
+            if self.session.entrance_retry_sent:
+                print(f"LEVEL {button.level} still blocked after reconnect. F12 retries.", flush=True)
+                raise PauseRequested()
+            return (x-round(.18*width),y),({"hold":.18} if held else {})
         if self.failures == 0:
             return (x,y),{}
         if self.failures == 1:
@@ -596,6 +605,9 @@ class LevelOpenRetry:
     def failed(self, frame, point, options):
         self.failures += 1
         self.attempts.append({"point":list(point),"hold":options.get("hold",.06)})
+        if self.recovering(self.level):
+            print(f"LEVEL {self.level} did not open after reconnect. Paused for F12.", flush=True)
+            raise PauseRequested()
         if self.failures >= 3:
             # The game may be frozen or have an undisclosed modal/input issue.
             # Never pretend a successful HID call proves the game opened.
@@ -607,6 +619,12 @@ class LevelOpenRetry:
                      "reason":"verified LEVEL button did not transition"},indent=2),encoding="utf-8")
             except OSError as exc:
                 print(f"Could not save home input diagnostics: {exc}",flush=True)
+            if self.session is not None and frame.info.get("native_frame_id") is not None:
+                self.session.stalled_entrance = self.level
+                self.session.entrance_retry_sent = False
+                raise NativeConnectionLost(
+                    f"LEVEL {self.level} did not open after three contacts. "
+                    "Refreshing iPhone input and video before one verified retry")
             print(f"LEVEL {self.level} is still visible after three verified input attempts. "
                   "Paused to avoid repeating taps. Check the game, then F12 to retry.",
                   flush=True)
@@ -621,11 +639,19 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
     if button is None:
         return frame, None
 
+    recovering = retry_state is not None and retry_state.recovering(button.level)
     # The home screen can fade in while OCR is running. Retry a missing
     # label briefly, but never tap a different level or an unverified button.
     for attempt in range(6):
         guard()
-        frame = native.capture()
+        if recovering:
+            prior_id = frame.info.get("native_frame_id")
+            frame = native.capture_fresh(frame, timeout=1.5)
+            if (frame is None or prior_id is None or
+                    frame.info.get("native_frame_id", -1) <= prior_id):
+                raise ValueError("Waiting for a new native frame after reconnect.")
+        else:
+            frame = native.capture()
         capture_navigation(frame, "confirming LEVEL button")
         current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
         if current is not None:
@@ -636,6 +662,8 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
             time.sleep(.25)
     else:
         raise ValueError("Level button changed before tap; press F12 to rescan.")
+    if recovering and any(abs(a-b) > 8 for a,b in zip(button.bounds,current.bounds)):
+        raise ValueError("Level button moved after reconnect; rescanning.")
     point, options = ((current.center,{}) if retry_state is None
                       else retry_state.profile(current,native))
     print(f"Level button detected: LEVEL {current.level} at {point}. Opening puzzle.", flush=True)
@@ -643,6 +671,9 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         print(f"Level entrance recovery: verified interior tap with "
               f"{round(options.get('hold',.06)*1000)}ms contact.",flush=True)
     guard()
+    if recovering:
+        # Reserve the one remaining attempt even if the USB acknowledgement fails.
+        retry_state.session.entrance_retry_sent = True
     native.tap(frame, point, **options)
     deadline = time.monotonic() + (4.0 if retry_state is not None and retry_state.failures else 7.0)
     latest = frame
@@ -837,7 +868,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     wheel_recovery_state = WheelRecoveryState()
     geometry_history = VerifiedBoardWords()
     popup_retry = PopupRetryState()
-    home_input_retry = LevelOpenRetry()
+    home_input_retry = LevelOpenRetry(session if perpetual else None)
     red_state = RedPlayState()
     if perpetual:
         bank_first_state.session = wheel_recovery_state.session = red_state.session = session
@@ -926,6 +957,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 geometry_history.reset()
                 popup_retry.reset()
                 home_input_retry.reset()
+                session.stalled_entrance = None
+                session.entrance_retry_sent = False
                 red_state.reset()
                 red_missing_scans = 0
                 opened_level_hint = None
@@ -1075,6 +1108,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         same_surface=_same_play_surface, build_path=build_wheel_path)
                     if numbered.deferred:
                         bank_first_state.fallback_reason = "numbered answer pass finished"
+                        if sent is False:
+                            # The final fill can still be animating. A full grid
+                            # scan here can run long after the home screen appears.
+                            wait_for_recovery(.65, lambda: hotkeys.guard(stop))
+                            queue_active = level_complete = True
+                            break
                     if sent is True:
                         # A first submission is bounded queue activity, not a
                         # confirmed fill. Failed preflights never renew time.

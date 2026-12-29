@@ -49,6 +49,9 @@ class Session:
     stage: int = 0
     reconnected: bool = False
     stale: int = 0
+    # Preserve the retry budget across a USB restart, never tap coordinates.
+    stalled_entrance: int | None = None
+    entrance_retry_sent: bool = False
 
     def board(self, level, letters, answers):
         if not level or not letters or not answers:
