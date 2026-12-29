@@ -805,6 +805,57 @@ def red_layout(frame, boxes=None, *, tesseract_cmd=None, timed=None):
     return _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,dark_seeded=dark_seeded)
 
 
+def unfamiliar_catalog_layout(frame):
+    """Propose a lattice from repeated, bounded letter squares of one hue.
+
+    Never use these seeds as gameplay evidence without the separate numbered
+    catalog, wheel and completed-word checks in the router.
+    """
+    w,h = frame.size
+    top,bottom = round(.13*h),round(.60*h)
+    a = np.asarray(frame.convert("RGB"))
+    board = a[top:bottom]
+    sample = board[::4,::4].astype(np.int32)
+    r,g,b = ((sample+8)//16).transpose(2,0,1)
+    hist = np.bincount(((r*17+g)*17+b).ravel(), minlength=17**3)
+    tried = []
+    for key in hist.argsort()[::-1]:
+        if hist[key] < .006*r.size or len(tried) >= 6:
+            break
+        color = np.array([key//289,key//17%17,key%17], dtype=np.int16)*16
+        if (color.max()<160 or np.ptp(color)<80
+                or any(similar_fill_rgb(color,c) for c in tried)
+                or _filled_color(color.clip(0,255).astype(np.uint8).reshape(1,1,3)).item()):
+            continue
+        tried.append(color)
+        mask = np.ones(board.shape[:2],dtype=bool)
+        for channel,center in enumerate(color):
+            plane = board[:,:,channel]
+            mask &= (plane>=max(0,int(center)-26)) & (plane<=min(255,int(center)+26))
+        seeds = _square_boxes(mask,w,top)
+        if len(seeds)<3:
+            continue
+        layout = _layout_from_seeds(frame,seeds,seeds,False,None)
+        if layout is None or len(layout.slots)<2:
+            continue
+        measured = {}
+        for cell,tile in layout.tiles.items():
+            if not tile.filled:
+                if not _white_face(a,tile):
+                    continue
+                measured[cell] = tile
+            else:
+                rgb = unfamiliar_face_color(a,tile)
+                if similar_fill_rgb(rgb,color):
+                    measured[cell] = replace(tile,fill_rgb=rgb)
+        slots = [slot for slot in build_slots(measured) if slot.length>=3]
+        used = {cell for slot in slots for cell in slot.cells}
+        tiles = {cell:t for cell,t in measured.items() if cell in used}
+        if len(slots)>=2 and sum(t.filled for t in tiles.values())>=3:
+            return GridLayout(layout.rows,layout.cols,tiles,slots)
+    return None
+
+
 def catalog_light_layout(frame, boxes=None):
     """Measure an expanded light-tile lattice; NOT proof of a playable board.
 

@@ -131,6 +131,21 @@ _IOS_ADDITIONS = {
     (449, "ABDDEE", 22, 9): (26, "BEADED"),
     (450, "CEEPRY", 24, 9): (33, "CREPE CREEPY"),
     (451, "CDEKTU", 26, 9): (33, "DECK TUCKED"),
+    (452, "BDEGIR", 45, 16): (57, "BRIDGE DIRGE RIDGE"),
+    (453, "AEKMPU", 21, 8): (24, "MAKEUP"),
+    (454, "DEEPSY", 23, 7): (31, "SEEDY SPEEDY"),
+    (455, "ABSUWY", 27, 12): (35, "SUBWAY SWAY"),
+    (456, "AGIRST", 47, 19): (51, "GRATIS"),
+    (457, "DEGGJO", 16, 7): (20, "JOGGED"),
+    (458, "HNORTW", 48, 18): (55, "THROWN WORTH"),
+    (459, "PRSUYY", 18, 7): (26, "SPUR SYRUPY"),
+    (460, "DEILPS", 53, 18): (60, "DISPEL PILED"),
+    (461, "DEEFLX", 22, 8): (26, "FLEXED"),
+    (462, "DEIKPS", 35, 11): (39, "SPIKED"),
+    (463, "CIMSTY", 21, 7): (24, "MYSTIC"),
+    (464, "DENPRU", 54, 19): (57, "UNDER"),
+    (465, "GLNSUY", 29, 11): (36, "SLUG SNUGLY"),
+    (466, "CEFNOR", 45, 17): (50, "CONFER"),
 }
 
 

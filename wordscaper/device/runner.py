@@ -15,7 +15,7 @@ import numpy as np
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.device.reliability import Session, supplements
-from wordscaper.device.red_play import try_last_unseen
+from wordscaper.device.red_play import try_last_unseen, recover_colored_catalog
 from wordscaper.vision.red_crossword import white_board_hint
 from wordscaper.solver.answer_bank import IndexedAnswerBank
 from wordscaper.solver.answer_bank import completed_slot_words, load_answer_bank, catalog_frequencies, entries_for_wheel, entries_for_level
@@ -1053,11 +1053,19 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                          or time.monotonic() < home_wait_until))
                     or ((automatic_rescan or attempt == 0)
                         and level_screen_geometry_hint(observation.image)))
-                def read_blank_board(seeds):
-                    return observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
-                        frame,entries,lambda: observation.read("wheel.strict",lambda: detect_wheel_letters(
-                            observation.image,tesseract_cmd=args.tesseract_cmd,cache=wheel_cache,require_ring=True)),
-                        observation.image.shape,boxes=seeds,level_hint=opened_level_hint))
+                def read_catalog_board(seeds):
+                    def wheel_on_frame():
+                        return observation.read("wheel.strict",lambda: detect_wheel_letters(
+                            observation.image,tesseract_cmd=args.tesseract_cmd,
+                            cache=wheel_cache,require_ring=True))
+                    blank = observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
+                        frame,entries,wheel_on_frame,observation.image.shape,
+                        boxes=seeds,level_hint=opened_level_hint))
+                    if blank is not None or not entries:
+                        return blank
+                    return observation.read("red.catalog_color",lambda: recover_colored_catalog(
+                        frame,entries,wheel_on_frame,observation.image.shape,
+                        opened_level_hint,args.tesseract_cmd))
 
                 def read_home_probe():
                     return observation.read("home.probe", lambda: detect_level_button(
@@ -1205,12 +1213,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             # an empty LEVEL capsule. Check the same exact catalog
                             # evidence used by the normal route before waiting.
                             if (live_board is None and len(home_boxes)<3 and not drop_session.active
-                                    and red_state.identity is None and not any(special_hints)
-                                    and white_board_hint(frame)):
-                                blank = read_blank_board(home_boxes)
-                                if blank is not None:
-                                    live_board = blank[0]
-                                    print(f"Verified LEVEL {blank[1]} grid and wheel despite ambiguous home outline.",flush=True)
+                                    and not any(special_hints)
+                                    and (white_board_hint(frame) or session.stage>=5 or opened_level_hint is not None)):
+                                verified = read_catalog_board(home_boxes)
+                                if verified is not None:
+                                    live_board = verified[0]
+                                    print(f"Verified LEVEL {verified[1]} grid and wheel despite ambiguous home outline.",flush=True)
                         if live_board is not None and len(live_board.slots)>=2:
                             home_pending=False
                             home_wait_until=0.0
@@ -1255,15 +1263,19 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 # the expanded lattice must match the complete catalog.
                 light_bootstrap = None
                 if (early_event is None and not crimson and not verified_regular
-                        and not drop_session.active and red_state.identity is None
-                        and (timed or star_rush_badge_hint(frame) or white_board_hint(frame))):
-                    light_bootstrap = read_blank_board(boxes)
+                        and not drop_session.active
+                        and (red_state.identity is None or red_state.reference is None)
+                        and (timed or star_rush_badge_hint(frame) or white_board_hint(frame)
+                             or session.stage>=5 or opened_level_hint is not None)):
+                    light_bootstrap = read_catalog_board(boxes)
                 red = light_bootstrap[0] if light_bootstrap is not None else (early_event if early_event is not None else (
                        observation.read("red",lambda: red_layout(
                            frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))
                        if red_hint or (not drop_session.active and not verified_regular) else None))
                 if light_bootstrap is not None:
                     red,light_level,light_wheel=light_bootstrap
+                    if red_state.identity is not None and red_state.reference is None:
+                        red_state.reset()
                     red_hint=True
                 if red_state.layout is not None and early_event is None:
                     red = red_state.stabilize(frame,red,observation.image,_same_play_surface)
@@ -1305,7 +1317,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             red_state.reference=observation.image
                             red_state.level=opened_level_hint=light_level
                             red_state.require_level=red_state.level_checked=True
-                            print(f"Catalog light bootstrap: LEVEL {light_level} | "
+                            print(f"Catalog bootstrap: LEVEL {light_level} | "
                                   f"{len(red.tiles)} tiles, {len(red.slots)} exact slots; BANK ONLY.",flush=True)
                     if red is not None:
                         red_missing_scans = 0

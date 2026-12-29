@@ -6,7 +6,7 @@ import numpy as np
 from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.device.catalog_paths import CatalogPaths
 from wordscaper.device.reliability import unique_missing, save_verified
-from wordscaper.vision.red_crossword import RedCandidate, calibrated_fills
+from wordscaper.vision.red_crossword import RedCandidate, calibrated_fills, unfamiliar_catalog_layout
 from wordscaper.vision.red_crossword import red_layout, scan_red_candidates, red_filled_centers, refresh_red_layout, red_numbered_level, numbered_header_matches, amber_board, dark_board, numbered_palette, violet_surface, infer_numbered_level, observed_completed_words, catalog_light_layout, infer_light_catalog_level, unfamiliar_word_fills, stable_unfamiliar_fills, shared_numbered_catalog
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.solver.answer_bank import entries_for_level, entries_for_wheel, wheel_key
@@ -185,6 +185,38 @@ def catalog_light_bootstrap(frame,entries,read_wheel,image_shape,*,boxes=None,le
     if level is None:
         return None
     return layout,level,wheel
+
+
+def recover_colored_catalog(frame, entries, read_wheel, image_shape, level_hint=None, cmd=None):
+    """No color assumption: demand exact geometry, ring and readable bank ink."""
+    layout = unfamiliar_catalog_layout(frame)
+    if layout is None:
+        return None
+    wheel = read_wheel()
+    if not valid_wheel_ring([g.center for g in wheel], image_shape):
+        return None
+    letters = "".join(sorted(g.letter.upper() for g in wheel))
+    rows = entries_for_level(entries,level_hint) if level_hint is not None else entries
+    level = infer_numbered_level(rows, letters, layout)
+    if level is None:
+        return None
+    completed = observed_completed_words(frame,layout,wheel,cmd,{})
+    if not completed or infer_numbered_level(rows,letters,layout,completed) != level:
+        return None
+    return layout,level,wheel
+
+
+def _read_new_word(frame, layout, wheel, changes, word, cmd):
+    """Only the slot that just changed may replace a missing gesture preview."""
+    slots = [slot for slot in layout.slots if slot.length == len(word)
+             and {layout.tiles[c].center for c in slot.cells if not layout.tiles[c].filled}
+                 == set(changes)]
+    if len(slots) != 1:
+        return False
+    tiles = {c:replace(t,filled=True,fill_rgb=changes[t.center]) if t.center in changes else t
+             for c,t in layout.tiles.items()}
+    proof = replace(layout,tiles=tiles,slots=slots)
+    return word in observed_completed_words(frame,proof,wheel,cmd,{})
 
 
 def catalog_resume_snapshot(state):
@@ -622,21 +654,26 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
         # Check the expected slot first. A different slot can accept the
         # same letters, so fall back to the remaining blanks on a miss.
         changed = red_filled_centers(latest, blanks, violet=violet, focus=focus)
-        # A previously unseen theme may only be learned from a catalog-
-        # matched board, exact selection and stable full-slot change.
+        # If the native preview was dropped, require the actual newly
+        # rendered letters as independent evidence on a numbered board.
         unfamiliar={}
-        if (not changed and learn_color and selection.verdict=="match"
+        read_back = (record is not None and selection.verdict=="unknown"
+                     and not candidate.recovery and preview!="mismatch")
+        if (not changed and learn_color and (selection.verdict=="match" or read_back)
                 and same_surface(to_bgr(fresh),to_bgr(latest),wheel,None)
                 and (state.heading_reference is None or
                      numbered_header_matches(state.heading_reference,latest))):
             unfamiliar=unfamiliar_word_fills(fresh,latest,current,blanks,candidate.word)
             if palette and not unfamiliar:
-                # The exact preview and live wheel are still required. A
+                # A verified word and live wheel are still required. A
                 # retained color can survive a fresh geometry calibration.
                 hits = calibrated_fills(latest, blanks, palette)
                 if set(hits) == targets and not candidate.recovery:
                     unfamiliar = hits
         learned=unfamiliar if stable_unfamiliar_fills(previous_unfamiliar,unfamiliar) else {}
+        if learned and read_back and (set(learned)!=targets or not _read_new_word(
+                latest,current,wheel,learned,candidate.word,tesseract_cmd)):
+            learned = {}
         if changed & previous or learned:
             if selection.verdict == "mismatch" or preview == "mismatch":
                 state.last_signature=None
