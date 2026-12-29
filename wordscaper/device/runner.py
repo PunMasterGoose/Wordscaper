@@ -1053,6 +1053,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                          or time.monotonic() < home_wait_until))
                     or ((automatic_rescan or attempt == 0)
                         and level_screen_geometry_hint(observation.image)))
+                def read_blank_board(seeds):
+                    return observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
+                        frame,entries,lambda: observation.read("wheel.strict",lambda: detect_wheel_letters(
+                            observation.image,tesseract_cmd=args.tesseract_cmd,cache=wheel_cache,require_ring=True)),
+                        observation.image.shape,boxes=seeds,level_hint=opened_level_hint))
+
                 def read_home_probe():
                     return observation.read("home.probe", lambda: detect_level_button(
                         observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True))
@@ -1195,6 +1201,16 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 live_board=observation.read("red",lambda: red_layout(
                                     frame,boxes=home_boxes,timed=home_timed,
                                     tesseract_cmd=args.tesseract_cmd))
+                            # The bottom arc of a white letter wheel can look like
+                            # an empty LEVEL capsule. Check the same exact catalog
+                            # evidence used by the normal route before waiting.
+                            if (live_board is None and len(home_boxes)<3 and not drop_session.active
+                                    and red_state.identity is None and not any(special_hints)
+                                    and white_board_hint(frame)):
+                                blank = read_blank_board(home_boxes)
+                                if blank is not None:
+                                    live_board = blank[0]
+                                    print(f"Verified LEVEL {blank[1]} grid and wheel despite ambiguous home outline.",flush=True)
                         if live_board is not None and len(live_board.slots)>=2:
                             home_pending=False
                             home_wait_until=0.0
@@ -1241,10 +1257,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 if (early_event is None and not crimson and not verified_regular
                         and not drop_session.active and red_state.identity is None
                         and (timed or star_rush_badge_hint(frame) or white_board_hint(frame))):
-                    light_bootstrap = observation.read("red.catalog_light",lambda: catalog_light_bootstrap(
-                        frame,entries,lambda: observation.read("wheel.strict",lambda: detect_wheel_letters(
-                            observation.image,tesseract_cmd=args.tesseract_cmd,cache=wheel_cache,require_ring=True)),
-                        observation.image.shape,boxes=boxes,level_hint=opened_level_hint))
+                    light_bootstrap = read_blank_board(boxes)
                 red = light_bootstrap[0] if light_bootstrap is not None else (early_event if early_event is not None else (
                        observation.read("red",lambda: red_layout(
                            frame,boxes=boxes,timed=timed,tesseract_cmd=args.tesseract_cmd))

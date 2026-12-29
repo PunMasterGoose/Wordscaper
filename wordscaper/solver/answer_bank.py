@@ -130,6 +130,7 @@ _IOS_ADDITIONS = {
     (448, "EFILLT", 54, 19): (None, "FILLET"),
     (449, "ABDDEE", 22, 9): (26, "BEADED"),
     (450, "CEEPRY", 24, 9): (33, "CREPE CREEPY"),
+    (451, "CDEKTU", 26, 9): (33, "DECK TUCKED"),
 }
 
 
