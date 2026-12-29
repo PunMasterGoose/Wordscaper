@@ -152,6 +152,15 @@ _IOS_ADDITIONS = {
     (470, "ELNOOS", 33, 10): (None, "LOOSEN NOOSE SOON"),
     (471, "ACFLNO", 33, 11): (37, "FALCON"),
     (472, "AEGLRV", 57, 19): (61, "GRAVEL"),
+    (473, "EIMOPS", 24, 7): (27, "IMPOSE"),
+    (474, "ABDEIS", 45, 17): (57, "ASIDE BASED BIASED"),
+    (475, "ENNORU", 19, 7): (23, "NEURON"),
+    (476, "AEIKNT", 51, 19): (55, "NEAT"),
+    (477, "EILSWY", 16, 6): (24, "SLEW WISELY"),
+    (478, "CEIKLS", 30, 10): (None, "LICE SILK SICKLE"),
+    (479, "EGHHIT", 20, 7): (30, "EIGHTH HEIGHT"),
+    (480, "EHIMRT", 60, 18): (64, "MIRTH"),
+    (481, "DEEEKR", 12, 4): (19, "REED REEKED"),
 }
 
 

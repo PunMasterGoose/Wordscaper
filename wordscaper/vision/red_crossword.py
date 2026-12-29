@@ -96,7 +96,11 @@ def numbered_header_mask(frame):
     w,h=frame.size
     crop=np.asarray(frame.crop((round(.30*w),round(.065*h),
                                 round(.70*w),round(.105*h))).convert("RGB"))
-    return crop.min(axis=2)>=190
+    brightness = crop.min(axis=2)
+    mask = brightness >= 190
+    # On pastel scenery the usual mask is mostly background. Isolate
+    # near-white text for both level OCR and heading comparisons.
+    return brightness >= 245 if mask.mean() > .60 else mask
 
 
 def red_numbered_level(frame,cmd=None):
@@ -160,6 +164,22 @@ def red_boxes(frame):
     # lets the smaller orange/yellow coin decorations dominate tile size.
     mask=_red(a)
     colored=_square_boxes(mask,w,top) if mask.mean()>=.003 else []
+    # Gold coins can supply a whole row of false red/gold seeds. Reject
+    # a smaller decoration surrounded on all sides by an opaque black face.
+    def on_black_face(box):
+        x,y,bw,bh = box
+        cx,cy = round(x+bw/2), round(y+bh/2)-top
+        d = round(max(bw,bh)*.55)
+        if not (d <= cx < w-d and d <= cy < len(a)-d):
+            return False
+        # A real square on black scenery still covers its inset corners.
+        for offset in (d, round(min(bw,bh)*.41)):
+            corners = a[[cy-offset,cy-offset,cy+offset,cy+offset],
+                        [cx-offset,cx+offset,cx-offset,cx+offset]]
+            if corners.max() > 24:
+                return False
+        return True
+    colored = [box for box in colored if not on_black_face(box)]
     # Color-specific square seeds: circular rewards and butterflies fail
     # the corner test. Keep masks separate so decorative colors cannot
     # distort the measured pitch or dominant square size.
@@ -366,13 +386,18 @@ def _dark_face_at_size(a,x,y,size):
                                x+dx*corner-cr:x+dx*corner+cr+1].mean(axis=2)))
              for dx in (-1,1) for dy in (-1,1)]
     center=float(np.median(corners))
-    if not 20<=center<=155 or sum(abs(c-center)<=28 for c in corners)<3:
+    # High contrast uses opaque black, including under coin rewards.
+    # Require near-black corners and four distinct, brighter gutters.
+    solid = center < 20 and sum(c <= 24 for c in corners) >= 3
+    if not solid and (not 20<=center<=155 or sum(abs(c-center)<=28 for c in corners)<3):
         return False
     strips=((a[y-span:y+span+1,x-inner],a[y-span:y+span+1,x-outer]),
             (a[y-span:y+span+1,x+inner],a[y-span:y+span+1,x+outer]),
             (a[y-inner,x-span:x+span+1],a[y-outer,x-span:x+span+1]),
             (a[y+inner,x-span:x+span+1],a[y+outer,x-span:x+span+1]))
     contrasts=[float(out.mean()-inside.mean()) for inside,out in strips]
+    if solid:
+        return min(contrasts) >= 25
     # A dark horizontal landscape stripe or isolated circle is insufficient.
     return (sum(d>=20 for d in contrasts)>=3 and min(contrasts)>=5
             or sum(d>=28 for d in contrasts)>=3 and min(contrasts)>=-12)
@@ -385,7 +410,7 @@ def _dark_boxes(frame):
     a=np.asarray(frame.convert("RGB"))
     gray=a[top:bottom].mean(axis=2)
     best=[]
-    for threshold in (110,125,140,155):
+    for threshold in (32,110,125,140,155):
         raw=_square_boxes(gray<=threshold,w,top)
         # The actual gutters must have the opposite polarity. Reject
         # scenery blobs before fitting or extending their positions.
@@ -921,7 +946,7 @@ def _layout_from_seeds(frame,boxes,seeds,timed,tesseract_cmd,*,dark_seeded=False
                 rgb=_measured_color(a,tile,(adaptive,))
                 if rgb:
                     tiles[cell]=replace(tile,filled=True,fill_rgb=rgb)
-                elif _white_face(a,tile) and (_pale(a,x,y,size) or _light_face(a,x,y,size)):
+                elif (_white_face(a,tile) and (_pale(a,x,y,size) or _light_face(a,x,y,size))) or _dark_face(a,x,y,size):
                     tiles[cell]=tile
                 continue
             if violet:
