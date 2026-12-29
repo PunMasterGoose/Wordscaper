@@ -164,6 +164,14 @@ _IOS_ADDITIONS = {
     (482, "AEEHLR", 39, 14): (None, "HEALER"),
     (485, "CDEIKK", 17, 6): (21, "KICKED"),
     (486, "BDELMMU", 20, 5): (28, "DUEL MUMBLE"),
+    (531, "CHLOSU", 15, 4): (None, "OUCH SLOUCH"),
+    (532, "CORRSUY", 39, 12): (None, "SCURRY CURSOR"),
+    (533, "DEEHMT", 24, 8): (None, "THEMED"),
+    (534, "EELMRY", 25, 9): (None, "MERELY LEERY"),
+    (535, "CEKORT", 28, 10): (None, "ROCKET"),
+    (536, "BDEILL", 38, 14): (None, "BILLED"),
+    (537, "DEEERV", 17, 6): (None, "VEERED"),
+    (538, "EFGGIOR", 29, 8): (33, "FORGE"),
 }
 
 

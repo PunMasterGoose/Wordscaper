@@ -8,17 +8,27 @@ from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_matches
 from wordscaper.vision.wheel import detect_wheel_letters
-from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words
+from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words, scan_red_candidates
 from collections import Counter
 
 
-def resume_priority(frame, wheel, answers, cmd):
+def resume_priority(frame, wheel, answers, cmd, entry=None):
     """Optional cold-start ordering hint. Never remove answers or grant credit."""
     try:
         layout = unfamiliar_catalog_layout(frame) or red_layout(frame, timed=False, tesseract_cmd=cmd)
-        if (layout is None or not any(t.filled for t in layout.tiles.values())
-                or Counter(s.length for s in layout.slots) != Counter(map(len, answers))):
+        if layout is None or not any(t.filled for t in layout.tiles.values()):
             return set()
+        if Counter(s.length for s in layout.slots) != Counter(map(len, answers)):
+            # A floating control may cover a crossing. Only use surviving
+            # patterns to reorder, never to exclude or credit an answer.
+            if not entry or not entry.get("level"):
+                return set()
+            scan = scan_red_candidates(frame, layout, wheel, None, [entry], cmd,
+                                       level=entry["level"], require_level=True)
+            if len(set(scan.completed) & answers) < 2:
+                return set()
+            return {c.word for c in scan.primary if c.word in answers
+                    and any(ch.isalpha() for ch in c.pattern)}
         lengths = {s.length for s in layout.slots if any(not layout.tiles[c].filled for c in s.cells)}
         if not lengths:
             return set()
@@ -40,6 +50,30 @@ class NumberedQueue:
     deferred: bool = False
     misses: int = 0
     preferred: set = field(default_factory=set)
+    previous_word: str = ""
+    delayed_after: int | None = None
+    delayed_count: int = 0
+
+    def recheck_delayed(self, obs, entries, opened, cmd, same_surface):
+        """Verify the same physical puzzle independently after a stale preview."""
+        ident = obs.frame.info.get("native_frame_id")
+        if (not isinstance(ident, int) or ident <= self.delayed_after
+                or opened not in (None, self.level)
+                or not self.matches(obs.frame, obs.image, same_surface)
+                or red_numbered_level(obs.frame, cmd) != self.level):
+            return False
+        try:
+            wheel = detect_wheel_letters(obs.image, tesseract_cmd=cmd, cache=None,
+                                         require_ring=True)
+        except ValueError:
+            return False
+        if not wheel or not complete_wheel(wheel, obs.image) or len(wheel) != len(self.wheel):
+            return False
+        if not all(any(old.letter == g.letter and max(abs(x-y) for x,y in
+                   zip(old.center, g.center)) <= 8 for g in wheel) for old in self.wheel):
+            return False
+        entry = exact_catalog_entry(entries, self.level, wheel)
+        return bool(entry and self.record.answers == {w.upper() for w in entry["answers"]})
 
     def matches(self, frame, image, same_surface):
         return (self.reference is not None
@@ -84,7 +118,7 @@ class NumberedQueue:
         if self.record is not record:
             # A newly opened level always starts directly with the bank.
             # On manual mid-board starts only, push likely solved words back.
-            self.preferred = (resume_priority(obs.frame, wheel, answers, cmd)
+            self.preferred = (resume_priority(obs.frame, wheel, answers, cmd, entry)
                               if opened is None and not record.attempts else set())
         self.level, self.record = level, record
         self.wheel, self.reference = list(wheel), obs.image
@@ -96,6 +130,18 @@ class NumberedQueue:
     def step(self, native, obs, entries, session, opened, cmd, cache, *,
              guard, to_bgr, same_surface, build_path):
         """Return True only after an input. Always route the next frame afresh."""
+        if self.delayed_after is not None:
+            guard()
+            if not self.recheck_delayed(obs, entries, opened, cmd, same_surface):
+                self.misses += 1
+                if self.misses >= 3:
+                    self.deferred = True
+                    return False
+                time.sleep(.2)
+                return None
+            self.delayed_after = None
+            self.misses = 0
+            print("Answer queue: level and wheel reverified after delayed preview.", flush=True)
         if not self.identify(obs, entries, session, opened, cmd, cache, same_surface):
             # During a fill animation, even the heading can briefly change.
             # Never swipe through it or discard the queue on one such frame.
@@ -152,6 +198,19 @@ class NumberedQueue:
         record.previews[word] = check.verdict
         self.streak = self.streak + 1 if check.verdict == "match" else 0
         if check.verdict == "mismatch":
-            self.deferred = True
-            print("Answer queue: preview mismatch, rechecking the board.", flush=True)
+            text = getattr(native, "last_preview_text", None)
+            ident = latest.info.get("native_frame_id")
+            if (isinstance(text, str) and len(text) >= 3 and self.previous_word.startswith(text)
+                    and not word.startswith(text) and isinstance(ident, int)
+                    and len(pending) > 1 and self.delayed_count < 2):
+                # A previous selection can still be arriving after release.
+                # Keep this attempt unconfirmed. Require a new frame, heading,
+                # complete ring and normal fresh preflight before continuing.
+                self.delayed_after = ident
+                self.delayed_count += 1
+                print("Answer queue: previous word still visible, waiting to reverify.", flush=True)
+            else:
+                self.deferred = True
+                print("Answer queue: preview mismatch, rechecking the board.", flush=True)
+        self.previous_word = word
         return True

@@ -219,3 +219,58 @@ def test_watchdog_uses_last_submission_not_queue_start(puzzle, monkeypatch, tmp_
     runner.run_interactive(native, args, stop, controls=controls)
     assert clock[0] == 212
     assert args._word_session.stage == 10
+
+
+def delayed_preview(puzzle):
+    state, step, native, frame, entries, wheel = puzzle
+    frame.info["native_frame_id"] = 10
+    assert step(481)
+    frame.info["native_frame_id"] = 11
+    native.last_preview_text = "REE"
+    native.swipe_points.return_value = "mismatch"
+    assert step(481)
+    assert state.delayed_after == 11
+    assert not state.deferred and not state.record.confirmed
+    native.swipe_points.return_value = "match"
+    return state, step, native, frame
+
+
+def test_delayed_previous_word_requires_later_frame_and_live_catalog(puzzle):
+    state, step, native, frame = delayed_preview(puzzle)
+    assert step(481) is None
+    assert native.swipe_points.call_count == 2
+    frame.info["native_frame_id"] = 12
+    assert step(481)
+    assert native.swipe_points.call_args.kwargs["target"] == "REED"
+    assert state.record.status("DEER") == "retry required"
+    assert not state.record.confirmed
+
+
+@pytest.mark.parametrize("change", ["heading", "wheel", "bank"])
+def test_delayed_previous_word_cannot_bypass_changed_evidence(puzzle, monkeypatch, change):
+    state, step, native, frame = delayed_preview(puzzle)
+    frame.info["native_frame_id"] = 12
+    if change == "heading":
+        monkeypatch.setattr(queue, "red_numbered_level", lambda *a: 482)
+    if change == "wheel":
+        monkeypatch.setattr(queue, "detect_wheel_letters", lambda *a, **kw: [])
+    if change == "bank":
+        puzzle[4].append(dict(level=481,wheel="DEEEKR",answers=["EEK"]))
+    assert step(481) is None
+    assert step(481) is None
+    assert step(481) is False
+    assert state.deferred and native.swipe_points.call_count == 2
+
+
+def test_partial_layout_can_only_prioritize_crossing_matches(monkeypatch):
+    layout = SimpleNamespace(tiles={1:SimpleNamespace(filled=True)},
+                             slots=[SimpleNamespace(length=4)])
+    monkeypatch.setattr(queue, "unfamiliar_catalog_layout", lambda frame: layout)
+    scan = SimpleNamespace(completed=["FORE","GRIEF"], primary=[
+        SimpleNamespace(word="OGRE",pattern="O___"),
+        SimpleNamespace(word="FIRE",pattern="____")])
+    monkeypatch.setattr(queue,"scan_red_candidates",lambda *a,**kw:scan)
+    answers = {"OGRE","FORE","FIRE","GRIEF"}
+    assert queue.resume_priority(None,[],answers,None,{"level":538}) == {"OGRE"}
+    scan.completed = ["FORE"]
+    assert not queue.resume_priority(None,[],answers,None,{"level":538})

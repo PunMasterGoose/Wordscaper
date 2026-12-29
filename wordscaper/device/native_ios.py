@@ -84,6 +84,7 @@ class NativeIOS(_TransportNativeIOS):
         waypoint_hold=0.0, end_hold=.10,
     ):
         self._pending_preview = None
+        self.last_preview_text = None
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
         # Use measured native publish cadence, not a fixed speed assumption.
@@ -206,6 +207,7 @@ class NativeIOS(_TransportNativeIOS):
                     if last_id is not None:
                         self._pending_preview = (preview, released, last_id)
                 text = preview.history[-1] if preview.history else None
+                self.last_preview_text = text
                 print(f"Preview {verdict}: {text or '?'} / {target}"
                       + (" (late frame)" if late else ""), flush=True)
                 if verdict != "match" and preview.history and os.getenv("WORDSCAPER_PREVIEW_DEBUG") == "1":
