@@ -3,6 +3,7 @@ import asyncio
 import base64
 import ctypes
 import json
+import os
 import socket
 import threading
 import time
@@ -42,19 +43,17 @@ def read_message(stream):
     return body[0], body[1:]
 
 
-def screen_image(image, display, width=720):
+def _crop_geometry(fw, fh, display, small):
     """Crop encoder padding, compensate clear motion shrink, keep stable pixel coordinates."""
     dw, dh = int(display["width"]), int(display["height"])
     if dw <= 0 or dh <= dw or display.get("rotation", 0) % 360:
         raise ValueError("Native mode requires the iPhone in upright portrait orientation.")
-    fw, fh = image.size
     if fw >= fh:
         raise ValueError("Unexpected landscape video frame.")
     scale = min(1.0, fw / dw)
     cw, ch = min(fw, round(dw * scale)), min(fh, round(dh * scale))
     # Mirror upstream viewer's gray-padding detection. It only activates
     # when both dimensions have clearly collapsed, not on ordinary gray UI.
-    small = np.asarray(image.resize((max(8, round(160 * fw / fh)), 160)))
     gray = (np.abs(small.astype(np.int16) - 128) < 6).all(axis=2)
     cols = np.flatnonzero(gray[::4, :].mean(axis=0) < .6)
     rows = np.flatnonzero(gray[:, ::4].mean(axis=1) < .6)
@@ -68,8 +67,60 @@ def screen_image(image, display, width=720):
             cw, ch = sw, sh
     if abs((cw / ch) / (dw / dh) - 1) > .035:
         raise ValueError("Native frame aspect ratio does not match the display.")
+    return cw, ch
+
+
+def screen_image(image, display, width=720):
+    """Reference conversion for compatibility and ambiguous motion padding."""
+    fw, fh = image.size
+    dw, dh = int(display["width"]), int(display["height"])
+    small = np.asarray(image.resize((max(8, round(160 * fw / fh)), 160)))
+    cw, ch = _crop_geometry(fw, fh, display, small)
     return image.crop((0, 0, cw, ch)).resize(
         (width, round(width * dh / dw)), Image.Resampling.BILINEAR)
+
+
+def convert_frame(frame, display, width, *, fast=True):
+    """Convert once to RGB. Keep the original padding and orientation safeguards."""
+    started = time.monotonic()
+    method = "pillow"
+    pixels = None
+    if fast and hasattr(frame, "to_ndarray"):
+        try:
+            import cv2
+            pixels = frame.to_ndarray(format="rgb24")
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
+            # Older PyAV builds can lack ndarray conversion for a pixel format.
+            pixels = None
+    rgb_done = time.monotonic()
+    if pixels is None:
+        source = frame.to_image()
+        fw, fh = source.size
+        rgb_done = time.monotonic()
+        image = screen_image(source, display, width)
+    else:
+        fh, fw = pixels.shape[:2]
+        dw, dh = int(display["width"]), int(display["height"])
+        probe_size = (max(8, round(160 * fw / fh)), 160)
+        small = cv2.resize(pixels, probe_size, interpolation=cv2.INTER_AREA)
+        cw, ch = _crop_geometry(fw, fh, display, small)
+        if cw < .92*fw and ch < .92*fh:
+            # Complex motion shrink is rare. Recompute using the original
+            # sampling kernel before trusting its touch coordinates.
+            image = screen_image(Image.fromarray(pixels), display, width)
+            method = "motion"
+        else:
+            target = (width, round(width * dh / dw))
+            cropped = pixels[:ch,:cw]
+            if (cw, ch) != target:
+                kernel = cv2.INTER_AREA if width < cw else cv2.INTER_LINEAR
+                cropped = cv2.resize(cropped, target, interpolation=kernel)
+            image = Image.fromarray(np.ascontiguousarray(cropped))
+            method = "opencv"
+    image.info.update(native_rgb_seconds=rgb_done-started,
+                      native_resize_seconds=time.monotonic()-rgb_done,
+                      native_converter=method, native_source_size=[fw, fh])
+    return image
 
 
 class LatestDecodedFrame:
@@ -114,6 +165,7 @@ class VideoReader:
     """Read serve-web's local framed HEVC stream without a browser or window."""
     def __init__(self, port, width, latest_only=False):
         self.latest_only = latest_only
+        self.fast_video = os.getenv("WORDSCAPER_CLASSIC_VIDEO") != "1"
         self.mailbox = LatestDecodedFrame() if latest_only else None
         self.converter = (threading.Thread(target=self.convert_latest, daemon=True)
                           if latest_only else None)
@@ -180,7 +232,10 @@ class VideoReader:
                 return
             epoch, frame, display, decoded_at = item
             try:
-                image = screen_image(frame.to_image(), display, self.width)
+                wait = time.monotonic() - decoded_at
+                image = convert_frame(frame, display, self.width, fast=self.fast_video)
+                image.info["native_queue_seconds"] = wait
+                image.info["native_decode_seconds"] = display.get("decode_seconds")
             except Exception as exc:
                 with self.mailbox.condition:
                     if epoch == self.mailbox.epoch and not self.mailbox.closed:
@@ -246,9 +301,12 @@ class VideoReader:
                             reconfigured = False
                         if not live:
                             continue
-                        for frame in codec.decode(av.Packet(data)):
+                        decode_start = time.monotonic()
+                        frames = codec.decode(av.Packet(data))
+                        decode_seconds = time.monotonic()-decode_start
+                        for frame in frames:
                             if self.mailbox is not None:
-                                self.mailbox.put(frame, display)
+                                self.mailbox.put(frame, dict(display, decode_seconds=decode_seconds))
                                 continue
                             try:
                                 image = screen_image(frame.to_image(), display, self.width)

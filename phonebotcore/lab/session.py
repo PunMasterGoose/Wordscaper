@@ -108,7 +108,9 @@ class SessionRecorder:
                      after_action=after_action)
         # Transport health belongs beside the action and frame ID so offline
         # triage can distinguish a failed gesture from a starving video feed.
-        for field in ("native_frame_interval","native_conversion_age","native_replaced_images"):
+        for field in ("native_frame_interval","native_conversion_age","native_replaced_images",
+                      "native_queue_seconds","native_decode_seconds","native_rgb_seconds",
+                      "native_resize_seconds","native_converter","native_source_size"):
             if field in image.info:
                 event[field] = image.info[field]
         if "native_published_at" in image.info:
