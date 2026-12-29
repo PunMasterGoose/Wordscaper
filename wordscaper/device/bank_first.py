@@ -459,6 +459,8 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
                 state.attempts[word] = max(state.attempts.get(word,0),count)
     record = state.session.board(level, (g.letter for g in wheel), words) if state.session else None
     if record:
+        if state.session.supervisor:
+            state.session.supervisor.bind(level,wheel,record)
         record.restore(state.attempts, state.confirmed)
     pending = state.pending()
     if not pending:
@@ -578,7 +580,7 @@ def _play_bank_first(native, frame, entries, state, *, guard, tesseract_cmd,
             return True,progress,latest
         if accepted:
             if record:
-                record.confirmed.add(word)
+                record.confirm(word)
             state.confirmed.add(word)
             progress = True
             # Settle against the latest visually confirmed board so several

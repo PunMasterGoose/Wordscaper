@@ -1,0 +1,256 @@
+"""Perpetual session policy. Saved history can slow input, never authorize it."""
+from collections import deque
+from enum import Enum
+from html import escape
+import json
+import os
+from pathlib import Path
+from queue import Queue, Full
+import sqlite3
+import threading
+import time
+
+
+class Phase(str, Enum):
+    PAUSED = "Paused"
+    SCAN = "Inspecting screen"
+    NAV = "Navigation"
+    BANK = "Submitting answers"
+    RETRY = "Checking uncertain answers"
+    CROSS = "Checking crossings"
+    SPECIAL = "Word Drop"
+    RECOVER = "Recovering"
+    WATCH = "Monitoring without input"
+    STOP = "Stopped"
+
+
+class History:
+    """Single bounded writer. Device operations never wait on the dashboard."""
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.jobs = Queue(256)
+        self.slow = set()
+        self.dropped = 0
+        self.worker = threading.Thread(target=self.write, daemon=True, name="Wordscaper history")
+        self.worker.start()
+
+    def put(self, row):
+        try:
+            self.jobs.put_nowait(row)
+        except Full:
+            self.dropped += 1
+
+    def close(self):
+        if self.worker.is_alive():
+            try:
+                self.jobs.put(None, timeout=2)
+            except Full:
+                return
+            self.worker.join(3)
+
+    def write(self):
+        db = None
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(self.directory/"levels.sqlite3", timeout=1)
+            db.execute("""CREATE TABLE IF NOT EXISTS events(
+                run TEXT, stamp REAL, level INTEGER, wheel TEXT, kind TEXT, detail TEXT)""")
+            db.execute("CREATE INDEX IF NOT EXISTS lookup ON events(level,wheel,kind)")
+            self.slow = set(db.execute("""SELECT level,wheel FROM events WHERE kind='mismatch'
+                                        GROUP BY level,wheel HAVING count(*)>=2"""))
+            target = self.directory/"live.html"
+            temp = target.with_suffix(f".{os.getpid()}.tmp")
+            while (item := self.jobs.get()) is not None:
+                run, stamp, level, wheel, kind, payload, metrics = item
+                try:
+                    if kind:
+                        with db:
+                            db.execute("INSERT INTO events VALUES(?,?,?,?,?,?)",
+                                       (run,stamp,level,wheel,kind,json.dumps(payload,default=str)))
+                    if metrics:
+                        rows = "".join(f"<tr><th>{escape(k)}</th><td>{escape(str(v))}</td></tr>"
+                                       for k,v in metrics.items())
+                        temp.write_text('<!doctype html><meta charset="utf-8">'
+                            '<meta http-equiv="refresh" content="2"><title>Wordscaper Live</title>'
+                            '<style>body{background:#101d2a;color:white;font:18px system-ui;'
+                            'margin:5% auto;max-width:780px}th,td{text-align:left;padding:9px;'
+                            'border-bottom:1px solid #345}th{color:#8ee3dc;width:230px}</style>'
+                            '<h1>Wordscaper Live</h1><table>'+rows+'</table>',encoding="utf-8")
+                        temp.replace(target)
+                except (OSError,sqlite3.Error) as exc:
+                    self.dropped += 1
+                    if self.dropped == 1:
+                        print(f"History write failed ({exc}). Play continues.",flush=True)
+        except (OSError,sqlite3.Error) as exc:
+            print(f"Local history unavailable ({exc}). Play continues.",flush=True)
+        finally:
+            if db:
+                db.close()
+
+
+class Supervisor:
+    def __init__(self, history, clock=time.monotonic):
+        self.history, self.clock = history, clock
+        self.run = str(time.time_ns())
+        self.start = self.activity = self.board_start = clock()
+        self.last_display = -100
+        self.level = self.expected = self.opened = self.record = None
+        self.wheel = ""
+        self.phase = Phase.PAUSED
+        self.cleared = set()
+        self.health = deque(maxlen=6)
+        self.fps = self.inputs = self.matches = self.pauses = 0
+        self.recoveries = self.recovered = self.stage = 0
+        self.wakes = set()
+        self.launch = False
+        self.enter(Phase.PAUSED)
+
+    def log(self, kind="", payload=None):
+        now = self.clock()
+        metrics = None
+        if now-self.last_display >= 1 or kind in ("state","clear","stall"):
+            self.last_display = now
+            n = len(self.cleared)
+            elapsed = max(.001,now-self.start)
+            metrics = {"Updated":time.strftime("%H:%M:%S"),"State":self.phase.value,
+                       "Level":self.level or "—","Expected":self.expected or "—",
+                       "Cleared":n,"Levels/hour":round(n*3600/elapsed,1),
+                       "Seconds per clear":round(elapsed/n,1) if n else "—",
+                       "Queue preview matches":f"{self.matches} / {self.inputs}",
+                       "Recovered stalls":f"{self.recovered} / {self.recoveries}",
+                       "Recovery stage":self.stage,"Manual pauses":self.pauses,
+                       "Video FPS":self.fps,"Unconfirmed":", ".join(sorted(
+                           self.record.answers-self.record.confirmed)) if self.record else "—",
+                       "Dropped writes":self.history.dropped}
+        if metrics or kind:
+            self.history.put((self.run,time.time(),self.level,self.wheel,kind,payload,metrics))
+
+    def enter(self, phase):
+        self.phase = phase
+        self.log("state",phase.value)
+
+    def progress(self, verified=True):
+        if verified and self.stage:
+            self.recovered += 1
+            self.log("recovered",self.stage)
+        self.activity = self.clock()
+        if verified:
+            self.stage = 0
+            self.wakes.clear()
+
+    def clear(self, level):
+        if level not in self.cleared:
+            self.cleared.add(level)
+            self.log("clear",dict(elapsed=self.clock()-self.start,
+                                  duration=self.clock()-self.board_start,
+                                  final=self.record.snapshot() if self.record else {}))
+        self.level, self.expected = level, level+1
+        self.record, self.wheel, self.opened = None, "", None
+        self.progress()
+        self.enter(Phase.NAV)
+
+    def permits(self, level):
+        if self.expected is not None:
+            return self.expected == level
+        if self.opened is not None:
+            return self.opened == level
+        return self.record is None or level in (self.level,self.level+1)
+
+    def opening(self, level):
+        if not self.permits(level):
+            raise ConflictingBoard
+        self.expected, self.opened = None, level
+        self.enter(Phase.NAV)
+
+    def bind(self, level, wheel, record):
+        if not self.permits(level):
+            return False
+        self.opened = None
+        if self.record is not record:
+            if self.record and level == self.level+1:
+                self.clear(self.level)
+            self.level, self.record, self.expected = level, record, None
+            self.wheel = "".join(sorted(g.letter for g in wheel))
+            self.board_start = self.clock()
+            self.health.clear()
+            self.log("board",dict(answers=sorted(record.answers),
+                                  centers=[(g.letter,g.center) for g in wheel]))
+            self.enter(Phase.BANK)
+        return True
+
+    def careful(self):
+        return (any(self.health) or (not self.health and
+                (self.level,self.wheel) in self.history.slow))
+
+    def sent(self, word, verdict, path, seconds, delayed):
+        if self.phase in (Phase.RECOVER,Phase.SCAN):
+            self.enter(Phase.BANK)
+        self.health.append(verdict=="mismatch" or delayed or seconds>3)
+        self.inputs += 1
+        self.matches += verdict=="match"
+        self.log(verdict or "unknown",dict(word=word,path=path,seconds=round(seconds,3),
+                                          delayed=delayed,words=self.record.snapshot()))
+
+    def tick(self, frame):
+        dt = frame.info.get("native_frame_interval")
+        if isinstance(dt,(float,int)) and dt>0:
+            self.fps = round(1/dt,1)
+        self.log()
+
+    def escalate(self, stage):
+        if stage <= self.stage:
+            return False
+        if not self.stage:
+            self.recoveries += 1
+        self.stage = stage
+        self.enter(Phase.RECOVER)
+        self.log("stall",stage)
+        return stage in (60,90,120,180)
+
+    def wake(self, first):
+        if not first or first in self.wakes:
+            return False
+        self.wakes.add(first)
+        self.activity = self.clock()
+        self.stage = 0
+        self.enter(Phase.SCAN)
+        return True
+
+
+class ConflictingBoard(Exception):
+    """Do not send a gesture when live evidence conflicts with navigation."""
+
+
+class EntranceBlocked(Exception):
+    """Exhausted an automatic budget, distinct from a user's F12 pause."""
+
+
+def consensus(native, frame, cmd, guard):
+    """Passive recognition only. Never reuse the returned frame for a tap."""
+    from wordscaper.vision.startup import game_screen_ready
+    try:
+        guard()
+        first = game_screen_ready(frame,cmd)
+        if first is None:
+            return None
+        guard()
+        newer = native.capture_fresh(frame,timeout=1.5)
+        if (newer is None or newer.info.get("native_frame_id",-1)
+                <= frame.info.get("native_frame_id",-1)):
+            return None
+        second = game_screen_ready(newer,cmd)
+        guard()
+        return first if first==second else None
+    except ValueError:
+        return None
+
+
+def numbered_game(frame, cmd, control):
+    """Restrict a recovery launch to the current positively identified board."""
+    if not control.record or control.expected:
+        return False
+    from wordscaper.vision.startup import game_screen_ready
+    try:
+        return game_screen_ready(frame,cmd) == f"Level {control.level} puzzle"
+    except (RuntimeError,ValueError,OSError):
+        return False

@@ -15,6 +15,7 @@ import numpy as np
 from wordscaper.device.native_ios import Hotkeys, NativeIOS, PreviewCheck, NativeConnectionLost, PauseRequested, StopRequested
 from wordscaper.solver.lexicon import Lexicon
 from wordscaper.device.reliability import Session, supplements
+from wordscaper.device.supervisor import Phase, EntranceBlocked, consensus, numbered_game, ConflictingBoard
 from wordscaper.device.red_play import try_last_unseen, recover_colored_catalog
 from wordscaper.vision.red_crossword import white_board_hint
 from wordscaper.solver.answer_bank import IndexedAnswerBank
@@ -591,6 +592,8 @@ class LevelOpenRetry:
         held = getattr(native,"supports_held_tap",False) is True
         if self.recovering(button.level):
             if self.session.entrance_retry_sent:
+                if self.session.supervisor:
+                    raise EntranceBlocked
                 print(f"LEVEL {button.level} still blocked after reconnect. F12 retries.", flush=True)
                 raise PauseRequested()
             return (x-round(.18*width),y),({"hold":.18} if held else {})
@@ -606,6 +609,8 @@ class LevelOpenRetry:
         self.failures += 1
         self.attempts.append({"point":list(point),"hold":options.get("hold",.06)})
         if self.recovering(self.level):
+            if self.session.supervisor:
+                raise EntranceBlocked
             print(f"LEVEL {self.level} did not open after reconnect. Paused for F12.", flush=True)
             raise PauseRequested()
         if self.failures >= 3:
@@ -640,11 +645,14 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         return frame, None
 
     recovering = retry_state is not None and retry_state.recovering(button.level)
+    control = getattr(getattr(retry_state,"session",None),"supervisor",None)
+    if control and not control.permits(button.level):
+        raise ValueError("Unexpected level after confirmed completion.")
     # The home screen can fade in while OCR is running. Retry a missing
     # label briefly, but never tap a different level or an unverified button.
     for attempt in range(6):
         guard()
-        if recovering:
+        if recovering or control:
             prior_id = frame.info.get("native_frame_id")
             frame = native.capture_fresh(frame, timeout=1.5)
             if (frame is None or prior_id is None or
@@ -662,7 +670,7 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
             time.sleep(.25)
     else:
         raise ValueError("Level button changed before tap; press F12 to rescan.")
-    if recovering and any(abs(a-b) > 8 for a,b in zip(button.bounds,current.bounds)):
+    if (recovering or control) and any(abs(a-b) > 8 for a,b in zip(button.bounds,current.bounds)):
         raise ValueError("Level button moved after reconnect; rescanning.")
     point, options = ((current.center,{}) if retry_state is None
                       else retry_state.profile(current,native))
@@ -862,6 +870,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     if session is None:
         session = Session()
     args._word_session = session
+    control = session.supervisor = getattr(args,"_control",None)
+    if control and rescan_next:
+        last_activity_at = control.activity
+        expected_next = control.expected
+        transition_confirmed = expected_next is not None
     drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     numbered = NumberedQueue()
     bank_first_state = BankFirstState()
@@ -874,7 +887,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         bank_first_state.session = wheel_recovery_state.session = red_state.session = session
         red_state.supplemental_path = extra_path
     red_missing_scans = 0
-    opened_level_hint = None
+    opened_level_hint = control.opened if control and rescan_next else None
     wheel_cache = WheelReadCache()
     bank_first_enabled = perpetual and not getattr(args, "geometry_first", False)
     drop_reference = None
@@ -889,6 +902,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     def advance_results(finished):
         nonlocal numbered, opened_level_hint, active_signature, active_answer_bank
         nonlocal expected_next, transition_confirmed, transition_since, made_progress, quick_until
+        if control:
+            if (control.opened or (control.record and control.level)) and finished != (control.opened or control.level):
+                raise ConflictingBoard
+            if control.expected and finished != control.expected-1:
+                raise ConflictingBoard
+            control.clear(finished)
         session.records.clear()
         numbered = NumberedQueue()
         wheel_recovery_state.reset()
@@ -942,6 +961,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             if not automatic_rescan:
                 last_activity_at = time.monotonic()
                 session.progress()
+                if control:
+                    control.record = control.expected = control.opened = control.level = None
+                    control.wheel = ""
+                    control.stage = 0
+                    control.progress()
+                    control.enter(Phase.SCAN)
                 session.records.clear()
                 numbered = NumberedQueue()
                 resume_catalog=catalog_resume_snapshot(red_state)
@@ -987,6 +1012,19 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             for attempt in range(3):
                 frame_started = time.perf_counter()
                 frame = native.capture()
+                if control:
+                    control.tick(frame)
+                    if control.phase == Phase.WATCH:
+                        seen = consensus(native,frame,args.tesseract_cmd,lambda:hotkeys.guard(stop))
+                        blocked = f"Level {session.stalled_entrance} home button"
+                        if seen != blocked and control.wake(seen):
+                            last_activity_at = control.activity
+                            session.progress()
+                            numbered = NumberedQueue()
+                        else:
+                            wait_for_recovery(5,lambda:hotkeys.guard(stop))
+                        queue_active = level_complete = True
+                        break
                 if (session.stage >= 120 and not session.reconnected and session.stale >= 0
                         and frame.info.get("native_frame_id") is not None):
                     hotkeys.guard(stop)
@@ -1118,6 +1156,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         # A first submission is bounded queue activity, not a
                         # confirmed fill. Failed preflights never renew time.
                         last_activity_at = time.monotonic()
+                        if control:
+                            control.progress(verified=False)
                         session.progress()
                         recovery_streak = 0
                     if sent is not False:
@@ -1199,6 +1239,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                               guard=lambda:hotkeys.guard(stop),
                                               tesseract_cmd=args.tesseract_cmd):
                                 drop_session.reset()
+                                if control:
+                                    control.enter(Phase.SPECIAL)
                                 drop_session.active = True
                                 args._drop_session_active = True
                                 drop_reference,cached_drop_wheel = None,[]
@@ -1291,6 +1333,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             red_missing_scans = 0
                             numbered = NumberedQueue()
                             opened_level_hint = opened_level
+                            if control:
+                                control.opening(opened_level)
                             made_progress = True
                             print(f"Level {opened_level} opened; checking answer bank.",flush=True)
                         level_complete = True
@@ -1890,6 +1934,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         popup_retry.reset()
                         numbered = NumberedQueue()
                         opened_level_hint = opened_level
+                        if control:
+                            control.opening(opened_level)
                         red_state.reset()
                         if perpetual:
                             level_complete = True
@@ -2263,6 +2309,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
             if perpetual and matched_bank and sorted(matched_bank.get("wheel","")) == sorted(report["letters"]):
                 record = session.board(matched_bank.get("level"), matched_bank["wheel"], matched_bank["answers"])
                 if record:
+                    if control:
+                        control.bind(matched_bank["level"],wheel,record)
+                        control.enter(Phase.CROSS)
                     record.restore(attempted_words, verified_words)
             blocked = filled_words | active_completed_words | verified_words
             pending_words = eligible_words(
@@ -2423,7 +2472,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
 
                 verified_words.add(word)
                 if record:
-                    record.confirmed.add(word)
+                    record.confirm(word)
                 if perpetual:
                     geometry_history.remember(pil_to_bgr(after),wheel,layout,word,_same_play_surface)
                 made_progress = True
@@ -2487,7 +2536,15 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     flush=True,
                 )
 
+        except ConflictingBoard:
+            print("Screen conflicts with active level. Waiting for fresh evidence.",flush=True)
+        except EntranceBlocked:
+            control.enter(Phase.WATCH)
+            print("Entrance still blocked. Monitoring for a screen change.",flush=True)
         except PauseRequested:
+            if control:
+                control.pauses += 1
+                control.enter(Phase.PAUSED)
             running = rescan_next = args._perpetual_active = False
             print("Paused. Any held touch was released. Press F12 to resume or Esc to exit.", flush=True)
         except StopRequested:
@@ -2522,6 +2579,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 elapsed = now-last_activity_at
                 # Keep the remaining idle budget across temporary misses.
                 stage = 0 if queue_active else session.next_stage(elapsed, exhausted and not made_progress)
+                if control and made_progress:
+                    control.progress()
+                if control and control.phase == Phase.WATCH:
+                    stage = 0
                 if stage >= 90:
                     stall_snapshot = red_state.diagnostics()
                 if stage:
@@ -2541,6 +2602,8 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 frame, pil_to_bgr(frame), _same_play_surface)
                         if retain_red:
                             print("Recovery: retaining verified catalog geometry and word history.", flush=True)
+                    if control and stage>=10:
+                        numbered = NumberedQueue()
                     if stage >= 10:
                         wheel_cache = WheelReadCache()
                         if not retain_red and red_state.layout and any(not t.filled for t in red_state.layout.tiles.values()):
@@ -2577,7 +2640,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 if stage >= 90:
                     # A puzzle gets a second pass. Unknown screens never
                     # justify restarting navigation or clearing popup guards.
-                    if stage >= 180 or not session.records:
+                    if control:
+                        print("Recovery: retaining word evidence across refresh.",flush=True)
+                    elif stage >= 180 or not session.records:
                         running = rescan_next = args._perpetual_active = False
                         print("Recovery standby. F12 retries.",flush=True)
                     else:
@@ -2596,6 +2661,15 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         },indent=2),encoding="utf-8")
                     except OSError:
                         pass
+                if control and stage and control.escalate(stage):
+                    # HID and the video reader share one tunnel lifetime.
+                    # A transport refresh always recreates both endpoints.
+                    if stage == 180:
+                        control.enter(Phase.WATCH)
+                    control.launch = bool(stage==120 and getattr(args,"startup",None)
+                                          and frame is not None and not stop.is_set()
+                                          and numbered_game(frame,args.tesseract_cmd,control))
+                    raise NativeConnectionLost(f"Watchdog stage {stage}, refreshing native services")
             if running and not stop.is_set():
                 rescan_next = True
                 recovery_streak = 0 if made_progress or expected_next is not None or time.monotonic() < home_wait_until else recovery_streak + 1
@@ -2607,6 +2681,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                     try:
                         wait_for_recovery(delay, lambda: hotkeys.guard(stop))
                     except PauseRequested:
+                        if control:
+                            control.pauses += 1
+                            control.enter(Phase.PAUSED)
                         rescan_next = args._perpetual_active = False
                         print("Paused. Press F12 to resume or Esc to exit.", flush=True)
                     except StopRequested:

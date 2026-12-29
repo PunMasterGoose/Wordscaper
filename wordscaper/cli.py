@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--max-solutions", type=int, default=100)
     ios.add_argument("--max-words", type=int, default=1,
                      help="stop after this many confirmed words per F12 run; 0 enables perpetual recovery and play")
+    ios.add_argument("--legacy-play", action="store_true",
+                     help="use the original Lab perpetual controller without local history")
     ios.add_argument("--geometry-first", action="store_true",
                      help="disable catalog-first fast play and use the crossword solver")
     ios.add_argument("--tesseract-cmd", type=str, default=None)

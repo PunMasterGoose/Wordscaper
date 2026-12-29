@@ -294,6 +294,18 @@ def _record(state):
             if state.catalog_shape_verified():
                 record.colors.update(t.fill_rgb for t in state.layout.tiles.values()
                                      if t.filled and t.fill_rgb is not None)
+                control = getattr(state.session,"supervisor",None)
+                if control and state.wheel and control.bind(state.level,state.wheel,record):
+                    from .supervisor import Phase
+                    if control.phase != Phase.CROSS:
+                        control.enter(Phase.CROSS)
+                    signature = tuple((t.center,t.filled,t.letter,t.fill_rgb)
+                                      for t in state.layout.tiles.values())
+                    if signature != getattr(record,"last_layout",None):
+                        record.last_layout = signature
+                        control.log("layout",dict(grid=state.layout.to_dict(),
+                                                  palette=sorted(record.colors),
+                                                  words=record.snapshot()))
             return record
 
 
@@ -737,7 +749,7 @@ def _play_red_word(native,frame,layout,state,*,guard,tesseract_cmd,
                 timing()
                 return False, latest
             if record and not trial:
-                record.confirmed.add(candidate.word)
+                record.confirm(candidate.word)
             state.confirmed.add(candidate.word)
             state.input_recovery=0
             # Remember confirmed faces immediately; later animations can no

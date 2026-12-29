@@ -14,6 +14,12 @@ class BoardRecord:
     reopened: set = field(default_factory=set)
     trials: set = field(default_factory=set)
     colors: set = field(default_factory=set)
+    supervisor: object = field(default=None,repr=False,compare=False)
+
+    def confirm(self, word):
+        self.confirmed.add(word)
+        if self.supervisor and self.supervisor.record is self:
+            self.supervisor.log("confirmed",self.snapshot())
 
     def last_untried(self):
         remaining = self.answers - self.confirmed - self.attempts.keys()
@@ -29,6 +35,8 @@ class BoardRecord:
     def sent(self, word, count, verdict):
         self.attempts[word] = max(self.attempts.get(word, 0), count)
         self.previews[word] = verdict
+        if self.supervisor and self.supervisor.record is self:
+            self.supervisor.log("submission",dict(word=word,count=count,preview=verdict))
 
     def status(self, word):
         if word in self.confirmed:
@@ -46,6 +54,7 @@ class BoardRecord:
 @dataclass
 class Session:
     records: dict = field(default_factory=dict)
+    supervisor: object = None
     stage: int = 0
     reconnected: bool = False
     stale: int = 0
@@ -56,11 +65,14 @@ class Session:
     def board(self, level, letters, answers):
         if not level or not letters or not answers:
             return None
+        if self.supervisor and not self.supervisor.permits(level):
+            from .supervisor import ConflictingBoard
+            raise ConflictingBoard
         key = (level, "".join(sorted(letters)))
         if key not in self.records:
             if len(self.records) >= 4:
                 self.records.pop(next(iter(self.records)))
-            self.records[key] = BoardRecord(frozenset(answers))
+            self.records[key] = BoardRecord(frozenset(answers),supervisor=self.supervisor)
         return self.records[key]
 
     def progress(self):

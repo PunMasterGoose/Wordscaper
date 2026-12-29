@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -71,6 +72,16 @@ def _has_centered_glyph(
     return False
 
 
+@lru_cache(maxsize=192)
+def _cell_votes(cmd, shape, pixels, psm):
+    """Cache immutable OCR votes only, never a tile location or fill flag."""
+    binary = np.frombuffer(pixels,dtype=np.uint8).reshape(shape)
+    data = pytesseract.image_to_data(binary,config=(
+        f"--psm {psm} -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        output_type=pytesseract.Output.DICT,timeout=4)
+    return tuple(zip(data["text"],data["conf"]))
+
+
 def _read_cell_letter(
     crop: np.ndarray,
     tile: Tile,
@@ -94,15 +105,8 @@ def _read_cell_letter(
     readings: list[tuple[str, float]] = []
 
     def read(binary: np.ndarray, psm: int) -> None:
-        data = pytesseract.image_to_data(
-            binary,
-            config=(
-                f"--psm {psm} "
-                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            ),
-            output_type=pytesseract.Output.DICT,
-        )
-        for text, confidence in zip(data["text"], data["conf"]):
+        cmd = pytesseract.pytesseract.tesseract_cmd
+        for text, confidence in _cell_votes(cmd,binary.shape,binary.tobytes(),psm):
             value = text.strip().upper()
             try:
                 score = float(confidence)

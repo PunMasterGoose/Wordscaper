@@ -1,5 +1,7 @@
 # Wordscaper
 
+[Wordscaper 2.0 perpetual iPhone mode and field test](WORDSCAPER_2.md)
+
 [PhoneBot Lab setup and tests](PHONEBOT_LAB.md)
 
 An offline, screenshot-driven Wordscapes crossword recognizer and dictionary constraint solver.

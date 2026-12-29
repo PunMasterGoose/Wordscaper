@@ -349,7 +349,7 @@ def _read_single_glyph(
                 f"--psm {psm} "
                 "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
             ),
-            output_type=pytesseract.Output.DICT,
+            output_type=pytesseract.Output.DICT, timeout=4,
         )
         pass_votes = []
         for text, confidence in zip(data["text"], data["conf"]):
@@ -454,7 +454,7 @@ def _read_glyph_batch(
             "--psm 6 "
             "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         ),
-        output_type=pytesseract.Output.DICT,
+        output_type=pytesseract.Output.DICT, timeout=4,
     )
     # Each row has a known vertical extent. A missing/merged OCR token
     # cannot shift all later letters onto the wrong physical coordinates.

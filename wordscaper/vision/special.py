@@ -255,7 +255,7 @@ def read_drop_wheel(frame, tesseract_cmd=None):
                 letter = "I"
             else:
                 letter = pytesseract.image_to_string(
-                    glyph,config="--psm 8 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    glyph,timeout=4,config="--psm 8 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
                 ).strip().upper()
             if not re.fullmatch("[A-Z]",letter):
                 break

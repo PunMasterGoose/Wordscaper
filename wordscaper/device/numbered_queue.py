@@ -10,6 +10,10 @@ from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words, scan_red_candidates
 from collections import Counter
+from .supervisor import Phase
+from concurrent.futures import ThreadPoolExecutor
+
+_heading = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Queue heading")
 
 
 def resume_priority(frame, wheel, answers, cmd, entry=None):
@@ -57,15 +61,21 @@ class NumberedQueue:
     def recheck_delayed(self, obs, entries, opened, cmd, same_surface):
         """Verify the same physical puzzle independently after a stale preview."""
         ident = obs.frame.info.get("native_frame_id")
-        if (not isinstance(ident, int) or ident <= self.delayed_after
+        if (not isinstance(ident, int) or (self.delayed_after is not None and ident <= self.delayed_after)
                 or opened not in (None, self.level)
-                or not self.matches(obs.frame, obs.image, same_surface)
-                or red_numbered_level(obs.frame, cmd) != self.level):
+                or not self.matches(obs.frame, obs.image, same_surface)):
             return False
+        # Independent crops from one immutable frame. Never transfer a
+        # recognizer future across gestures or share a wheel OCR cache.
+        heading = _heading.submit(red_numbered_level,obs.frame,cmd)
         try:
             wheel = detect_wheel_letters(obs.image, tesseract_cmd=cmd, cache=None,
                                          require_ring=True)
         except ValueError:
+            return False
+        finally:
+            level = heading.result(timeout=5)
+        if level != self.level:
             return False
         if not wheel or not complete_wheel(wheel, obs.image) or len(wheel) != len(self.wheel):
             return False
@@ -90,7 +100,7 @@ class NumberedQueue:
         if visible is None and opened is None:
             visible = obs.read("level", lambda: detect_level(obs.image, tesseract_cmd=cmd))
         level = opened or visible
-        if level is None:
+        if level is None or (session.supervisor and not session.supervisor.permits(level)):
             return False
         try:
             wheel = obs.read("wheel.strict", lambda: detect_wheel_letters(
@@ -114,6 +124,9 @@ class NumberedQueue:
         answers = frozenset(w.upper() for w in entry["answers"])
         record = session.board(level, (g.letter for g in wheel), answers)
         if record is None or record.answers != answers:
+            return False
+        control = session.supervisor
+        if control and not control.bind(level, wheel, record):
             return False
         if self.record is not record:
             # A newly opened level always starts directly with the bank.
@@ -154,7 +167,27 @@ class NumberedQueue:
         record = self.record
         pending = sorted(record.answers - record.confirmed - record.attempts.keys(),
                          key=lambda w: (w not in self.preferred, -len(w), w))
+        control = session.supervisor
+        retry = False
+        if control and not pending:
+            # Limit redundant swipes when preview OCR is unavailable. Leave
+            # the third attempt to independently verified physical crossings.
+            uncertain = sorted((w for w in record.answers-record.confirmed
+                                if record.attempts.get(w)==1 and record.previews.get(w)!="match"),
+                               key=lambda w:(record.previews.get(w)!="mismatch",-len(w),w))
+            budget = 3-sum(n>1 for n in record.attempts.values())
+            if uncertain and budget>0:
+                control.enter(Phase.RETRY)
+                pending = uncertain[:budget]
+                retry = True
+                guard()
+                if not self.recheck_delayed(obs, entries, opened, cmd, same_surface):
+                    self.deferred = True
+                    control.enter(Phase.CROSS)
+                    return False
         if not pending:
+            if control:
+                control.enter(Phase.CROSS)
             self.deferred = True
             print("Answer queue finished. Checking results or remaining crossings.", flush=True)
             return False
@@ -176,10 +209,13 @@ class NumberedQueue:
         self.misses = 0
         guard()
         print(f"Answer queue L{self.level}: {word} ({len(pending)} left).", flush=True)
-        verdict = native.swipe_points(before, self.paths.take(word, self.wheel, build_path),
+        careful = retry or bool(control and control.careful())
+        path = self.paths.take(word, self.wheel, build_path)
+        started = time.monotonic()
+        verdict = native.swipe_points(before, path,
                                       guard=guard, target=word, wheel=self.wheel,
-                                      fast=True, accelerate=self.streak >= 2)
-        record.sent(word, 1, verdict)
+                                      fast=not careful, accelerate=not careful and self.streak >= 2)
+        record.sent(word, 2 if retry else 1, verdict)
         check = PreviewCheck(native, word, verdict)
         # Allow the preview to resolve and the wheel to settle. Never wait
         # on the appearance, shape or color of the crossword itself.
@@ -192,12 +228,24 @@ class NumberedQueue:
                 break
             latest = fresh
             check.observe(fresh)
-            if check.verdict == "mismatch":
+            if check.verdict == "mismatch" or (control and check.verdict=="match" and
+                                                len(pending)>1 and not careful):
                 break
             time.sleep(.025)
         record.previews[word] = check.verdict
         self.streak = self.streak + 1 if check.verdict == "match" else 0
-        if check.verdict == "mismatch":
+        if control:
+            text = getattr(native, "last_preview_text", None)
+            delayed = (isinstance(text,str) and len(text)>=2 and
+                       self.previous_word.startswith(text) and not word.startswith(text))
+            control.sent(word, check.verdict, path, time.monotonic()-started, delayed)
+            if check.verdict=="mismatch":
+                # Both stale previews and actual errors require live evidence
+                # before continuing. Never infer acceptance from a prefix.
+                self.delayed_after = latest.info.get("native_frame_id")
+                if not isinstance(self.delayed_after,int):
+                    self.deferred = True
+        elif check.verdict == "mismatch":
             text = getattr(native, "last_preview_text", None)
             ident = latest.info.get("native_frame_id")
             if (isinstance(text, str) and len(text) >= 3 and self.previous_word.startswith(text)

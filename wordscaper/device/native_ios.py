@@ -290,6 +290,11 @@ async def run_session(args):
         startup = getattr(args, "startup", None)
         was_playing = getattr(args, "_perpetual_active", False)
         launch_requested = startup is not None and startup.needs_launch(was_playing)
+        control = getattr(args, "_control", None)
+        recovery_launch = bool(control and was_playing and startup and control.launch)
+        if control and was_playing:
+            launch_requested = False
+            control.launch = False
         launch_ok = False
         if launch_requested:
             from phonebotcore import launch_game
@@ -335,6 +340,28 @@ async def run_session(args):
                 frame.save("diagnostics/last_native_frame.png")
                 print(f"Native video ready: {frame.width}x{frame.height}.", flush=True)
 
+                if recovery_launch:
+                    # Re-evaluate after the five-second reconnect window. A
+                    # switch to another app cancels the launch request.
+                    from .supervisor import numbered_game, Phase
+                    from phonebotcore import launch_game
+                    keys = Hotkeys()
+                    current = await asyncio.to_thread(numbered_game,frame,args.tesseract_cmd,control)
+                    if keys.stopped():
+                        args._perpetual_active = False
+                        return
+                    if keys.f12_pressed():
+                        args._perpetual_active = False
+                        control.enter(Phase.PAUSED)
+                    elif current:
+                        try:
+                            await launch_game(rsd,startup.target)
+                            launch_ok = launch_requested = True
+                        except Exception as exc:
+                            print(f"Recovery launch failed ({exc}). Monitoring.",flush=True)
+                            control.enter(Phase.WATCH)
+                    else:
+                        control.enter(Phase.WATCH)
                 if launch_requested:
                     recognized = None
                     if launch_ok:
@@ -371,6 +398,9 @@ async def run_session(args):
                             print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
                                   "open Wordscapes and press F12 when ready.", flush=True)
                     args._perpetual_active = startup.finish_launch(bool(recognized), was_playing)
+                    if recovery_launch and not recognized:
+                        control.enter(Phase.WATCH)
+                        args._perpetual_active = True
 
                 from .runner import run_interactive
                 worker = asyncio.create_task(asyncio.to_thread(run_interactive, native, args, stop))
@@ -405,6 +435,13 @@ def run_native(args):
     print(f"Connecting to iPhone over {'paired Wi-Fi' if transport == 'wifi' else 'USB'}. "
           "Stop any other native mirror first.", flush=True)
     reconnecting = False
+    control = None
+    if (getattr(args,"legacy_play",True) is False and args.max_words == 0
+            and not getattr(args,"geometry_first",False)):
+        from .supervisor import Supervisor, History
+        directory = Path("diagnostics")/"wordscaper"
+        control = args._control = Supervisor(History(directory))
+        print(f"Wordscaper Live: {(directory/'live.html').resolve()}",flush=True)
     try:
         while True:
             try:
@@ -435,9 +472,17 @@ def run_native(args):
                 hotkeys = Hotkeys()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
+                    if control and hotkeys.f12_pressed():
+                        args._perpetual_active = False
+                        control.launch = False
                     if hotkeys.stopped():
                         args._perpetual_active = False
                         return
                     time.sleep(.1)
     except KeyboardInterrupt:
         print("Wordscaper native iPhone session stopped.", flush=True)
+    finally:
+        if control:
+            from .supervisor import Phase
+            control.enter(Phase.STOP)
+            control.history.close()

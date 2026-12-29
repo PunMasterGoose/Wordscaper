@@ -10,3 +10,5 @@ data/*.txt
 .DS_Store
 !data/level5-smoke-test.txt
 lab-runs/
+
+diagnostics/wordscaper/

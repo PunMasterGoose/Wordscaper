@@ -185,6 +185,8 @@ class WheelRecoveryState:
             return False
         self.record = self.session.board(self.level, letters, entry["answers"]) if self.session and entry else None
         if self.record:
+            if self.session.supervisor:
+                self.session.supervisor.bind(self.level,wheel,self.record)
             self.record.restore(self.attempts, self.confirmed)
         self.ranked,self.observed = rank_wheel_candidates(
             letters,layout,entries,lexicon,frequencies,
@@ -345,7 +347,7 @@ def play_wheel_recovery(native,frame,state,*,guard,tesseract_cmd,to_bgr,
             return True,progress,latest
         if accepted:
             if state.record:
-                state.record.confirmed.add(word)
+                state.record.confirm(word)
             state.confirmed.add(word)
             state.consecutive_misses = 0
             progress = True

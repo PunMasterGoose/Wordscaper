@@ -89,7 +89,8 @@ def test_mismatch_stops_queue_and_preserves_attempt(puzzle):
     native.swipe_points.assert_called_once()
 
 
-def test_router_sends_full_queue_then_handles_result_without_grid(puzzle, monkeypatch, tmp_path):
+@pytest.mark.parametrize("v2",[False, True])
+def test_router_sends_full_queue_then_handles_result_without_grid(puzzle, monkeypatch, tmp_path, v2):
     from threading import Event
     from wordscaper.device import runner
 
@@ -111,6 +112,9 @@ def test_router_sends_full_queue_then_handles_result_without_grid(puzzle, monkey
     dictionary.write_text("EEK\nRED\n")
     args = SimpleNamespace(dictionary=dictionary, answer_bank=None, max_words=0,
                            max_solutions=25, tesseract_cmd=None)
+    if v2:
+        from wordscaper.device.supervisor import Supervisor
+        args._control = Supervisor(Mock(slow=set(),dropped=0))
     grid = Mock(side_effect=AssertionError("unexpected grid detection"))
     for name, value in {
         "DIAGNOSTICS": tmp_path, "load_answer_bank": lambda path: entries,
@@ -126,6 +130,9 @@ def test_router_sends_full_queue_then_handles_result_without_grid(puzzle, monkey
     assert native.capture.call_count == 7
     assert native.swipe_points.call_count == 6
     grid.assert_not_called()
+    if v2:
+        assert args._control.cleared == {481}
+        assert args._control.expected == 482
 
 
 def test_verified_opening_never_needs_a_grid(puzzle, monkeypatch):

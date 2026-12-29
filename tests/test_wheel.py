@@ -24,7 +24,8 @@ def test_batch_wheel_ocr_uses_one_tesseract_process(monkeypatch):
 
     calls = []
 
-    def fake_image_to_data(sheet, *, config, output_type):
+    def fake_image_to_data(sheet, *, config, output_type, timeout):
+        assert 0 < timeout <= 4
         calls.append((sheet.copy(), config, output_type))
         return {
             "text": ["G", "H", "S", "T"],
