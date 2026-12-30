@@ -369,9 +369,18 @@ async def run_session(args):
                         from wordscaper.vision.startup import game_screen_ready
                         startup_keys = Hotkeys()
                         print("AutoLaunch: waiting for a verified game screen.", flush=True)
+                        last_checked = [frame]
+                        def recognize_screen(image):
+                            last_checked[0] = image
+                            try:
+                                return game_screen_ready(image,args.tesseract_cmd)
+                            except ValueError:
+                                # A partially rendered ring is a transient miss.
+                                return None
+
                         verification = asyncio.create_task(asyncio.to_thread(
                             wait_for_game, frame, native.capture_fresh,
-                            lambda image: game_screen_ready(image, args.tesseract_cmd),
+                            recognize_screen,
                             cancelled=lambda: stop.is_set() or startup_keys.stopped(),
                         ))
                         done, _ = await asyncio.wait({verification, service},
@@ -396,7 +405,7 @@ async def run_session(args):
                             print(f"AutoLaunch: verified {recognized}.", flush=True)
                         else:
                             if control:
-                                control.failure("startup screen unconfirmed",frame)
+                                control.failure("startup screen unconfirmed",last_checked[0])
                             print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
                                   "open Wordscapes and press F12 when ready.", flush=True)
                     args._perpetual_active = startup.finish_launch(bool(recognized), was_playing)

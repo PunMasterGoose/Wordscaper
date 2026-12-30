@@ -26,7 +26,7 @@ from wordscaper.vision.navigation_diagnostics import (capture_navigation, monito
 from wordscaper.vision.grid import detect_grid
 from wordscaper.vision.level import detect_level
 from wordscaper.vision.level_button import (detect_level_button, LevelScreenProbe,
-                                           level_screen_geometry_hint)
+                                           level_screen_geometry_hint, home_landmarks)
 from wordscaper.vision.popups import (clear_popups, detect_circled_close, PopupRetryState,
                                      prize_dash_panel, detect_prize_dash,
                                      detect_star_rush_timeout)
@@ -1122,11 +1122,16 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         made_progress = True
                         level_complete = True
                         break
+                def branded_home():
+                    return observation.read("home.landmarks",lambda:home_landmarks(observation.image))
+
                 def read_home_probe():
                     return observation.read("home.probe", lambda: detect_level_button(
                         observation.image,tesseract_cmd=args.tesseract_cmd,return_probe=True))
 
                 def queue_screen():
+                    if branded_home():
+                        return False
                     if numbered.matches(frame, observation.image, _same_play_surface):
                         return True
                     if level_screen_geometry_hint(observation.image):
@@ -1360,6 +1365,19 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                                 control.opening(opened_level)
                             made_progress = True
                             print(f"Level {opened_level} opened; checking answer bank.",flush=True)
+                        level_complete = True
+                        break
+                    if home_pending and branded_home():
+                        # A title and footer identify the app, never a tap.
+                        # Skip grid / wheel reconstruction on this home frame.
+                        if control and control.phase != Phase.NAV:
+                            control.enter(Phase.NAV)
+                            print("Wordscapes home recognized. Waiting for a complete level label.",flush=True)
+                        if time.monotonic()-last_transition_popup >= 6:
+                            cleared = clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
+                            last_transition_popup=time.monotonic()
+                            made_progress = cleared is not frame
                         level_complete = True
                         break
                     if home_pending or time.monotonic() < home_wait_until:

@@ -197,10 +197,58 @@ def _logo_shape(image):
                for x,y,bw,bh,area in stats[1:]) >= 5
 
 
+def home_landmarks(image):
+    """Identify the home scene without reading a button or selecting a tap.
+
+    The orange sun replaces the O. Look for its position, the lettering
+    immediately to its right and the separate row of circular menu icons.
+    Use small normalized strips so the check is cheap on puzzle frames.
+    """
+    if (cv2 is None or not isinstance(image,np.ndarray) or image.ndim!=3
+            or image.shape[2]!=3 or image.shape[0]<=image.shape[1] or image.shape[1]<160):
+        return False
+    h = image.shape[0]
+    title = cv2.resize(image[round(.13*h):round(.27*h)],(360,110),
+                       interpolation=cv2.INTER_AREA)
+    b,g,r = title.astype(np.int16).transpose(2,0,1)
+    gold = (r>165)&(g>100)&(b<110)&(r-b>100)
+    if gold[28:57,74:97].mean()<.36:
+        return False
+
+    def components(mask):
+        return cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
+
+    suns = [(x+w/2,y+height/2) for x,y,w,height,area in components(gold)
+            if 26<=w<=42 and 26<=height<=43 and .80<=w/height<=1.2
+            and 78<=x+w/2<=94 and 31<=y+height/2<=60
+            and .57<=area/(w*height)<=.90]
+    if len(suns)!=1:
+        return False
+    cy = suns[0][1]
+    letters = [x for x,y,w,height,area in components(title.min(axis=2)>185)
+               if 101<=x<=330 and 12<=w<=68 and 24<=height<=40
+               and abs(y+height/2-cy)<6 and area>=100]
+    if len(letters)<4 or min(letters)>144 or max(letters)<268:
+        return False
+    footer = cv2.resize(image[round(.755*h):round(.921*h)],(360,130),
+                        interpolation=cv2.INTER_AREA)
+    icons = {i for x,y,w,height,area in components(footer.min(axis=2)>175)
+             if 39<=w<=56 and 37<=height<=59 and abs(y+height/2-65)<15 and area>=105
+             for i in (43,112,180,248,317) if abs(x+w/2-i)<8}
+    if len(icons)>=2:
+        return True
+    # Snow can merge the white rims with the scenery. The inner profile,
+    # shield and gear still occupy three distinct aligned positions.
+    inner = {i for x,y,w,height,area in components(footer.min(axis=2)>175)
+             if 21<=w<=35 and 25<=height<=36 and abs(y+height/2-65)<7 and area>=310
+             for i in (43,112,317) if abs(x+w/2-i)<6}
+    return len(inner)==3
+
+
 def level_screen_geometry_hint(image):
     """Cheap preflight even when an old crossword identity looks valid."""
     return (isinstance(image,np.ndarray) and image.ndim==3
-            and (bool(_colored_button_outlines(image))
+            and (home_landmarks(image) or bool(_colored_button_outlines(image))
                  or bool(button_outlines(image,fallback=cv2 is None)) or _logo_shape(image)))
 
 
@@ -380,7 +428,7 @@ def probe_level_screen(image, *, tesseract_cmd=None):
         return LevelScreenProbe(matches[0],True)
     if len(matches)>1:
         return LevelScreenProbe(waiting_for_label=True)
-    logo_confirmed=_home_logo(image,cmd)
+    logo_confirmed=home_landmarks(image) or _home_logo(image,cmd)
     decorated=_decorated_button(image,cmd,logo_confirmed)
     # A centered outlined control whose label has not rendered yet is a
     # navigation candidate, never permission to tap. A readable unrelated

@@ -24,7 +24,11 @@ reconnection.
   continues with untried answers. Up to three uncertain words receive a more
   deliberate second attempt. Remaining work goes to crossing analysis and
   the existing last-word recovery. Queue submissions never prove a fill.
-- A fresh frame, stable bounds and the expected label gate home taps.
+- AutoLaunch can recognize the Wordscapes title and bottom menu icons even
+  when the level number is hidden. The same check helps classify diagnostic
+  images. Recognition alone never opens a level. If the outline is damaged,
+  the bot can look for a complete centered LEVEL label inside the home screen.
+  A fresh frame, stable bounds and the expected label gate home taps.
   Three ineffective contacts allow one retry after reconnect. If that fails,
   monitoring waits for a different recognized screen or manual F12 control.
 - At 5, 10, 20, 30 and 45 seconds of stalled progress, the existing watchdog
