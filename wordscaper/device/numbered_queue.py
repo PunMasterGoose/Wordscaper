@@ -6,7 +6,7 @@ from wordscaper.device.bank_first import complete_wheel, exact_catalog_entry
 from wordscaper.device.catalog_paths import CatalogPaths
 from wordscaper.device.native_ios import PreviewCheck
 from wordscaper.vision.level import detect_level
-from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_matches
+from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_matches, compact_countdown
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words, scan_red_candidates
 from collections import Counter
@@ -59,6 +59,7 @@ class NumberedQueue:
     delayed_count: int = 0
 
     restoring: bool = False
+    countdown: bool = False
 
     @classmethod
     def recover(cls, control, prior=None):
@@ -105,7 +106,8 @@ class NumberedQueue:
     def matches(self, frame, image, same_surface):
         return (self.reference is not None
                 and same_surface(self.reference, image, self.wheel, None)
-                and (self.heading is None or numbered_header_matches(self.heading, frame)))
+                and (compact_countdown(frame) if self.countdown else
+                     self.heading is None or numbered_header_matches(self.heading, frame)))
 
     def identify(self, obs, entries, session, opened, cmd, cache, same_surface):
         if self.deferred:
@@ -163,7 +165,11 @@ class NumberedQueue:
         self.restoring = False
         self.level, self.record = level, record
         self.wheel, self.reference = list(wheel), obs.image
-        self.heading = obs.frame if numbered_header_matches(obs.frame, obs.frame) else None
+        # A timer changes every second. Retain its shape, never its digits.
+        # The opening and complete catalog wheel are already verified above.
+        self.countdown = visible is None and compact_countdown(obs.frame)
+        self.heading = (obs.frame if not self.countdown and
+                        numbered_header_matches(obs.frame, obs.frame) else None)
         self.streak = 0
         print(f"Answer queue: LEVEL {level}, exact wheel, {len(answers)} answers.", flush=True)
         return True

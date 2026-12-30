@@ -1574,3 +1574,29 @@ def red_filled_centers(frame,tiles,*,violet=False,focus=None):
             return hits
         return {t.center for t in tiles if t.center not in focus and filled(t)}
     return {t.center for t in tiles if filled(t)}
+
+
+def compact_countdown(frame):
+    """Detect the small M:SS badge under the camera cutout, without OCR.
+
+    This is a changing header, never a level ID. Require three separate
+    tall digits and the two dots in the gap on a dark face.
+    """
+    w,h = frame.size
+    if w < 240 or h <= w:
+        return False
+    crop = frame.crop((round(.415*w),round(.067*h),round(.505*w),round(.082*h)))
+    ink = np.asarray(crop.convert("RGB").resize((65,24))).min(axis=2)
+    if (ink < 135).mean() < .60:
+        return False
+    mask = ink >= 165
+    runs = _runs(mask[3:21].any(axis=0))
+    digits = [(x,y) for x,y in runs if 5<=y-x<=14 and
+              mask[3:21,x:y].any(axis=1).sum()>=12]
+    if len(digits)!=3:
+        return False
+    left, right = digits[0][1],digits[1][0]
+    if not 20<=left<=24 or not 28<=right<=33:
+        return False
+    dots = mask[:,left:right].any(axis=1)
+    return bool(dots[8:13].any() and dots[15:20].any() and not dots[13:15].any())

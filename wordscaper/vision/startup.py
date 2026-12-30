@@ -6,7 +6,7 @@ from wordscaper.vision.level_button import detect_level_button, home_landmarks
 from wordscaper.vision.special import word_drop_entry, word_drop_count, read_drop_wheel, valid_drop_wheel
 from wordscaper.vision.wheel import detect_wheel_letters, valid_wheel_ring
 from wordscaper.vision.popups import detect_prize_dash, prize_dash_panel, detect_star_rush_timeout
-from wordscaper.vision.red_crossword import red_layout
+from wordscaper.vision.red_crossword import red_layout, compact_countdown
 
 
 def game_screen_ready(frame, tesseract_cmd=None):
@@ -23,6 +23,15 @@ def game_screen_ready(frame, tesseract_cmd=None):
     # These exact labels work for either SPECIAL PUZZLE or BONUS LEVEL.
     if word_drop_entry(frame,tesseract_cmd) is not None:
         return "Word Drop entrance"
+    if compact_countdown(frame):
+        # Passive wake only. A timer cannot supply a level or authorize input.
+        try:
+            wheel = detect_wheel_letters(image,tesseract_cmd=tesseract_cmd,require_ring=True)
+        except ValueError:
+            return None
+        if wheel and valid_wheel_ring([letter.center for letter in wheel],image.shape):
+            return "Timed crossword " + "".join(sorted(g.letter for g in wheel))
+        return None
     button = detect_level_button(image,tesseract_cmd=tesseract_cmd)
     if button is not None:
         return f"Level {button.level} home button"

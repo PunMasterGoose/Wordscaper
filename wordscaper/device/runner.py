@@ -1569,6 +1569,12 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                             },indent=2),encoding="utf-8")
                             print(f"Event hint only: timer={timed}, colored seeds={len(boxes)}, "
                                   f"no measured lattice ({red_missing_scans}/6).",flush=True)
+                            # Weak color hints can hide a post-level dialog
+                            # indefinitely. Give verified popup routing a turn
+                            # before escalating, without guessing a tap.
+                            if perpetual and red_missing_scans in (3,6) and not timed:
+                                frame = clear_popups(native,frame,guard=lambda:hotkeys.guard(stop),
+                                    tesseract_cmd=args.tesseract_cmd,retry_state=popup_retry)
                             exhausted = red_missing_scans>=6
                         level_complete = True
                         break
