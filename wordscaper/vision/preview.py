@@ -102,3 +102,57 @@ class SelectionPreview:
             if a and a == b and not self.target.startswith(a):
                 return 'mismatch'
         return 'unknown'
+
+
+class WordDropPreview(SelectionPreview):
+    """Read the centered row of pale bubbles independently of the target."""
+
+    def read(self, image):
+        if image.size != self.size or set(self.available) != {k for k,_ in self.templates}:
+            return None
+        w = self.size[0]
+        # Ignore the falling pieces above and the selected wheel below.
+        height = round(.155*w)
+        crop = self.crop(image)[:height]
+        changed = cv2.inRange(cv2.absdiff(crop,self.baseline[:height]),(0,0,0),(42,42,42)) == 0
+        peak = crop.max(axis=2)
+        pale = crop.min(axis=2)>150
+        margin = max(2,round(.008*w))
+        results = set()
+        # The brown lettering is brighter than the standard black ink.
+        # Antialiasing changes the stroke edges as the bubble settles.
+        for threshold in (110,120,130):
+            _,components,stats,_ = cv2.connectedComponentsWithStats(
+                (peak<threshold).astype(np.uint8),connectivity=8)
+            row = []
+            for index,(x,y,b,h,area) in enumerate(stats[1:],1):
+                if not (.033*w<=h<=.051*w and .07*h<=b<=1.35*h and area>=.055*h*h):
+                    continue
+                patch = pale[max(0,y-margin):y+h+margin,max(0,x-margin):x+b+margin]
+                if patch.mean()<.32:
+                    continue
+                row.append((x+b/2,y+h/2,x,y,b,h,index))
+            row.sort()
+            if not 2<=len(row)<=sum(self.available.values()):
+                continue
+            if abs(row[0][0]+row[-1][0]-crop.shape[1])>.025*w:
+                continue
+            if any(not .055*w<=q[0]-p[0]<=.078*w or abs(p[1]-q[1])>.008*w
+                   for p,q in zip(row,row[1:])):
+                continue
+            letters = []
+            for _,_,x,y,b,h,index in row:
+                ink = components[y:y+h,x:x+b]==index
+                # Brown strokes can land on equally dark scenery. Require
+                # fresh evidence in the letter or the enclosing pale disc.
+                region = np.s_[max(0,y-margin):y+h+margin,max(0,x-margin):x+b+margin]
+                if (changed[y:y+h,x:x+b][ink].mean()<.55 and
+                        changed[region][pale[region]].mean()<.65):
+                    break
+                label = _letter(ink,self.templates)
+                if not label:
+                    break
+                letters.append(label)
+            if len(letters)==len(row) and not Counter(letters)-self.available:
+                results.add("".join(letters))
+        return results.pop() if len(results)==1 else None

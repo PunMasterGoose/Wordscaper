@@ -145,12 +145,12 @@ class BonusList:
             return
         guard()
         print(f"Word Drop | {remaining} left | trying {word}",flush=True)
-        self.queue.finish(submit(native,fresh,path,wheel,word,self.queue.careful,guard))
+        self.queue.finish(submit(native,fresh,path,wheel,word,self.queue.careful,guard,word_drop=True))
 
 
-def submit(native,fresh,path,wheel,word,slow,guard):
+def submit(native,fresh,path,wheel,word,slow,guard,*,word_drop=False):
     return native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
-        require_preview=True,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
+        require_preview=True,word_drop=word_drop,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
         start_hold=.24 if slow else .16,waypoint_hold=.11 if slow else .04)
 
 

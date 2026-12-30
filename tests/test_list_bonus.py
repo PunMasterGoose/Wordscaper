@@ -55,5 +55,34 @@ def test_real_bonus_wheel_and_counter_preflight():
         assert native.swipe_points.call_count==i
     assert native.swipe_points.call_args.kwargs["target"]=="STONE"
     assert native.swipe_points.call_args.kwargs["require_preview"]
+    assert native.swipe_points.call_args.kwargs["word_drop"]
     assert mode.ui.word_drop_count(still,None)==2
     assert list(drop.queue.pending)==["EON"]
+
+
+def test_held_bubbles_release_without_retracing(monkeypatch):
+    from wordscaper.device.native_ios import NativeIOS
+    from wordscaper.vision.preview import WordDropPreview
+    path = os.getenv("WORDSCAPER_BUBBLES_ZIP")
+    words = ["STRAND","SEDAN","STEAD","SATED","STERN","TREND"]
+    samples = list(frames(path,range(4,22)))
+    wheel = mode.ui.detect_wheel_letters(mode.ui.pil_to_bgr(samples[0]),require_ring=True)
+    native = NativeIOS(None,None,None,("down","move","up"))
+    monkeypatch.setattr(mode.time,"sleep",lambda _:None)
+    for i,word in enumerate(words):
+        before,held,after = samples[3*i:3*i+3]
+        native.send = Mock()
+        native.capture_fresh = Mock(side_effect=[held])
+        path_points = mode.ui.build_wheel_path(word,wheel)
+        assert mode.submit(native,before,path_points,wheel,word,True,lambda:None,word_drop=True)=="match"
+        native.capture_fresh.assert_called_once()
+        assert native.send.call_args.args[1]=="up"
+        assert native.last_preview_text==word
+        assert WordDropPreview(held,wheel,word).read(held) is None
+        assert WordDropPreview(before,wheel,word).read(after) is None
+        other = WordDropPreview(before,wheel,word[::-1])
+        other.observe(held)
+        assert other.verdict()!="match"
+        partial = held.copy()
+        partial.paste(before.crop((330,780,400,870)),(330,780))
+        assert WordDropPreview(before,wheel,word).read(partial)!=word

@@ -81,7 +81,7 @@ class NativeIOS(_TransportNativeIOS):
         start_hold=0.14,
         fast=False,
         target=None, wheel=None, accelerate=False,
-        waypoint_hold=0.0, end_hold=.10, require_preview=False,
+        waypoint_hold=0.0, end_hold=.10, require_preview=False, word_drop=False,
     ):
         self._pending_preview = None
         self.last_preview_text = None
@@ -118,8 +118,9 @@ class NativeIOS(_TransportNativeIOS):
         delay = max(0.015, total_duration / max(1, total_steps))
         preview = None
         if target and wheel and (require_preview or os.getenv("WORDSCAPER_PREVIEW") != "0"):
-            from wordscaper.vision.preview import SelectionPreview
-            preview = SelectionPreview(frame, wheel, target)
+            from wordscaper.vision.preview import SelectionPreview, WordDropPreview
+            reader = WordDropPreview if word_drop else SelectionPreview
+            preview = reader(frame, wheel, target)
         if require_preview and (preview is None or frame.info.get("native_frame_id") is None):
             raise ValueError("Answer-list play requires live preview frames.")
         verdict = "unknown"
