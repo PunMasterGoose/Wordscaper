@@ -83,3 +83,55 @@ def test_faded_selections_and_lingering_preview():
         prior = SelectionPreview(read(29),wheel,"AMP")
         assert prior.read(read(31))=="AMP"
         assert prior.read(read(33)) is None
+
+
+def test_order_uses_strokes_even_with_deep_overlap():
+    import numpy as np
+    from wordscaper.vision.preview import _ordered_strokes
+
+    pixels = np.zeros((20,23),dtype=int)
+    pixels[:,0:3] = 1
+    pixels[17:,:15] = 1
+    pixels[:,19:] = 2
+    pixels[:3,6:] = 2
+    row = [(0,0,15,20,1),(6,0,17,20,2)]
+    assert _ordered_strokes(pixels,row)
+    # Same bounding rectangles, but now a stroke wraps around the other.
+    pixels[:,6:8] = 2
+    assert not _ordered_strokes(pixels,row)
+
+
+def test_replay_held_kerning_and_partial():
+    path = os.getenv("WORDSCAPER_KERNING_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_KERNING_ZIP to the Level 627 recording")
+    with zipfile.ZipFile(path) as z:
+        frames = json.loads(z.read("session.json"))["frames"]
+
+        def read(i):
+            with z.open(frames[i]["path"]) as file:
+                image = Image.open(file).convert("RGB")
+            image.info.update(frames[i])
+            return image
+
+        wheel = detect_wheel_letters(pil_to_bgr(read(22)),require_ring=True)
+        device = NativeIOS(None,None,None,("down","move","up"))
+        points = [next(g.center for g in wheel if g.letter==ch) for ch in "HARDLY"]
+        rejected = [i for i,f in enumerate(frames) if f["reason"]=="unverified_held_preview"]
+        assert len(rejected)==12
+        # The first held frame shows only L. It must not confirm LAD.
+        assert SelectionPreview(read(3),wheel,"LAD").read(read(4)) is None
+        for i in rejected[1:]:
+            before,held = read(i-1),read(i)
+            device.send = Mock()
+            device.capture_fresh = Mock(side_effect=[held])
+            with patch("wordscaper.device.native_ios.time.sleep"):
+                result = device.swipe_points(before,points,target="HARDLY",wheel=wheel,
+                                             require_preview=True)
+            assert result=="match"
+            device.capture_fresh.assert_called_once()
+            assert device.send.call_args.args[1]=="up"
+            wrong = SelectionPreview(before,wheel,"HARDY")
+            wrong.observe(held)
+            assert wrong.verdict()!="match"
+            assert SelectionPreview(held,wheel,"HARDLY").read(held) is None

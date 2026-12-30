@@ -21,6 +21,34 @@ def _letter(ink, templates):
     return ranked[0]
 
 
+def _ordered_strokes(components, row):
+    """Check horizontal reading order wherever two glyphs share a scanline.
+
+    A lower stroke can extend below the next letter's upper stroke. There
+    is no universal limit on how much the bounding rectangles may overlap.
+    """
+    for left, right in zip(row,row[1:]):
+        x,y,w,h,label = left
+        u,v,b,k,other = right
+        if u-x-w > .78*min(h,k):
+            return False
+        if x+w <= u:
+            continue
+        top, bottom = max(y,v), min(y+h,v+k)
+        if top >= bottom:
+            return False
+        strip = components[top:bottom,x:max(x+w,u+b)]
+        a, z = strip==label, strip==other
+        shared = a.any(axis=1) & z.any(axis=1)
+        if not shared.any():
+            return False
+        last_left = strip.shape[1]-1-a[:,::-1].argmax(axis=1)
+        first_right = z.argmax(axis=1)
+        if (last_left[shared] >= first_right[shared]).any():
+            return False
+    return True
+
+
 class SelectionPreview:
     def __init__(self, before, wheel, target):
         self.target = target.upper()
@@ -66,10 +94,7 @@ class SelectionPreview:
                 right = row[-1][0]+row[-1][2]
                 if abs((x+right)/2 - crop.shape[1]/2) > .04*w:
                     continue
-                # Kerning (especially PA) can overlap bounding rectangles
-                # even though no strokes touch. Isolate the connected ink
-                # of each individual letter before comparing templates.
-                if any(not -.24*h <= j-i-bw <= .78*h for (i,_,bw,_,_),(j,*_) in zip(row,row[1:])):
+                if not _ordered_strokes(components,row):
                     continue
                 letters = []
                 for i,j,bw,bh,index in row:
