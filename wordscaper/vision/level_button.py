@@ -197,16 +197,7 @@ def _logo_shape(image):
                for x,y,bw,bh,area in stats[1:]) >= 5
 
 
-def home_landmarks(image):
-    """Identify the home scene without reading a button or selecting a tap.
-
-    The orange sun replaces the O. Look for its position, the lettering
-    immediately to its right and the separate row of circular menu icons.
-    Use small normalized strips so the check is cheap on puzzle frames.
-    """
-    if (cv2 is None or not isinstance(image,np.ndarray) or image.ndim!=3
-            or image.shape[2]!=3 or image.shape[0]<=image.shape[1] or image.shape[1]<160):
-        return False
+def _title_landmarks(image):
     h = image.shape[0]
     title = cv2.resize(image[round(.13*h):round(.27*h)],(360,110),
                        interpolation=cv2.INTER_AREA)
@@ -230,19 +221,72 @@ def home_landmarks(image):
                and abs(y+height/2-cy)<6 and area>=100]
     if len(letters)<4 or min(letters)>144 or max(letters)<268:
         return False
+    return True
+
+
+def _menu_icons(image):
+    h = image.shape[0]
     footer = cv2.resize(image[round(.755*h):round(.921*h)],(360,130),
                         interpolation=cv2.INTER_AREA)
-    icons = {i for x,y,w,height,area in components(footer.min(axis=2)>175)
+    stats = cv2.connectedComponentsWithStats((footer.min(axis=2)>175).astype(np.uint8))[2][1:]
+    icons = {i for x,y,w,height,area in stats
              if 39<=w<=56 and 37<=height<=59 and abs(y+height/2-65)<15 and area>=105
              for i in (43,112,180,248,317) if abs(x+w/2-i)<8}
     if len(icons)>=2:
         return True
     # Snow can merge the white rims with the scenery. The inner profile,
     # shield and gear still occupy three distinct aligned positions.
-    inner = {i for x,y,w,height,area in components(footer.min(axis=2)>175)
+    inner = {i for x,y,w,height,area in stats
              if 21<=w<=35 and 25<=height<=36 and abs(y+height/2-65)<7 and area>=310
              for i in (43,112,317) if abs(x+w/2-i)<6}
     return len(inner)==3
+
+
+def _tabbed_outline(image):
+    """Measure the white rim around a level and its narrower difficulty tab.
+
+    An event banner can replace the title. Sparkles break closed contours
+    and scenery can match the rim color, so measure the two horizontal
+    edges and check for the inward step on both sides of the tab.
+    """
+    h,w = image.shape[:2]
+    y0 = round(.53*h)
+    mask = cv2.inRange(image[y0:round(.86*h)], (155,155,155), (255,255,255))
+    rows = np.flatnonzero((mask[:,round(.36*w):round(.64*w)]>0).mean(axis=1)>.9)
+    if not len(rows):
+        return None
+    edges = [int(band[0]) for band in np.split(rows,np.flatnonzero(np.diff(rows)>1)+1)
+             if len(band)<=.012*w]
+    boxes = []
+    for top in edges:
+        for bottom in edges:
+            span = bottom-top
+            if not .175*w<=span<=.215*w:
+                continue
+
+            def sides(start,end,left):
+                strip = mask[top+round(start*span):top+round(end*span)]
+                for center in (left,1-left):
+                    band = strip[:,round((center-.016)*w):round((center+.016)*w)]
+                    if (band>0).any(axis=1).mean()<.72:
+                        return False
+                return True
+
+            if sides(.21,.43,.265) and sides(.68,.87,.323):
+                boxes.append((round(.263*w),y0+top,round(.474*w),round(.63*span)))
+    return boxes[0] if len(boxes)==1 else None
+
+
+def _home_menu(image):
+    if (cv2 is None or not isinstance(image,np.ndarray) or image.ndim!=3
+            or image.shape[2]!=3 or image.shape[0]<=image.shape[1] or image.shape[1]<160):
+        return False
+    return _menu_icons(image)
+
+
+def home_landmarks(image):
+    """Require the menu row plus either the title or a stepped level rim."""
+    return _home_menu(image) and (_title_landmarks(image) or _tabbed_outline(image) is not None)
 
 
 def level_screen_geometry_hint(image):
@@ -299,6 +343,35 @@ def _decorated_button(image, cmd, logo_confirmed):
         if match:
             matches.append(LevelButton(int(match.group(1)),(int(x0+l),int(y0+t),int(r-l),int(b-t))))
     return matches[0] if len(matches)==1 else None
+
+
+def _tabbed_label(image, box, cmd):
+    """Reject glints and require one full-height glyph per OCR character."""
+    x,y,w,h = box
+    px,py = round(.08*w),round(.18*h)
+    crop = image[y+py:y+h-py,x+px:x+w-px]
+    mask = cv2.inRange(crop,(210,210,210),(255,255,255))
+    _,labels,stats,_ = cv2.connectedComponentsWithStats(mask)
+    tall = stats[:,3] >= .24*h
+    tall[0] = False
+    # A glint may join adjacent letters. Count a double-width component
+    # in the LEVEL prefix as two, never infer extra digits.
+    glyphs = sorted(stats[tall],key=lambda box:box[0])
+    count = len(glyphs) + sum(int(g[2] > .44*h) for g in glyphs[:4])
+    if not 6<=count<=11:
+        return None
+    ink = tall[labels]
+    value = _ocr(ink,cmd,psm=7)
+    if len(value)>count:
+        # A star attached to a digit can look like an extra character.
+        # Clean thin rays only after counting the original glyphs.
+        size = max(1,round(.023*h))
+        clean = cv2.morphologyEx(ink.astype(np.uint8),cv2.MORPH_OPEN,np.ones((size,size),np.uint8))
+        value = _ocr(clean>0,cmd,psm=7)
+    match = re.fullmatch(r"LEVEL([1-9]\d{0,5})",value)
+    if match and len(value)==count:
+        return LevelButton(int(match.group(1)),box)
+    return None
 
 
 def _exclude_detached_rim(mask):
@@ -406,6 +479,10 @@ def probe_level_screen(image, *, tesseract_cmd=None):
     cmd=resolve_tesseract_cmd(tesseract_cmd,required=False)
     if cmd is None:
         return LevelScreenProbe()
+    if not colored and _home_menu(image):
+        tab = _tabbed_outline(image)
+        if tab is not None:
+            return LevelScreenProbe(_tabbed_label(image,tab,cmd),True)
     matches=[]; partial=False; saw_text=False
     for box in colored:
         level,seen,readable=_read_label(image,box,cmd,sparkles=True)

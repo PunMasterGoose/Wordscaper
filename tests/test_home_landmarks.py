@@ -71,3 +71,25 @@ def test_seasonal_home_and_modal():
 def test_crossword_not_home():
     frame=next(frames("084227_245802",[-1]))
     assert not lb.home_landmarks(runner.pil_to_bgr(frame))
+
+
+def test_event_home_replay():
+    import json
+    path = os.getenv("WORDSCAPER_HOME_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_HOME_ZIP to the level 612 autumn recording")
+    with zipfile.ZipFile(path) as z:
+        records = json.loads(z.read("session.json"))["frames"]
+        assert len(records) == 28
+        for record in records:
+            with z.open(record["path"]) as source:
+                frame = Image.open(source).convert("RGB")
+            assert startup.game_screen_ready(frame) == "Wordscapes home screen"
+            button = lb.detect_level_button(runner.pil_to_bgr(frame))
+            assert button and button.level == 612
+            assert 350 <= button.center[0] <= 370 and 1080 <= button.center[1] <= 1100
+        frame.paste("black",(236,1064,483,1120))
+        assert startup.game_screen_ready(frame) == "Wordscapes home screen"
+        assert lb.detect_level_button(runner.pil_to_bgr(frame)) is None
+        frame.paste("black",(0,1250,720,1450))
+        assert not lb.home_landmarks(runner.pil_to_bgr(frame))
