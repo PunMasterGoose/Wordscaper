@@ -170,7 +170,7 @@ class Supervisor:
                        "Recovered stalls":f"{self.recovered} / {self.recoveries}",
                        "Recovery stage":self.stage,"Manual pauses":self.pauses,
                        "Video FPS":self.fps,"Unconfirmed":", ".join(sorted(
-                           self.record.answers-self.record.confirmed)) if self.record else "—",
+                           getattr(self,"list_pending",self.record.answers-self.record.confirmed))) if self.record else "—",
                        "Dropped writes":self.history.dropped}
         if metrics or kind:
             self.history.put((self.run,time.time(),self.level,self.wheel,kind,payload,metrics))

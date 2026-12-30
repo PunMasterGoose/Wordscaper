@@ -857,6 +857,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
     if not bank_path or not bank_path.is_file():
         print("Answer bank missing. Using dictionary only.", flush=True)
 
+    if getattr(args,"answer_list",False):
+        from .answer_list import play
+        return play(native,args,stop,hotkeys,entries)
+
     active_signature = None
     active_answer_bank = None
     active_completed_words: set[str] = set()

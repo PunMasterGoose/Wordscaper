@@ -81,7 +81,7 @@ class NativeIOS(_TransportNativeIOS):
         start_hold=0.14,
         fast=False,
         target=None, wheel=None, accelerate=False,
-        waypoint_hold=0.0, end_hold=.10,
+        waypoint_hold=0.0, end_hold=.10, require_preview=False,
     ):
         self._pending_preview = None
         self.last_preview_text = None
@@ -115,9 +115,11 @@ class NativeIOS(_TransportNativeIOS):
             total_duration *= .65 if accelerate else .80
         delay = max(0.015, total_duration / max(1, total_steps))
         preview = None
-        if target and wheel and os.getenv("WORDSCAPER_PREVIEW") != "0":
+        if target and wheel and (require_preview or os.getenv("WORDSCAPER_PREVIEW") != "0"):
             from wordscaper.vision.preview import SelectionPreview
             preview = SelectionPreview(frame, wheel, target)
+        if require_preview and (preview is None or frame.info.get("native_frame_id") is None):
+            raise ValueError("Answer-list play requires live preview frames.")
         verdict = "unknown"
         current = normalized[0]
         started = False
@@ -153,7 +155,36 @@ class NativeIOS(_TransportNativeIOS):
                     time.sleep(waypoint_hold)
             # Hold the final wheel glyph briefly before lifting so the game has
             # time to register the complete path rather than a truncated drag.
-            if preview is None or frame.info.get("native_frame_id") is None:
+            if require_preview:
+                # Only evidence captured during this contact can submit a word.
+                latest = frame
+                held = time.monotonic()
+                deadline = held + (6.0 if waypoint_hold >= .09 else 3.0)
+                while time.monotonic() < deadline:
+                    guard()
+                    fresh = self.capture_fresh(latest, timeout=.10)
+                    if fresh is None or fresh.info.get("native_frame_id",-1) <= latest.info["native_frame_id"]:
+                        continue
+                    latest = fresh
+                    preview.observe(fresh)
+                    self.last_preview_text = preview.history[-1]
+                    verdict = preview.verdict()
+                    if verdict == "match":
+                        break
+                    # A real prefix on a backed-up USB feed can precede
+                    # the complete selection by several seconds.
+                    if self.last_preview_text and target.startswith(self.last_preview_text):
+                        deadline = held + 12.0
+                    time.sleep(.025)
+                if verdict != "match":
+                    # No native cancel event. Retrace to deselect before
+                    # lifting, and never credit a timeout or late text.
+                    for point in reversed(normalized[:-1]):
+                        guard()
+                        current = point
+                        self.send(current,self.move_event)
+                        time.sleep(.09)
+            elif preview is None or frame.info.get("native_frame_id") is None:
                 time.sleep(end_hold)
             else:
                 # Spend the existing endpoint hold observing two distinct
@@ -179,6 +210,9 @@ class NativeIOS(_TransportNativeIOS):
             if started:
                 self.send(current, self.end_event)
             released = time.monotonic()
+            if require_preview:
+                print(f"Held preview {verdict}: {self.last_preview_text or '?'} / {target}",flush=True)
+                return verdict
             if preview is not None:
                 # The USB feed can still be showing the penultimate letter
                 # at lift. Reuse the existing settling window, never hold

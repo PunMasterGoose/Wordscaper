@@ -1,0 +1,230 @@
+"""Answer-key-only native play. No grid detection or fill verification."""
+from collections import deque
+from dataclasses import dataclass, field
+import sqlite3
+import time
+
+import numpy as np
+
+from . import runner as ui
+from .bank_first import complete_wheel, exact_catalog_entry
+from .native_ios import PauseRequested, StopRequested
+from .reliability import Session
+from .supervisor import Phase
+from wordscaper.solver.answer_bank import entries_for_wheel
+from wordscaper.vision.red_crossword import compact_countdown, red_numbered_level
+
+
+@dataclass
+class Checklist:
+    answers: tuple
+    pending: deque = field(init=False)
+    careful: bool = False
+    quiet_since: float | None = None
+    baseline: object = None
+
+    def __post_init__(self):
+        self.pending = deque(self.answers)
+
+    def finish(self, verdict):
+        if verdict == "match":
+            self.pending.popleft()
+        else:
+            self.pending.rotate(-1)
+            self.careful = True
+
+    def ready(self, frame, now):
+        if self.pending:
+            return True
+        # Ignore countdown ticks and small incidental animation. Compare
+        # against the start of the quiet interval, not just the last frame.
+        w,h = frame.size
+        view = np.asarray(frame.crop((0,int(.13*h),w,int(.88*h))).resize((54,90)).convert("L"),
+                          dtype=np.int16)
+        if self.baseline is None or (np.abs(view-self.baseline)>30).mean()>.025:
+            self.quiet_since,self.baseline = now,view
+            return False
+        if now-self.quiet_since < 10:
+            return False
+        self.pending.extend(self.answers)
+        self.quiet_since = self.baseline = None
+        self.careful = True
+        print("Same screen for 10 seconds. Replaying the full key carefully.",flush=True)
+        return True
+
+
+def recent_level(control, letters):
+    """A recent uninterrupted board is a hint only, never a saved path."""
+    if not control:
+        return None
+    path = control.history.directory/"levels.sqlite3"
+    if not path.is_file():
+        return None
+    try:
+        db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.2)
+        try:
+            row = db.execute("SELECT level,wheel,kind,stamp FROM events WHERE kind IN "
+                             "('board','clear') ORDER BY rowid DESC LIMIT 1").fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    if row and row[1]==letters and row[2]=="board" and 0<=time.time()-row[3]<86400:
+        return row[0]
+
+
+def identify(frame,image,entries,hint,control,cmd):
+    timed = compact_countdown(frame)
+    visible = None if timed else red_numbered_level(frame,cmd)
+    if visible is None and not timed and hint is None:
+        visible = ui.detect_level(image,tesseract_cmd=cmd)
+    if visible and hint and visible!=hint:
+        return None
+    level = visible or hint
+    if not level and not timed:
+        return None
+    try:
+        wheel = ui.detect_wheel_letters(image,tesseract_cmd=cmd,require_ring=True)
+    except ValueError:
+        return None
+    if not wheel or not complete_wheel(wheel,image):
+        return None
+    letters = "".join(sorted(g.letter for g in wheel))
+    if not level:
+        levels = {row["level"] for row in entries_for_wheel(entries,letters) if row.get("level")}
+        level = next(iter(levels)) if len(levels)==1 else recent_level(control,letters)
+        if not level:
+            print(f"Ambiguous wheel {letters}. Open the level from home or launch with --level NUMBER.",flush=True)
+            return None
+    entry = exact_catalog_entry(entries,level,wheel)
+    if not entry or (control and not control.permits(level)):
+        return None
+    return level,wheel,tuple(dict.fromkeys(word.upper() for word in entry["answers"]))
+
+
+def play(native,args,stop,keys,entries):
+    if not entries:
+        raise ValueError("Answer-list play needs an answer bank.")
+    cmd = args.tesseract_cmd
+    control = getattr(args,"_control",None)
+    session = Session(supervisor=control)
+    popup = ui.PopupRetryState()
+    hint = getattr(args,"level",None)
+    if control:
+        hint = control.opened or control.expected or control.level or hint
+    active = getattr(args,"_perpetual_active",False)
+    startup = getattr(args,"startup",None)
+    active = active or bool(startup and startup.consume_start())
+    queue = reference = None
+    level = None
+    count = 0
+    def guard():
+        keys.guard(stop)
+    print("Answer list ready. F12 starts/pauses. Esc exits.",flush=True)
+    while not stop.is_set():
+        try:
+            if not active:
+                if not keys.wait_to_start(stop):
+                    break
+                active = True
+                count = 0
+            args._perpetual_active = args.max_words==0
+            guard()
+            frame = native.capture()
+            image = ui.pil_to_bgr(frame)
+            if control:
+                control.tick(frame)
+            if (reference is not None and ui._same_play_surface(reference,image,wheel,None)
+                    and ui.detect_circled_close(frame) is None):
+                if not queue.ready(frame,time.monotonic()):
+                    time.sleep(.15)
+                    continue
+                word = queue.pending[0]
+                path = ui.build_wheel_path(word,wheel)
+                fresh = native.capture_fresh(frame,timeout=.8)
+                if (fresh is None or fresh.info.get("native_frame_id",-1)<=frame.info.get("native_frame_id",-1)
+                        or not ui._same_play_surface(reference,ui.pil_to_bgr(fresh),wheel,None)):
+                    continue
+                if ui.detect_circled_close(fresh) is not None:
+                    continue
+                guard()
+                slow = queue.careful
+                started = time.monotonic()
+                verdict = native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
+                    require_preview=True,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
+                    start_hold=.24 if slow else .16,waypoint_hold=.11 if slow else .04)
+                queue.finish(verdict)
+                record.sent(word,record.attempts.get(word,0)+1,verdict)
+                if control:
+                    control.list_pending = set(queue.pending)
+                    control.sent(word,verdict,path,time.monotonic()-started,False)
+                if verdict=="match":
+                    count += 1
+                    print(f"LEVEL {level} checked off {word}. {len(queue.pending)} left.",flush=True)
+                    if args.max_words and count>=args.max_words:
+                        active = False
+                else:
+                    print(f"Keeping {word} pending. Retrying at careful speed.",flush=True)
+                time.sleep(.42 if slow else .30)
+                continue
+
+            # Only handle navigation when the wheel is absent or changed.
+            if queue is not None:
+                queue.baseline = None
+            if (ui.detect_star_rush_timeout(frame,cmd) is not None or
+                    (ui.prize_dash_panel(frame) is not None and ui.detect_prize_dash(frame,cmd) is not None)
+                    or ui.detect_circled_close(frame) is not None):
+                cleared = ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
+                if cleared is not frame:
+                    continue
+                time.sleep(.35)
+                continue
+            button = ui.detect_level_button(image,tesseract_cmd=cmd)
+            if button:
+                if control and not control.permits(button.level):
+                    time.sleep(.4)
+                    continue
+                _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,tesseract_cmd=cmd)
+                if opened:
+                    if control:
+                        control.opening(opened)
+                    hint,reference = opened,None
+                continue
+            finished = ui.completion_level(frame,cmd)
+            if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
+                if control:
+                    control.clear(finished)
+                hint = finished+1
+                queue = reference = level = None
+                ui.skip_completion(native,finished,guard=guard,tesseract_cmd=cmd,popup_retry=popup,perpetual=True)
+                continue
+            found = identify(frame,image,entries,hint,control,cmd)
+            if not found:
+                ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
+                time.sleep(.45)
+                continue
+            number,ring,words = found
+            record = session.board(number,(g.letter for g in ring),words)
+            if control and not control.bind(number,ring,record):
+                continue
+            if queue is None or number!=level or queue.answers!=words:
+                queue = Checklist(words)
+                print(f"LEVEL {number} | {len(words)} answers | preview required",flush=True)
+            if control:
+                control.list_pending = set(queue.pending)
+                control.enter(Phase.BANK)
+            hint = level = number
+            wheel,reference = ring,image
+        except PauseRequested:
+            active = args._perpetual_active = False
+            reference = None
+            if control:
+                control.enter(Phase.PAUSED)
+            print("Paused. F12 resumes.",flush=True)
+        except StopRequested:
+            break
+        except ValueError as exc:
+            print(f"Answer list waiting: {exc}",flush=True)
+            reference = None
+            time.sleep(.45)
+    args._perpetual_active = False

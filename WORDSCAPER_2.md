@@ -5,17 +5,37 @@ dictionary, Tesseract and native iPhone dependencies. Enable **Start DNS with
 puzzle bots** in Phone Network and unlock the connected iPhone. Double-click
 `Start_Wordscaper_2.bat`. It opens Wordscapes, records a Lab session and waits
 for F12. F12 toggles play and Esc exits. To start automatically after verified
-launch, run `py -m wordscaper.cli ios --autostart --max-words 0 --record-session`.
+launch, run `py -m wordscaper.cli ios --autostart --answer-list --max-words 0 --record-session`.
 
 Open `diagnostics/wordscaper/live.html` locally in a browser. It refreshes every
 two seconds. The rate uses elapsed wall time including pauses and startup.
 Clears count distinct result levels or advancement to a verified successive
-board. Unconfirmed words include matching previews until independent evidence
-arrives. The preview ratio covers the numbered queue. Recovery counts track
-stall episodes followed by progress. Watch the update timestamp during USB
-reconnection.
+board. In answer-list mode the dashboard shows pending words.
 
-## How play works
+## Answer-list mode
+
+The batch launcher selects `--answer-list`. The bot checks the level and
+wheel, then plays the answer key in order. It skips crossword reconstruction
+and tile color checks. It holds each swipe until the selection preview matches
+the entire word. Press F12 to pause or Esc to exit and release the touch.
+
+If the preview cannot be verified, the bot tries to undo the selection by
+retracing the path before lifting. It keeps that word pending and retries
+more slowly. The hold limit is 3 seconds normally and 6 seconds on careful
+passes. A visible prefix extends the limit to 12 seconds for delayed video.
+A matching preview confirms the spelling only. If the list is exhausted and
+the screen stays stable for 10 seconds, the bot repeats the full key slowly.
+
+Start from home for reliable identification. When a countdown hides the
+number, a unique wheel or a recent local board with the same letters can
+supply the key. If several levels share the letters, pass the current level
+explicitly, for example `Start_Wordscaper_2.bat --level 618`. The live wheel
+must still match. Special puzzles without numbered keys are unsupported.
+
+## Previous controller without the answer-list flag
+
+Run `py -m wordscaper.cli ios --standby --max-words 0 --record-session`
+to use the following crossword-based workflow.
 
 - The normal route checks the numbered level, the complete live ring including
   duplicates, and an unambiguous catalog answer set. Every swipe needs another
