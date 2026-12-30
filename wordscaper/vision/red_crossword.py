@@ -1154,6 +1154,7 @@ def _contrast_ink(patch):
 
 
 def _wheel_templates(frame,wheel):
+    import cv2
     templates=[]
     for g in wheel:
         if not all(hasattr(g,k) for k in ("x","y","width","height")):
@@ -1162,6 +1163,14 @@ def _wheel_templates(frame,wheel):
         crop=np.asarray(frame.crop((g.x-pad,g.y-pad,g.x+g.width+pad,
                                     g.y+g.height+pad)).convert("RGB"))
         ink=_contrast_ink(crop)
+        # The padded crop can include flecks of scenery beyond the rim.
+        # Even a single detached pixel changes the scale of the template.
+        # Uppercase wheel letters have one connected body.
+        _,labels,stats,_ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
+        if len(stats)>2:
+            main = 1 + stats[1:,cv2.CC_STAT_AREA].argmax()
+            if stats[main,cv2.CC_STAT_AREA] >= .95*ink.sum():
+                ink = labels == main
         if .06<ink.mean()<.80:
             glyph=_glyph_image(ink)
             if glyph is not None:

@@ -123,11 +123,15 @@ def detect_circled_close(frame):
         return None
     width = 480
     height = round(width * h / w)
-    rgb = np.asarray(frame.convert("RGB").resize((width, height)), dtype=np.int16)
-    light = (rgb.min(axis=2) >= 165) & (rgb.max(axis=2) - rgb.min(axis=2) <= 65)
-    # Tolerate antialiasing and video compression on the thin circular rim.
-    near = np.asarray(Image.fromarray(light.astype("uint8") * 255)
-                      .filter(ImageFilter.MaxFilter(3))) > 0
+    import cv2
+    rgb = np.asarray(frame.convert("RGB").resize((width, height)))
+    # Preserve the exact white-pixel and 3x3 neighborhood tests without
+    # repeatedly reducing all three color channels in Python's hot path.
+    r,g,b = cv2.split(rgb)
+    low = cv2.min(cv2.min(r,g),b)
+    high = cv2.max(cv2.max(r,g),b)
+    light = (low >= 165) & (high-low <= 65)
+    near = cv2.dilate(light.astype(np.uint8),None) > 0
     best = []
     for radius in range(10, 47):
         # Test the same four cardinal gaps and diagonals on contiguous

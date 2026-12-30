@@ -135,3 +135,38 @@ def test_replay_held_kerning_and_partial():
             wrong.observe(held)
             assert wrong.verdict()!="match"
             assert SelectionPreview(held,wheel,"HARDLY").read(held) is None
+
+
+def test_level_667_detached_noise_on_wheel():
+    path = os.getenv("WORDSCAPER_W_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_W_ZIP to the Level 667 session")
+    with zipfile.ZipFile(path) as z:
+        frames = json.loads(z.read("session.json"))["frames"]
+        actions = {a["action_id"]:a for a in map(json.loads,z.read("events.jsonl").splitlines())
+                   if a["event"]=="action_start"}
+        def read(i):
+            with z.open(frames[i]["path"]) as file:
+                return Image.open(file).convert("RGB")
+        misses = [i for i,f in enumerate(frames) if f["reason"]=="unverified_held_preview"]
+        assert len(misses)==16
+        wheel = detect_wheel_letters(pil_to_bgr(read(misses[0]-1)),require_ring=True)
+        for i in misses:
+            word = actions[frames[i]["after_action"]]["word"]
+            before,held = read(i-1),read(i)
+            preview = SelectionPreview(before,wheel,word)
+            assert preview.read(held)==word
+            assert preview.read(before) is None
+            assert SelectionPreview(held,wheel,word).read(held) is None
+
+
+def test_detached_speck_does_not_rescale_wheel_letter():
+    base,wheel,held = spaced("PAL")
+    g = wheel[0]
+    noisy = base.copy()
+    pad = max(3,round(min(g.width,g.height)*.12))
+    noisy.putpixel((g.x-pad,g.y-pad),(255,255,255))
+    clean = SelectionPreview(base,wheel,"PAL")
+    preview = SelectionPreview(noisy,wheel,"PAL")
+    assert (clean.templates[0][1]==preview.templates[0][1]).all()
+    assert preview.read(held)=="PAL"

@@ -20,19 +20,23 @@ from wordscaper.vision.red_crossword import compact_countdown, red_numbered_leve
 class Checklist:
     answers: tuple
     pending: deque = field(init=False)
-    careful: bool = False
+    retries: set[str] = field(default_factory=set,init=False)
     quiet_since: float | None = None
     baseline: object = None
 
     def __post_init__(self):
         self.pending = deque(self.answers)
 
+    @property
+    def careful(self):
+        return bool(self.pending and self.pending[0] in self.retries)
+
     def finish(self, verdict):
         if verdict == "match":
             self.pending.popleft()
         else:
+            self.retries.add(self.pending[0])
             self.pending.rotate(-1)
-            self.careful = True
 
     def ready(self, frame, now):
         if self.pending:
@@ -49,7 +53,7 @@ class Checklist:
             return False
         self.pending.extend(self.answers)
         self.quiet_since = self.baseline = None
-        self.careful = True
+        self.retries.update(self.answers)
         print("Same screen for 10 seconds. Replaying the full key carefully.",flush=True)
         return True
 
@@ -149,9 +153,15 @@ class BonusList:
 
 
 def submit(native,fresh,path,wheel,word,slow,guard,*,word_drop=False):
+    if slow:
+        minimum,segment,start,waypoint = .45,.23,.24,.11
+    elif word_drop:
+        minimum,segment,start,waypoint = .45,.15,.16,.04
+    else:
+        minimum,segment,start,waypoint = .30,.105,.12,.02
     return native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
-        require_preview=True,word_drop=word_drop,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
-        start_hold=.24 if slow else .16,waypoint_hold=.11 if slow else .04)
+        require_preview=True,word_drop=word_drop,duration=max(minimum,(len(path)-1)*segment),
+        start_hold=start,waypoint_hold=waypoint)
 
 
 def play(native,args,stop,keys,entries,*,lexicon=None):
@@ -169,6 +179,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     startup = getattr(args,"startup",None)
     active = active or bool(startup and startup.consume_start())
     queue = reference = None
+    settle_until = 0.0
     level = None
     count = 0
     def guard():
@@ -187,8 +198,13 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             image = ui.pil_to_bgr(frame)
             if control:
                 control.tick(frame)
-            if (reference is not None and ui._same_play_surface(reference,image,wheel,None)
-                    and ui.detect_circled_close(frame) is None):
+            on_wheel = reference is not None and ui._same_play_surface(reference,image,wheel,None)
+            # Let a released wheel return to idle before running expensive
+            # navigation OCR. Never swipe during an uncertain transition.
+            if not on_wheel and reference is not None and time.monotonic()<settle_until:
+                time.sleep(.05)
+                continue
+            if on_wheel and (queue.pending or ui.detect_circled_close(frame) is None):
                 if not queue.ready(frame,time.monotonic()):
                     time.sleep(.15)
                     continue
@@ -198,7 +214,10 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if (fresh is None or fresh.info.get("native_frame_id",-1)<=frame.info.get("native_frame_id",-1)
                         or not ui._same_play_surface(reference,ui.pil_to_bgr(fresh),wheel,None)):
                     continue
+                # Run the close scan once, on the newer frame. Route a
+                # positive to popup handling even if the wheel is visible.
                 if ui.detect_circled_close(fresh) is not None:
+                    reference = None
                     continue
                 # A lingering selection can hide strokes in the next
                 # baseline. Wait for it to clear before starting a drag.
@@ -222,7 +241,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                         active = False
                 else:
                     print(f"Keeping {word} pending. Retrying at careful speed.",flush=True)
-                time.sleep(.42 if slow else .30)
+                settle_until = time.monotonic()+.85 if queue.pending else 0.0
+                time.sleep(.12 if verdict=="match" and queue.pending else .42 if slow else .30)
                 continue
 
             # Only handle navigation when the wheel is absent or changed.

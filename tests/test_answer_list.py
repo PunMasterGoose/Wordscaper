@@ -113,6 +113,32 @@ def test_list_loop_no_grid_or_navigation_between_words(monkeypatch):
     calls = native.swipe_points.call_args_list
     assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS"]
     assert all(c.kwargs["require_preview"] for c in calls)
+    assert calls[1].kwargs["waypoint_hold"]==calls[0].kwargs["waypoint_hold"]
+    assert calls[0].kwargs["duration"] < .6
     assert calls[2].kwargs["waypoint_hold"]>calls[0].kwargs["waypoint_hold"]
     mode.ui.detect_level_button.assert_called_once()
     mode.ui.completion_level.assert_called_once()
+
+
+def test_transient_wheel_animation_skips_navigation(monkeypatch):
+    before,wheel,_ = example()
+    newer = before.copy()
+    newer.info["native_frame_id"] = 2
+    native,keys,stop = Mock(),Mock(),Event()
+    keys.wait_to_start.side_effect = [True,False]
+    native.capture.return_value = before
+    native.capture_fresh.return_value = newer
+    native.swipe_points.return_value = "match"
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
+                 "detect_level_button","completion_level"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    monkeypatch.setattr(mode,"identify",lambda *a:(42,wheel,("BRASS","BASS")))
+    # Two checks per input, with one transient disturbed wheel in between.
+    surface = Mock(side_effect=[True,True,False,True,True])
+    monkeypatch.setattr(mode.ui,"_same_play_surface",surface)
+    with patch("wordscaper.device.answer_list.time.sleep"):
+        mode.play(native,SimpleNamespace(max_words=2,tesseract_cmd=None),stop,keys,[{}])
+    assert native.swipe_points.call_count==2
+    assert surface.call_count==5
+    mode.ui.detect_level_button.assert_called_once()
+    assert mode.ui.detect_circled_close.call_count==3
