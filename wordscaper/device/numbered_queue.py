@@ -10,7 +10,8 @@ from wordscaper.vision.red_crossword import red_numbered_level, numbered_header_
 from wordscaper.vision.wheel import detect_wheel_letters
 from wordscaper.vision.red_crossword import red_layout, unfamiliar_catalog_layout, observed_completed_words, scan_red_candidates
 from collections import Counter
-from .supervisor import Phase
+from .supervisor import Phase, Supervisor
+from wordscaper.vision.red_crossword import glyph_lattice, infer_numbered_level
 from concurrent.futures import ThreadPoolExecutor
 
 _heading = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Queue heading")
@@ -60,6 +61,7 @@ class NumberedQueue:
 
     restoring: bool = False
     countdown: bool = False
+    verify_interior: bool = False
 
     @classmethod
     def recover(cls, control, prior=None):
@@ -126,7 +128,16 @@ class NumberedQueue:
             opened = self.level
             cache = None
         level = opened or visible
-        if level is None or (session.supervisor and not session.supervisor.permits(level)):
+        # A restart loses the verified entrance. The countdown cannot name
+        # the level, and several levels can share exactly the same ring.
+        layout = None
+        if level is None:
+            if not compact_countdown(obs.frame):
+                return False
+            layout = obs.read("queue.glyphs",lambda: glyph_lattice(obs.frame))
+            if layout is None:
+                return False
+        elif session.supervisor and not session.supervisor.permits(level):
             return False
         try:
             wheel = obs.read("wheel.recovery" if self.restoring else "wheel.strict", lambda: detect_wheel_letters(
@@ -135,6 +146,14 @@ class NumberedQueue:
             return False
         if not wheel or not complete_wheel(wheel, obs.image):
             return False
+        if layout is not None:
+            done = observed_completed_words(obs.frame,layout,wheel,cmd)
+            if len(done)<2:
+                return False
+            letters = "".join(sorted(g.letter for g in wheel))
+            level = infer_numbered_level(entries,letters,layout,done)
+            if level is None or (session.supervisor and not session.supervisor.permits(level)):
+                return False
         entry = exact_catalog_entry(entries, level, wheel)
         if entry is None:
             return False
@@ -148,6 +167,12 @@ class NumberedQueue:
                 return False
             print(f"Answer queue: using opened LEVEL {opened} and wheel over OCR {visible}.", flush=True)
         answers = frozenset(w.upper() for w in entry["answers"])
+        if layout is not None:
+            # Do not accept the near-match branch of infer_numbered_level.
+            if (Counter(map(len,answers)) != Counter(s.length for s in layout.slots)
+                    or entry.get("tile_count") not in (None,len(layout.tiles))
+                    or not done <= answers):
+                return False
         if self.restoring and (session.supervisor.wheel != "".join(sorted(g.letter for g in wheel))
                                or answers != self.record.answers):
             return False
@@ -157,7 +182,12 @@ class NumberedQueue:
         control = session.supervisor
         if control and not control.bind(level, wheel, record):
             return False
-        if self.record is not record:
+        if layout is not None:
+            self.verify_interior = True
+            self.preferred = answers - done
+            print(f"Timed resume: LEVEL {level}, {len(done)} visible words, "
+                  f"{len(self.preferred)} priority answers.",flush=True)
+        elif self.record is not record:
             # A newly opened level always starts directly with the bank.
             # On manual mid-board starts only, push likely solved words back.
             self.preferred = (resume_priority(obs.frame, wheel, answers, cmd, entry)
@@ -240,6 +270,8 @@ class NumberedQueue:
         before = native.capture_fresh(obs.frame, timeout=timeout)
         current = to_bgr(before) if before is not None else None
         stable = before is not None and self.matches(before,current,same_surface)
+        if stable and self.verify_interior:
+            stable = Supervisor.stable_interior(self.reference,current)
         if stable and recovering:
             # Require a distinct native frame. An overlay may leave the
             # wheel visible while changing the actual playing surface.
@@ -258,6 +290,7 @@ class NumberedQueue:
                 self.deferred = True
             return None
         self.misses = 0
+        self.verify_interior = False
         guard()
         print(f"Answer queue L{self.level}: {word} ({len(pending)} left).", flush=True)
         careful = retry or bool(control and control.careful())

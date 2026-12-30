@@ -1600,3 +1600,46 @@ def compact_countdown(frame):
         return False
     dots = mask[:,left:right].any(axis=1)
     return bool(dots[8:13].any() and dots[15:20].any() and not dots[13:15].any())
+
+
+def glyph_lattice(frame):
+    """Propose a partial high-contrast board from glyphs and white blanks.
+
+    Foreground lettering survives when the filled squares merge into scenery.
+    This geometry alone must never authorize input.
+    """
+    try:
+        import cv2
+    except ImportError:
+        return None
+    w,h = frame.size
+    top = round(.13*h)
+    board = np.asarray(frame.crop((0,top,w,round(.56*h))).convert("RGB"))
+    mask = (board.min(axis=2)>190).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(mask)[2][1:]
+    blanks = [(x+bw/2,top+y+bh/2,bw) for x,y,bw,bh,area in stats
+              if .045*w<=bw<=.16*w and .94<=bw/bh<=1.06 and area>.88*bw*bh]
+    if not blanks:
+        return None
+    size = int(np.median([b[2] for b in blanks]))
+    points = [(x,y,False) for x,y,width in blanks if abs(width-size)<.1*size]
+    points.extend((x+bw/2,top+y+bh/2,True) for x,y,bw,bh,area in stats
+                  if .44*size<=bh<=.60*size and .06*size<=bw<=.62*size
+                  and area>=.03*size*size)
+    if not 8<=len(points)<=120:
+        return None
+    gx = _pitch([x for x,y,_ in points],size)
+    gy = _pitch([y for x,y,_ in points],size)
+    if not gx or not gy or abs(gx[1]-gy[1])>.06*size:
+        return None
+    tiles = {}
+    for x,y,filled in points:
+        col,row = round((x-gx[0])/gx[1]),round((y-gy[0])/gy[1])
+        cell = Cell(row,col)
+        if cell in tiles:
+            return None
+        tiles[cell] = Tile(cell,round(x)-size//2,round(y)-size//2,size,size,filled=filled)
+    slots = [s for s in build_slots(tiles) if s.length>=3]
+    if len({s.direction for s in slots})!=2 or {c for s in slots for c in s.cells}!=set(tiles):
+        return None
+    return GridLayout(max(c.row for c in tiles)+1,max(c.col for c in tiles)+1,tiles,slots)
