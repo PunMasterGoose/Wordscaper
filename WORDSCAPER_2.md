@@ -30,7 +30,10 @@ Start from home for reliable identification. When a countdown hides the
 number, a unique wheel or a recent local board with the same letters can
 supply the key. If several levels share the letters, pass the current level
 explicitly, for example `Start_Wordscaper_2.bat --level 618`. The live wheel
-must still match. Special puzzles without numbered keys are unsupported.
+must still match. Word Drop uses a separate list because it has no numbered key.
+The bot confirms both entrance labels, checks the live words-left counter
+and wheel, then tries dictionary words with catalog words first. A matching
+preview is still required. Numbered play resumes from the next level button.
 
 ## Previous controller without the answer-list flag
 

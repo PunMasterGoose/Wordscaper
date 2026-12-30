@@ -103,13 +103,65 @@ def identify(frame,image,entries,hint,control,cmd):
     return level,wheel,tuple(dict.fromkeys(word.upper() for word in entry["answers"]))
 
 
-def play(native,args,stop,keys,entries):
+@dataclass
+class BonusList:
+    """Word Drop has a live counter and a changing ring, no numbered key."""
+    active: bool = False
+    tapped_at: float = -float("inf")
+    letters: str = ""
+    remaining: int | None = None
+    queue: Checklist | None = None
+    reference: object = None
+    wheel: list = field(default_factory=list)
+
+    def step(self,native,frame,image,remaining,lexicon,entries,cmd,guard):
+        self.active = True
+        if self.reference is not None and ui._same_play_surface(self.reference,image,self.wheel,None):
+            wheel = self.wheel
+        else:
+            wheel = ui.read_drop_wheel(frame,cmd)
+            if not wheel:
+                wheel = ui.detect_wheel_letters(image,tesseract_cmd=cmd,require_ring=True)
+            if not ui.valid_drop_wheel(wheel,frame):
+                return
+            self.reference,self.wheel = image,wheel
+        letters = "".join(sorted(g.letter for g in wheel))
+        if self.queue is None or self.letters!=letters or remaining>self.remaining:
+            words = ui.drop_candidates(lexicon,letters,ui.catalog_frequencies(entries),set())
+            if not words:
+                return
+            self.queue = Checklist(tuple(words))
+            self.letters = letters
+        self.remaining = remaining
+        if not self.queue.ready(frame,time.monotonic()):
+            return
+        word = self.queue.pending[0]
+        path = ui.build_wheel_path(word,wheel)
+        guard()
+        fresh = native.capture_fresh(frame,timeout=.8)
+        if (fresh is None or fresh.info.get("native_frame_id",-1)<=frame.info.get("native_frame_id",-1)
+                or not ui._same_play_surface(image,ui.pil_to_bgr(fresh),wheel,None)
+                or ui.word_drop_count(fresh,cmd)!=remaining or ui.detect_circled_close(fresh) is not None):
+            return
+        guard()
+        print(f"Word Drop | {remaining} left | trying {word}",flush=True)
+        self.queue.finish(submit(native,fresh,path,wheel,word,self.queue.careful,guard))
+
+
+def submit(native,fresh,path,wheel,word,slow,guard):
+    return native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
+        require_preview=True,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
+        start_hold=.24 if slow else .16,waypoint_hold=.11 if slow else .04)
+
+
+def play(native,args,stop,keys,entries,*,lexicon=None):
     if not entries:
         raise ValueError("Answer-list play needs an answer bank.")
     cmd = args.tesseract_cmd
     control = getattr(args,"_control",None)
     session = Session(supervisor=control)
     popup = ui.PopupRetryState()
+    bonus = BonusList()
     hint = getattr(args,"level",None)
     if control:
         hint = control.opened or control.expected or control.level or hint
@@ -157,9 +209,7 @@ def play(native,args,stop,keys,entries):
                 guard()
                 slow = queue.careful
                 started = time.monotonic()
-                verdict = native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
-                    require_preview=True,duration=max(.45,(len(path)-1)*(.23 if slow else .15)),
-                    start_hold=.24 if slow else .16,waypoint_hold=.11 if slow else .04)
+                verdict = submit(native,fresh,path,wheel,word,slow,guard)
                 queue.finish(verdict)
                 record.sent(word,record.attempts.get(word,0)+1,verdict)
                 if control:
@@ -186,6 +236,30 @@ def play(native,args,stop,keys,entries):
                     continue
                 time.sleep(.35)
                 continue
+            # Some runs replace the next numbered button with a mandatory
+            # bonus. Check its two labels before ordinary home/result OCR.
+            counter,entrance = ui.special_screen_hints(frame)
+            if entrance:
+                target = ui.word_drop_entry(frame,cmd)
+                if target is not None:
+                    if time.monotonic()-bonus.tapped_at>=4 and ui.open_word_drop(
+                            native,frame,target,guard=guard,tesseract_cmd=cmd):
+                        bonus = BonusList(active=True,tapped_at=time.monotonic())
+                        reference = None
+                        if control:
+                            control.enter(Phase.SPECIAL)
+                    time.sleep(.4)
+                    continue
+            if bonus.active or counter:
+                left = ui.word_drop_count(frame,cmd)
+                if left is not None:
+                    reference = None
+                    if left and lexicon is not None:
+                        bonus.step(native,frame,image,left,lexicon,entries,cmd,guard)
+                    elif not left:
+                        ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
+                    time.sleep(.4)
+                    continue
             button = ui.detect_level_button(image,tesseract_cmd=cmd)
             if button:
                 if control and not control.permits(button.level):
@@ -196,6 +270,7 @@ def play(native,args,stop,keys,entries):
                     if control:
                         control.opening(opened)
                     hint,reference = opened,None
+                    bonus = BonusList()
                 continue
             finished = ui.completion_level(frame,cmd)
             if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
@@ -204,6 +279,11 @@ def play(native,args,stop,keys,entries):
                 hint = finished+1
                 queue = reference = level = None
                 ui.skip_completion(native,finished,guard=guard,tesseract_cmd=cmd,popup_retry=popup,perpetual=True)
+                continue
+            if bonus.active:
+                # A transient counter miss must not start numbered play.
+                ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
+                time.sleep(.4)
                 continue
             found = identify(frame,image,entries,hint,control,cmd)
             if not found:

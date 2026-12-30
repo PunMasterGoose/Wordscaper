@@ -859,7 +859,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
 
     if getattr(args,"answer_list",False):
         from .answer_list import play
-        return play(native,args,stop,hotkeys,entries)
+        return play(native,args,stop,hotkeys,entries,lexicon=lexicon)
 
     active_signature = None
     active_answer_bank = None
