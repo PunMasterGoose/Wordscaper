@@ -886,7 +886,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
         drop_session = DropSession(active=getattr(args, "_drop_session_active", False))
     if control:
         args._live_drop = drop_session
-    numbered = NumberedQueue()
+    numbered = NumberedQueue.recover(control) if rescan_next else NumberedQueue()
     bank_first_state = BankFirstState()
     wheel_recovery_state = WheelRecoveryState()
     geometry_history = VerifiedBoardWords()
@@ -1031,7 +1031,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         if seen != blocked and control.wake(seen):
                             last_activity_at = control.activity
                             session.progress()
-                            numbered = NumberedQueue()
+                            numbered = NumberedQueue.recover(control,numbered)
                         else:
                             wait_for_recovery(5,lambda:hotkeys.guard(stop))
                         queue_active = level_complete = True
@@ -1052,7 +1052,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 capture_navigation(frame)
                 observation = FrameObservation(frame,pil_to_bgr)
                 if (control and not drop_session.active and expected_next is None
-                        and opened_level_hint is None and numbered.record is None
+                        and opened_level_hint is None and (numbered.record is None or numbered.restoring)
                         and control.same_board(observation.image,_same_play_surface)):
                     # This is a level hint only. The queue still has to read
                     # the live ring, match the bank and pass fresh preflight.
@@ -1156,7 +1156,9 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 if (bank_first_enabled and entries and attempt == 0 and close is None
                         and expected_next is None and early_event is None
                         and not drop_session.active and not numbered.deferred
-                        and red_state.identity is None and bank_first_state.entry is None
+                        and ((red_state.identity is None and bank_first_state.entry is None)
+                             or (numbered.restoring and control is not None
+                                 and control.same_board(observation.image,_same_play_surface)))
                         and queue_screen()):
                     sent = numbered.step(native, observation, entries, session,
                         opened_level_hint, args.tesseract_cmd, wheel_cache,
@@ -2622,7 +2624,11 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                 if control and stage >= 20 and control.failures is not None:
                     control.failure(f"stall {stage}",frame,idle_seconds=round(elapsed,2),
                                     recovery_target=stage,opened_hint=opened_level_hint,
-                                    expected_next=expected_next,queue_level=numbered.level,
+                                    expected_next=expected_next,queue_level=numbered.level,queue_restoring=numbered.restoring,
+                                    retry_candidates=sorted(w for w in control.record.answers
+                                        if w not in control.record.confirmed
+                                        and control.record.attempts.get(w)==1
+                                        and control.record.previews.get(w)!="match") if control.record else [],
                                     queue_misses=numbered.misses,queue_deferred=numbered.deferred,
                                     previous_word=numbered.previous_word,
                                     bank_fallback=bank_first_state.fallback_reason,
@@ -2648,7 +2654,7 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         if retain_red:
                             print("Recovery: retaining verified catalog geometry and word history.", flush=True)
                     if control and stage>=10:
-                        numbered = NumberedQueue()
+                        numbered = NumberedQueue.recover(control,numbered)
                     if stage >= 10:
                         wheel_cache = WheelReadCache()
                         if not retain_red and red_state.layout and any(not t.filled for t in red_state.layout.tiles.values()):
@@ -2679,7 +2685,10 @@ def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
                         if not transition_confirmed:
                             expected_next = transition_since = None
                     if stage >= 90:
-                        opened_level_hint = None
+                        # Never trust an old level hint on a new surface.
+                        # The queue retains the identity independently.
+                        opened_level_hint = (control.level if control and frame is not None
+                            and control.same_board(pil_to_bgr(frame),_same_play_surface) else None)
                         recovery_streak = 0
                         first_scan = True
                 if stage >= 90:

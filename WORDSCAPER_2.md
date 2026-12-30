@@ -45,6 +45,20 @@ reconnection.
   checks the live board again. Close the bot before deleting local history.
   Lab recordings are separate and can contain private screenshots.
 
+### Recovering a partially solved level
+
+A watchdog reset or automatic reconnect preserves the active answer record
+and discards stale paths, images used for gestures and native frame IDs.
+Restoring the queue requires the live level or a matching prior board, an
+uncached complete wheel, the same answer set and a newer stable frame before
+a swipe. Confirmed answers and matching previews keep their separate meanings.
+A matched preview does not prove a fill. If the queue is exhausted, uncertain
+words can use the remaining retry budget before crossing analysis takes over.
+
+Popup OCR reads the full frame and the contrast crop concurrently. A failed
+read blocks the generic popup tap. Successful results are reusable for up to
+90 seconds only for byte-identical TSV requests with the same OCR options.
+
 ## Recording and optional reports
 
 One launcher invocation creates a single rolling recording under
@@ -76,6 +90,13 @@ contains JSON. Use the timestamp to find the newest incident, and only pair it
 with the image named in its `image` field. Check `image_sha256` if synchronization
 may still be in progress. A slot can contain an older JPEG when the new report
 has no image.
+
+Check `image_source` before interpreting a screenshot. An `incident` image
+shows the failure itself. If the incident frame cannot be recognized, the
+worker may recheck the previous board for this level and save it instead.
+Such a report says `previous verified board`, sets `incident_frame_withheld`
+and includes `previous_board_time`. This historical image does not establish
+what blocked play. If neither frame passes recognition, only text is written.
 
 The first eligible watchdog stage is 20 seconds. A preview mismatch, conflicting
 board, blocked entrance, startup recognition failure, exception or reconnect can

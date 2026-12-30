@@ -58,7 +58,20 @@ class NumberedQueue:
     delayed_after: int | None = None
     delayed_count: int = 0
 
-    def recheck_delayed(self, obs, entries, opened, cmd, same_surface):
+    restoring: bool = False
+
+    @classmethod
+    def recover(cls, control, prior=None):
+        """Keep the answer ledger. Never carry paths or frame IDs into a new scan."""
+        if (not control or not control.record or control.expected is not None
+                or control.opened not in (None, control.level)):
+            return cls()
+        same = prior is not None and prior.record is control.record
+        return cls(level=control.level,record=control.record,restoring=True,
+                   previous_word=prior.previous_word if same else "",
+                   preferred=set(prior.preferred) if same else set())
+
+    def recheck_delayed(self, obs, entries, opened, cmd, same_surface, control=None):
         """Verify the same physical puzzle independently after a stale preview."""
         ident = obs.frame.info.get("native_frame_id")
         if (not isinstance(ident, int) or (self.delayed_after is not None and ident <= self.delayed_after)
@@ -76,7 +89,11 @@ class NumberedQueue:
         finally:
             level = heading.result(timeout=5)
         if level != self.level:
-            return False
+            # Timed games can replace the number with a countdown. Only a
+            # verified unchanged board may substitute for an absent number.
+            if (level is not None or not control or control.record is not self.record
+                    or not control.same_board(obs.image,same_surface)):
+                return False
         if not wheel or not complete_wheel(wheel, obs.image) or len(wheel) != len(self.wheel):
             return False
         if not all(any(old.letter == g.letter and max(abs(x-y) for x,y in
@@ -97,13 +114,20 @@ class NumberedQueue:
                 obs.frame, obs.image, same_surface):
             return True
         visible = obs.read("queue.heading", lambda: red_numbered_level(obs.frame, cmd))
-        if visible is None and opened is None:
+        if visible is None and (opened is None or self.restoring):
             visible = obs.read("level", lambda: detect_level(obs.image, tesseract_cmd=cmd))
+        if self.restoring:
+            if opened not in (None,self.level) or visible not in (None,self.level):
+                return False
+            if visible is None and not session.supervisor.same_board(obs.image,same_surface):
+                return False
+            opened = self.level
+            cache = None
         level = opened or visible
         if level is None or (session.supervisor and not session.supervisor.permits(level)):
             return False
         try:
-            wheel = obs.read("wheel.strict", lambda: detect_wheel_letters(
+            wheel = obs.read("wheel.recovery" if self.restoring else "wheel.strict", lambda: detect_wheel_letters(
                 obs.image, tesseract_cmd=cmd, cache=cache, require_ring=True))
         except ValueError:
             return False
@@ -122,6 +146,9 @@ class NumberedQueue:
                 return False
             print(f"Answer queue: using opened LEVEL {opened} and wheel over OCR {visible}.", flush=True)
         answers = frozenset(w.upper() for w in entry["answers"])
+        if self.restoring and (session.supervisor.wheel != "".join(sorted(g.letter for g in wheel))
+                               or answers != self.record.answers):
+            return False
         record = session.board(level, (g.letter for g in wheel), answers)
         if record is None or record.answers != answers:
             return False
@@ -133,6 +160,7 @@ class NumberedQueue:
             # On manual mid-board starts only, push likely solved words back.
             self.preferred = (resume_priority(obs.frame, wheel, answers, cmd, entry)
                               if opened is None and not record.attempts else set())
+        self.restoring = False
         self.level, self.record = level, record
         self.wheel, self.reference = list(wheel), obs.image
         self.heading = obs.frame if numbered_header_matches(obs.frame, obs.frame) else None
@@ -155,7 +183,10 @@ class NumberedQueue:
             self.delayed_after = None
             self.misses = 0
             print("Answer queue: level and wheel reverified after delayed preview.", flush=True)
+        recovering = self.restoring
         if not self.identify(obs, entries, session, opened, cmd, cache, same_surface):
+            if recovering:
+                return False
             # During a fill animation, even the heading can briefly change.
             # Never swipe through it or discard the queue on one such frame.
             if self.record is not None and not self.deferred and self.misses < 2:
@@ -181,7 +212,9 @@ class NumberedQueue:
                 pending = uncertain[:budget]
                 retry = True
                 guard()
-                if not self.recheck_delayed(obs, entries, opened, cmd, same_surface):
+                # Recovery identification already did an uncached full ring
+                # read on this observation. Do not run it twice.
+                if not recovering and not self.recheck_delayed(obs, entries, opened, cmd, same_surface, control):
                     self.deferred = True
                     control.enter(Phase.CROSS)
                     return False
@@ -199,7 +232,19 @@ class NumberedQueue:
         interval = obs.frame.info.get("native_frame_interval", 0)
         timeout = min(1.5, max(.45, interval*3)) if isinstance(interval, (int,float)) else .45
         before = native.capture_fresh(obs.frame, timeout=timeout)
-        if before is None or not self.matches(before, to_bgr(before), same_surface):
+        current = to_bgr(before) if before is not None else None
+        stable = before is not None and self.matches(before,current,same_surface)
+        if stable and recovering:
+            # Require a distinct native frame. An overlay may leave the
+            # wheel visible while changing the actual playing surface.
+            prior_id = obs.frame.info.get("native_frame_id")
+            next_id = before.info.get("native_frame_id")
+            stable = (isinstance(prior_id,int) and isinstance(next_id,int)
+                      and next_id>prior_id and control.stable_interior(obs.image,current))
+        if not stable:
+            if recovering:
+                self.reference = self.heading = None
+                self.restoring = True
             # Never let the caller act on an observation superseded by a
             # failed preflight. Return to navigation without sending input.
             self.misses += 1

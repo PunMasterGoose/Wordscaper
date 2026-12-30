@@ -1,6 +1,7 @@
 """English popup recognition. No fixed-coordinate fallback or network requests."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
 import json
@@ -17,7 +18,9 @@ from PIL import Image, ImageFilter
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import _capsule_candidates, _ocr
 from wordscaper.vision.navigation_ocr import read_navigation_ocr
-from wordscaper.vision.navigation_diagnostics import capture_navigation, trace_navigation
+from wordscaper.vision.navigation_diagnostics import capture_navigation, trace_navigation, note_ocr
+
+_popup_reader = ThreadPoolExecutor(max_workers=1,thread_name_prefix="Popup text")
 
 
 @lru_cache(maxsize=1)
@@ -32,12 +35,12 @@ class Target:
     center: tuple[int, int]
 
 
-def _lines(frame, cmd):
+def _lines(frame, cmd, count=None):
     data = io.BytesIO()
     frame.convert("RGB").save(data, format="PPM")
-    result = read_navigation_ocr(cmd, data.getvalue(), psm=11, tsv=True, timeout=4)
+    result = read_navigation_ocr(cmd, data.getvalue(), psm=11, tsv=True, timeout=4, count=count)
     if result is None:
-        return []
+        return None
     raw = result.decode("utf-8", "replace")
     groups = {}
     for row in csv.DictReader(io.StringIO(raw), delimiter="\t", quoting=csv.QUOTE_NONE):
@@ -390,7 +393,10 @@ def detect_popup(frame, tesseract_cmd=None):
     cmd = resolve_tesseract_cmd(tesseract_cmd, required=False)
     if not cmd or frame.width >= frame.height:
         return None
-    lines = _lines(frame, cmd)
+    # The full screen and the contrast-enhanced crop are independent.
+    # Never share the navigation monitor's mutable stack across threads.
+    counts = []
+    full = _popup_reader.submit(_lines,frame,cmd,lambda **event: counts.append(event))
     # White letters on colored capsules often merge with their outline.
     gray = frame.convert("L")
     values = np.asarray(gray, dtype=np.int16)
@@ -399,7 +405,14 @@ def detect_popup(frame, tesseract_cmd=None):
     # Crop away rounded panel borders that Tesseract groups with button text.
     left, top = round(frame.width*.16), round(frame.height*.33)
     body = binary.crop((left, top, frame.width-left, round(frame.height*.92)))
-    for name, cx, cy, score in _lines(body, cmd):
+    body_lines = _lines(body,cmd)
+    lines = full.result()
+    for event in counts:
+        note_ocr(**event)
+    # A missing pass could contain a payment or other blocked-screen label.
+    if lines is None or body_lines is None:
+        return None
+    for name, cx, cy, score in body_lines:
         item = (name, cx+left, cy+top, score)
         if not any(item[0] == old[0] and abs(item[2]-old[2]) < .02*frame.height
                    and old[3] >= item[3] for old in lines):

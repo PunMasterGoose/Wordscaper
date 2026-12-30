@@ -233,6 +233,7 @@ class Supervisor:
     def remember(self, image, wheel):
         if self.record and self.wheel == "".join(sorted(g.letter for g in wheel)):
             self.surface = (image, tuple(wheel))
+            self.surface_time = time.time()
 
     def same_board(self, image, matches):
         """Compare live ring and board interior, excluding the animated timer."""
@@ -241,7 +242,13 @@ class Supervisor:
         previous, wheel = self.surface
         if previous.shape != image.shape or not matches(previous,image,wheel,None):
             return False
+        return self.stable_interior(previous,image)
+
+    @staticmethod
+    def stable_interior(previous,image):
         import numpy as np
+        if previous.shape != image.shape:
+            return False
         region = slice(round(.13*len(image)), round(.53*len(image)), 2)
         old, new = previous[region,::2], image[region,::2]
         return bool(old.std()>20 and np.mean(np.abs(old.astype(np.int16)-new)>25)<.01)

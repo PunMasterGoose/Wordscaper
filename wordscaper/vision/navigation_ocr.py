@@ -18,19 +18,20 @@ _cache = OrderedDict()
 _lock = Lock()
 
 
-def read_navigation_ocr(cmd, image_bytes, *, psm, tsv=False, timeout=3, whitelist=None):
+def read_navigation_ocr(cmd, image_bytes, *, psm, tsv=False, timeout=3, whitelist=None, count=None):
     # Hash the actual bytes sent to Tesseract, not a whole-screen similarity
     # heuristic. A changed digit, label, or position in TSV requires new OCR.
     key = (str(cmd), psm, tsv, whitelist, hashlib.sha256(image_bytes).digest())
+    count = count or note_ocr
     now = time.monotonic()
     with _lock:
         if key in _cache:
             saved, value = _cache.pop(key)
-            if now-saved <= _CACHE_SECONDS:
+            if now-saved <= (90 if tsv else _CACHE_SECONDS):
                 _cache[key] = (saved, value)
-                note_ocr(cached=True)
+                count(cached=True)
                 return value
-    note_ocr(cached=False)
+    count(cached=False)
     args = [cmd, "stdin", "stdout", "--psm", str(psm)]
     if whitelist is not None:
         args.extend(("-c", "tessedit_char_whitelist=" + whitelist))

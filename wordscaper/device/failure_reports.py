@@ -16,7 +16,10 @@ def identify_game(frame, cmd):
     from wordscaper.vision.startup import game_screen_ready
     if frame.width >= frame.height:
         return None
-    label = game_screen_ready(frame, cmd)
+    try:
+        label = game_screen_ready(frame, cmd)
+    except (ValueError, RuntimeError):
+        label = None
     if label:
         return label
     # Timed orange boards can lose both heading and timer. Require a
@@ -28,12 +31,24 @@ def identify_game(frame, cmd):
     top = round(.13*frame.height)
     r,g,b = rgb[top:round(.53*frame.height)].transpose(2,0,1)
     boxes = _square_boxes((r>220)&(g>95)&(g<190)&(b<65),frame.width,top)
-    if len(boxes)<8 or len({y for x,y,w,h in boxes})<3:
-        return None
+    orange = len(boxes)>=8 and len({y for x,y,w,h in boxes})>=3
     image = rgb[:,:,::-1].copy()
     wheel = detect_wheel_letters(image,tesseract_cmd=cmd,require_ring=True)
-    if wheel and valid_wheel_ring([g.center for g in wheel], image.shape):
+    if not wheel or not valid_wheel_ring([g.center for g in wheel], image.shape):
+        return None
+    if orange:
         return "Timed crossword"
+    # A complete letter ring plus independently measured interlocking slots
+    # also identifies a high-contrast board when heading OCR is unavailable.
+    from wordscaper.vision.grid import detect_grid
+    try:
+        grid = detect_grid(image)
+    except ValueError:
+        return None
+    across = {c for slot in grid.slots if slot.direction=="across" for c in slot.cells}
+    down = {c for slot in grid.slots if slot.direction=="down" for c in slot.cells}
+    if len(grid.slots)>=4 and len(across & down)>=3:
+        return "Crossword with verified ring"
     return None
 
 
@@ -83,7 +98,8 @@ class FailureReports:
                     words=record.snapshot() if record else {},events=list(self.events),
                     **details)
         data["image_status"] = "No frame"
-        picture = None
+        picture = fallback = None
+        data["stage"] = details.get("recovery_target",control.stage)
         if frame is not None:
             data["frame"] = {k:frame.info[k] for k in (
                 "native_frame_id","native_frame_interval","native_conversion_age",
@@ -95,8 +111,11 @@ class FailureReports:
             else:
                 picture = frame.copy()
                 picture.info.clear()
+                if (record and control.surface is not None and control.expected is None
+                        and control.opened is None and getattr(control,"surface_time",None)):
+                    fallback = (control.surface[0],control.surface_time)
         try:
-            self.jobs.put_nowait((data,picture))
+            self.jobs.put_nowait((data,picture,fallback))
         except Full:
             return
         self.last[reason] = now
@@ -106,25 +125,40 @@ class FailureReports:
     def write(self):
         while not self.done.is_set() or not self.jobs.empty():
             try:
-                data,frame = self.jobs.get(timeout=.15)
+                data,frame,fallback = self.jobs.get(timeout=.15)
             except Empty:
                 continue
             try:
-                self.save(data,frame)
+                self.save(data,frame,fallback)
             except Exception as exc:
                 print(f"Failure report skipped ({type(exc).__name__}). Play continues.",flush=True)
             finally:
                 self.jobs.task_done()
-                del frame
+                del frame,fallback
 
-    def save(self,data,frame):
+    def save(self,data,frame,fallback=None):
         # Reuse the oldest slot even after restarting the launcher.
         paths = [self.folder/f"Wordscaper-failure-{i}.txt" for i in range(1,4)]
         path = min(paths,key=lambda p:p.stat().st_mtime_ns if p.exists() else -1)
         if frame is not None:
             try:
-                label = identify_game(frame,self.cmd)
+                try:
+                    label = identify_game(frame,self.cmd)
+                except (ValueError,RuntimeError,OSError):
+                    label = None
+                source = "incident"
+                if not label and fallback is not None:
+                    from PIL import Image
+                    image,stamp = fallback
+                    # The failed frame remains private. Independently recognize
+                    # the last bound puzzle and label it as historical evidence.
+                    frame = Image.fromarray(image[:,:,::-1].copy())
+                    label = identify_game(frame,self.cmd)
+                    source = "previous verified board"
+                    data["incident_frame_withheld"] = True
+                    data["previous_board_time"] = datetime.fromtimestamp(stamp).astimezone().isoformat()
                 if label:
+                    data["image_source"] = source
                     # Exclude the status and notification area. Encode from
                     # pixels only, never carry over phone or file metadata.
                     crop = frame.crop((0,round(frame.height*.13),frame.width,
