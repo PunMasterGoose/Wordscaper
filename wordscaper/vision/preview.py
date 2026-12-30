@@ -50,29 +50,36 @@ class SelectionPreview:
         blue=((r<=65)&(g<=95)&(b>=95)&(b-g>=55)&(b-r>=55)).astype(np.uint8)*255
         masks=((cv2.inRange(crop,(185,185,185),(255,255,255)),False),
                (cv2.inRange(crop,(0,0,0),(79,79,79)),False),(blue,True))
-        for mask,needs_yellow in masks:
-            _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-            boxes = [(int(x),int(y),int(b),int(h)) for x,y,b,h,area in stats[1:]
+        # A preview can fade while the game is animating. Keep the normal
+        # masks first, then try lighter ink and a brighter cut for glints.
+        for mask,needs_yellow in (*masks,
+                (cv2.inRange(crop,(150,150,150),(255,255,255)),False),
+                (cv2.inRange(crop,(218,218,218),(255,255,255)),False)):
+            _, components, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            boxes = [(int(x),int(y),int(b),int(h),index) for index,(x,y,b,h,area) in enumerate(stats[1:],1)
                      if .032*w <= h <= .105*w and .055*h <= b <= 1.45*h
                      and area >= .055*h*h]
-            for x,y,b,h in boxes:
+            for x,y,b,h,_ in boxes:
                 row = sorted(q for q in boxes if abs(q[1]-y) <= .18*h and abs(q[3]-h) <= .2*h)
                 if not 2 <= len(row) <= sum(self.available.values()) or row[0][0] != x:
                     continue
                 right = row[-1][0]+row[-1][2]
                 if abs((x+right)/2 - crop.shape[1]/2) > .04*w:
                     continue
-                if any(not 0 <= j-i-bw <= .78*h for (i,_,bw,_),(j,*_) in zip(row,row[1:])):
+                # Kerning (especially PA) can overlap bounding rectangles
+                # even though no strokes touch. Isolate the connected ink
+                # of each individual letter before comparing templates.
+                if any(not -.24*h <= j-i-bw <= .78*h for (i,_,bw,_,_),(j,*_) in zip(row,row[1:])):
                     continue
                 letters = []
-                for i,j,bw,bh in row:
+                for i,j,bw,bh,index in row:
                     if needs_yellow:
                         margin=max(3,round(.20*bh))
                         surround=yellow[max(0,j-margin):j+bh+margin,
                                         max(0,i-margin):i+bw+margin]
                         if not surround.size or surround.mean()<.25:
                             break
-                    ink = mask[j:j+bh,i:i+bw] != 0
+                    ink = components[j:j+bh,i:i+bw] == index
                     if changed[j:j+bh,i:i+bw][ink].mean() < .55:
                         break
                     label = _letter(ink, self.templates)

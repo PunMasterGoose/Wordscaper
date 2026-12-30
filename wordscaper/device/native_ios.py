@@ -85,6 +85,8 @@ class NativeIOS(_TransportNativeIOS):
     ):
         self._pending_preview = None
         self.last_preview_text = None
+        self.missed_preview_frame = None
+        self.released_selection = None
         if len(points) < 2:
             raise ValueError("A word swipe needs at least two wheel letters.")
         # Use measured native publish cadence, not a fixed speed assumption.
@@ -177,6 +179,10 @@ class NativeIOS(_TransportNativeIOS):
                         deadline = held + 12.0
                     time.sleep(.025)
                 if verdict != "match":
+                    if latest is not frame:
+                        # Retain the final held frame for the opt-in Lab recorder.
+                        # Copying/encoding is deferred until after touch-up.
+                        self.missed_preview_frame = latest
                     # No native cancel event. Retrace to deselect before
                     # lifting, and never credit a timeout or late text.
                     for point in reversed(normalized[:-1]):
@@ -211,6 +217,8 @@ class NativeIOS(_TransportNativeIOS):
                 self.send(current, self.end_event)
             released = time.monotonic()
             if require_preview:
+                if verdict == "match":
+                    self.released_selection = preview
                 print(f"Held preview {verdict}: {self.last_preview_text or '?'} / {target}",flush=True)
                 return verdict
             if preview is not None:

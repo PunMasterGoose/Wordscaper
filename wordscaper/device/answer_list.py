@@ -11,6 +11,7 @@ from .bank_first import complete_wheel, exact_catalog_entry
 from .native_ios import PauseRequested, StopRequested
 from .reliability import Session
 from .supervisor import Phase
+from wordscaper.vision.preview import SelectionPreview
 from wordscaper.solver.answer_bank import entries_for_wheel
 from wordscaper.vision.red_crossword import compact_countdown, red_numbered_level
 
@@ -146,6 +147,12 @@ def play(native,args,stop,keys,entries):
                         or not ui._same_play_surface(reference,ui.pil_to_bgr(fresh),wheel,None)):
                     continue
                 if ui.detect_circled_close(fresh) is not None:
+                    continue
+                # A lingering selection can hide strokes in the next
+                # baseline. Wait for it to clear before starting a drag.
+                previous = getattr(native,"released_selection",None)
+                if isinstance(previous,SelectionPreview) and previous.read(fresh)==previous.target:
+                    time.sleep(.06)
                     continue
                 guard()
                 slow = queue.careful

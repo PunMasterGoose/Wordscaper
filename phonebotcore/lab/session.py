@@ -327,6 +327,11 @@ class RecordedTransport:
             self.recorder.event("action_error", action_id=action_id, error=str(exc),
                                 seconds_spent=self.recorder.clock()-start)
             raise
+        if method=="swipe_points" and kwargs.get("require_preview") and result!="match":
+            held = getattr(self.device,"missed_preview_frame",None)
+            if held is not None and held.size==frame.size:
+                self.recorder.frame(held,reason="unverified_held_preview",force=True,
+                                    after_action=action_id)
         self.pending = (action_id, self.recorder.key(frame))
         self.recorder.event("action_end", action_id=action_id,
                             seconds_spent=self.recorder.clock()-start, result=str(result))
