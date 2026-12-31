@@ -102,6 +102,50 @@ def recent_level(control, letters):
         return row[0]
 
 
+class EntranceRetry(ui.LevelOpenRetry):
+    """Keep a verified target across slow transitions without pausing play."""
+    def reset(self):
+        super().reset()
+        self.retry_at = 0.0
+
+    def failed(self, frame, point, options):
+        # Called only after a reconfirmed tap and the transition deadline.
+        self.failures += 1
+        if self.failures >= 3:
+            self.retry_at = time.monotonic()+30
+            print(f"LEVEL {self.level} still unconfirmed. Checking for a late board before retrying.",flush=True)
+
+    def waiting(self, number, now):
+        if self.level != number or not self.retry_at:
+            return False
+        if now < self.retry_at:
+            return True
+        self.reset()
+        return False
+
+
+def quick_board(frame,image,entries,hint,control,cmd):
+    """Skip home/result OCR only for an exact physical ring at a known level."""
+    if not hint or (control and not control.permits(hint)):
+        return None
+    sizes = {len(row["wheel"]) for row in entries_for_level(entries,hint) if row.get("wheel")}
+    if len(sizes)!=1:
+        return None
+    try:
+        ring = read_key_slots(image,sizes.pop(),cmd)
+    except ValueError:
+        return None
+    if not ring or not complete_wheel(ring,image):
+        return None
+    entry = exact_catalog_entry(entries,hint,ring)
+    if not entry:
+        return None
+    visible = None if compact_countdown(frame) else red_numbered_level(frame,cmd)
+    if visible and visible!=hint:
+        return None
+    return hint,ring,tuple(dict.fromkeys(word.upper() for word in entry["answers"]))
+
+
 def identify(frame,image,entries,hint,control,cmd):
     timed = compact_countdown(frame)
     visible = None if timed else red_numbered_level(frame,cmd)
@@ -199,6 +243,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     cmd = args.tesseract_cmd
     control = getattr(args,"_control",None)
     session = Session(supervisor=control)
+    retry = EntranceRetry()
     popup = ui.PopupRetryState()
     bonus = BonusList()
     hint = getattr(args,"level",None)
@@ -214,9 +259,11 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     count = 0
     last_activity = time.monotonic()
     stalled = False
+    recovery_at = 60
 
     def activity():
-        nonlocal last_activity,stalled
+        nonlocal last_activity,stalled,recovery_at
+        recovery_at = 60
         last_activity = time.monotonic()
         if stalled and control:
             control.progress()
@@ -244,13 +291,23 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             image = ui.pil_to_bgr(frame)
             if control:
                 control.tick(frame)
-            if not stalled and time.monotonic()-last_activity>=30:
+            idle = time.monotonic()-last_activity
+            independent_scan = stalled and idle>=recovery_at
+            if not stalled and idle>=30:
                 stalled = True
                 reference = None
                 check_return = False
                 if control:
                     control.escalate(30)
                 print("Idle for 30 seconds. Rescanning for a verified board or home screen.",flush=True)
+            elif independent_scan:
+                if control:
+                    control.escalate(recovery_at)
+                recovery_at += 30
+                popup = ui.PopupRetryState()
+                reference = None
+                check_return = False
+                print("Still idle. Resetting popup checks and rechecking level identity.",flush=True)
             on_wheel = reference is not None and ui._same_play_surface(reference,image,wheel,None)
             # Let a released wheel return to idle before running expensive
             # navigation OCR. Never swipe during an uncertain transition.
@@ -344,14 +401,24 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                         ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
                     time.sleep(.4)
                     continue
-            button = ui.detect_level_button(image,tesseract_cmd=cmd)
+            found = None if bonus.active or counter else quick_board(frame,image,entries,hint,control,cmd)
+            button = None if found else ui.detect_level_button(image,tesseract_cmd=cmd)
             if button:
                 conflict = bool(control and not control.permits(button.level))
                 if conflict and (not stalled or not entries_for_level(entries,button.level)):
                     time.sleep(.4)
                     continue
-                _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,
-                    tesseract_cmd=cmd,resync_home=conflict)
+                if retry.retry_at and retry.waiting(button.level,time.monotonic()):
+                    time.sleep(.4)
+                    continue
+                try:
+                    _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,
+                        tesseract_cmd=cmd,resync_home=conflict,retry_state=retry)
+                except ValueError:
+                    if retry.level==button.level and retry.failures and not conflict:
+                        hint = retry.level
+                        bonus = BonusList()
+                    raise
                 if opened:
                     if conflict:
                         control.resync_home(opened)
@@ -365,7 +432,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 elif conflict:
                     time.sleep(.2)
                 continue
-            finished = ui.completion_level(frame,cmd)
+            finished = None if found else ui.completion_level(frame,cmd)
             if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
                 if control:
                     control.clear(finished)
@@ -381,14 +448,19 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 continue
             # Never launch wheel OCR or generic popup OCR on an obsolete
             # animation if the original wheel has since returned.
-            if reference is not None and queue.pending:
+            if not found and reference is not None and queue.pending:
                 later = native.capture_fresh(frame,timeout=.25)
                 guard()
                 if later is not None and later.info.get("native_frame_id",-1)>frame.info.get("native_frame_id",-1):
                     latest = ui.pil_to_bgr(later)
                     if ui._same_play_surface(reference,latest,wheel,None):
                         continue
-            found = identify(frame,image,entries,hint,control,cmd)
+            if not found:
+                found = identify(frame,image,entries,hint,control,cmd)
+            if not found and independent_scan and hint:
+                # A stale hint may obscure a visible number. Keep the
+                # supervisor and exact catalog checks in the independent scan.
+                found = identify(frame,image,entries,None,control,cmd)
             if not found:
                 ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
                 time.sleep(.45)
@@ -398,6 +470,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             record = session.board(number,(g.letter for g in ring),words)
             if control and not control.bind(number,ring,record):
                 continue
+            retry.reset()
             if queue is None or number!=level or queue.answers!=words:
                 activity()
                 queue = KeyLoop(words)
@@ -409,6 +482,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             wheel,reference = ring,image
             check_return = False
         except PauseRequested:
+            retry.reset()
             active = args._perpetual_active = False
             reference = None
             if control:
