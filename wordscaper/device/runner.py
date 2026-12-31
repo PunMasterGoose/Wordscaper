@@ -639,7 +639,7 @@ class LevelOpenRetry:
 
 
 def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None,
-                          already_scanned=False, retry_state=None):
+                          already_scanned=False, retry_state=None, resync_home=False):
     """Reconfirm the label, use one bounded contact profile, verify transition."""
     if button is None and not already_scanned:
         button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
@@ -652,9 +652,11 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         raise ValueError("Unexpected level after confirmed completion.")
     # The home screen can fade in while OCR is running. Retry a missing
     # label briefly, but never tap a different level or an unverified button.
+    if resync_home and not home_landmarks(pil_to_bgr(frame)):
+        return frame, None
     for attempt in range(6):
         guard()
-        if recovering or control:
+        if recovering or control or resync_home:
             prior_id = frame.info.get("native_frame_id")
             frame = native.capture_fresh(frame, timeout=1.5)
             if (frame is None or prior_id is None or
@@ -663,7 +665,21 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
         else:
             frame = native.capture()
         capture_navigation(frame, "confirming LEVEL button")
-        current = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
+        image = pil_to_bgr(frame)
+        current = detect_level_button(image, tesseract_cmd=tesseract_cmd)
+        if resync_home:
+            # Overriding a stale level needs the original plus two fresh,
+            # consecutive, unobstructed home frames. Never vote through a miss.
+            if (current is None or current.level!=button.level
+                    or any(abs(a-b)>8 for a,b in zip(button.bounds,current.bounds))
+                    or not home_landmarks(image)
+                    or detect_circled_close(frame) is not None
+                    or detect_star_rush_timeout(frame,tesseract_cmd) is not None
+                    or (prize_dash_panel(frame) is not None and detect_prize_dash(frame,tesseract_cmd) is not None)):
+                return frame, None
+            if attempt==0:
+                continue
+            break
         if current is not None:
             if current.level != button.level:
                 raise ValueError("Level button changed before tap; press F12 to rescan.")

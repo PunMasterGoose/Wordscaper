@@ -30,6 +30,13 @@ starts again if the same wheel is still present. Background animations do
 not restart the timer. A changed wheel or popup interrupts the loop for
 normal screen recognition. No crossword or tile color checks are needed.
 
+After 30 seconds of inactivity, answer-list mode discards cached wheel
+coordinates and rescans. If a home button conflicts with the tracked level,
+the bot requires a catalog entry and three distinct home frames with the
+same number and stable button position before tapping. After the transition,
+it replaces the stale tracker without crediting skipped levels. The new
+wheel still has to match the answer key before swiping.
+
 The dashboard and console report swipe rate, recovery swipe rate and average
 CPU cores used by the bot process in roughly one-minute windows. CPU excludes
 separate OCR processes. A paused interval can lower the next reported rate.

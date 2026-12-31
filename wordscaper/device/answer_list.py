@@ -177,6 +177,7 @@ class BonusList:
         guard()
         print(f"Word Drop | {remaining} left | trying {word}",flush=True)
         self.queue.finish(submit(native,fresh,path,wheel,word,self.queue.careful,guard,word_drop=True))
+        return True
 
 
 def submit(native,fresh,path,wheel,word,slow,guard,*,word_drop=False):
@@ -211,6 +212,16 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     check_return = False
     level = None
     count = 0
+    last_activity = time.monotonic()
+    stalled = False
+
+    def activity():
+        nonlocal last_activity,stalled
+        last_activity = time.monotonic()
+        if stalled and control:
+            control.progress()
+        stalled = False
+
     def guard():
         keys.guard(stop)
     if active and control:
@@ -222,6 +233,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if not keys.wait_to_start(stop):
                     break
                 active = True
+                activity()
                 count = 0
                 if control:
                     control.enter(Phase.SCAN)
@@ -232,6 +244,13 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             image = ui.pil_to_bgr(frame)
             if control:
                 control.tick(frame)
+            if not stalled and time.monotonic()-last_activity>=30:
+                stalled = True
+                reference = None
+                check_return = False
+                if control:
+                    control.escalate(30)
+                print("Idle for 30 seconds. Rescanning for a verified board or home screen.",flush=True)
             on_wheel = reference is not None and ui._same_play_surface(reference,image,wheel,None)
             # Let a released wheel return to idle before running expensive
             # navigation OCR. Never swipe during an uncertain transition.
@@ -272,6 +291,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 started = time.monotonic()
                 submit(native,fresh,path,wheel,word,False,guard)
                 released = time.monotonic()
+                activity()
                 # A completed gesture is an attempt. Never infer a fill.
                 verdict = "resubmitted" if queue.passes else "submitted"
                 queue.submitted(released)
@@ -306,6 +326,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if target is not None:
                     if time.monotonic()-bonus.tapped_at>=4 and ui.open_word_drop(
                             native,frame,target,guard=guard,tesseract_cmd=cmd):
+                        activity()
                         bonus = BonusList(active=True,tapped_at=time.monotonic())
                         reference = None
                         if control:
@@ -317,27 +338,38 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if left is not None:
                     reference = None
                     if left and lexicon is not None:
-                        bonus.step(native,frame,image,left,lexicon,entries,cmd,guard)
+                        if bonus.step(native,frame,image,left,lexicon,entries,cmd,guard):
+                            activity()
                     elif not left:
                         ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
                     time.sleep(.4)
                     continue
             button = ui.detect_level_button(image,tesseract_cmd=cmd)
             if button:
-                if control and not control.permits(button.level):
+                conflict = bool(control and not control.permits(button.level))
+                if conflict and (not stalled or not entries_for_level(entries,button.level)):
                     time.sleep(.4)
                     continue
-                _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,tesseract_cmd=cmd)
+                _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,
+                    tesseract_cmd=cmd,resync_home=conflict)
                 if opened:
-                    if control:
+                    if conflict:
+                        control.resync_home(opened)
+                        session = Session(supervisor=control)
+                        queue = level = None
+                    elif control:
                         control.opening(opened)
+                    activity()
                     hint,reference = opened,None
                     bonus = BonusList()
+                elif conflict:
+                    time.sleep(.2)
                 continue
             finished = ui.completion_level(frame,cmd)
             if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
                 if control:
                     control.clear(finished)
+                activity()
                 hint = finished+1
                 queue = reference = level = None
                 ui.skip_completion(native,finished,guard=guard,tesseract_cmd=cmd,popup_retry=popup,perpetual=True)
@@ -367,6 +399,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             if control and not control.bind(number,ring,record):
                 continue
             if queue is None or number!=level or queue.answers!=words:
+                activity()
                 queue = KeyLoop(words)
                 print(f"LEVEL {number} | {len(words)} answers | coordinate swipes, 5s replay",flush=True)
             if control:

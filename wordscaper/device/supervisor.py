@@ -222,6 +222,20 @@ class Supervisor:
             return self.opened == level
         return self.record is None or level in (self.level,self.level+1)
 
+    def resync_home(self, level):
+        """Forget stale board identity after a verified home transition."""
+        old = self.opened or self.expected or self.level
+        self.record = self.expected = self.surface = None
+        self.level = self.opened = level
+        self.wheel = ""
+        self.list_pending = set()
+        self.health.clear()
+        self.launch = False
+        self.progress()
+        self.enter(Phase.NAV)
+        self.log("home_resync",dict(previous=old,opened=level))
+        print(f"Home verified on three frames. Resynced {old} to {level}.",flush=True)
+
     def opening(self, level):
         if not self.permits(level):
             raise ConflictingBoard
