@@ -239,7 +239,19 @@ def _menu_icons(image):
     inner = {i for x,y,w,height,area in stats
              if 21<=w<=35 and 25<=height<=36 and abs(y+height/2-65)<7 and area>=310
              for i in (43,112,317) if abs(x+w/2-i)<6}
-    return len(inner)==3
+    if len(inner)==3:
+        return True
+    # Bright sand can absorb every rim, and a seasonal mascot can
+    # replace the profile. Require both surviving white icons and the
+    # three aligned dark discs behind shield, paw and settings.
+    if not {112,317}.issubset(inner):
+        return False
+    dark = (footer.max(axis=2)<155).astype(np.uint8)
+    discs = {i for x,y,w,height,area in cv2.connectedComponentsWithStats(dark)[2][1:]
+             if 39<=w<=52 and 39<=height<=52 and abs(y+height/2-65)<6
+             and .25*w*height<=area<=.72*w*height
+             for i in (112,180,317) if abs(x+w/2-i)<6}
+    return len(discs)==3
 
 
 def _tabbed_outline(image):

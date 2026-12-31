@@ -501,3 +501,31 @@ class AmbiguousHomeRecoveryTests(TestCase):
         self.assertEqual(home_probe.call_count,1)
         bank.assert_called_once()
         event.assert_called_once()
+
+
+def test_beach_home_with_mascot_and_butterfly():
+    import json
+    import os
+    import zipfile
+    import pytest
+
+    path = os.getenv("WORDSCAPER_BEACH_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_BEACH_ZIP to the level 850 session")
+    with zipfile.ZipFile(path) as z:
+        frames = json.loads(z.read("session.json"))["frames"]
+        for i in (0,len(frames)//2,-1):
+            with z.open(frames[i]["path"]) as file:
+                image = np.asarray(Image.open(file).convert("RGB"))[:,:,::-1].copy()
+            assert home.home_landmarks(image)
+            with patch.object(home,"_home_logo",return_value=False):
+                button = home.detect_level_button(image)
+            assert button and button.level==850
+            assert abs(button.center[0]-360)<8 and abs(button.center[1]-1095)<8
+        # Removing the central disc leaves two icons, insufficient evidence.
+        masked = image.copy()
+        masked[1200:1410,300:420] = 255
+        assert not home.home_landmarks(masked)
+        # Landmarks alone cannot authorize a tap.
+        image[1030:1140,180:540] = 90
+        assert home.detect_level_button(image) is None
