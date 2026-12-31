@@ -218,3 +218,49 @@ def test_popup_or_changed_wheel_blocks_key_pass(monkeypatch):
     monkeypatch.setattr(mode.ui,"_same_play_surface",Mock(side_effect=[True,False,True,True]))
     mode.play(native,SimpleNamespace(max_words=0,tesseract_cmd=None),stop,keys,[{}])
     native.swipe_points.assert_not_called()
+
+
+def test_piggy_bank_can_return_after_play(monkeypatch):
+    path = os.getenv("WORDSCAPER_PIGGY_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_PIGGY_ZIP to the level 774 session")
+    with zipfile.ZipFile(path) as z:
+        frames = json.loads(z.read("session.json"))["frames"]
+        def read(i):
+            with z.open(frames[i]["path"]) as file:
+                frame = Image.open(file).convert("RGB")
+                frame.info.update(frames[i])
+                return frame
+        first,second,same = map(read,(-3,-2,-1))
+
+    retry = mode.ui.PopupRetryState()
+    native = Mock()
+    native.capture_fresh.side_effect = [second,same]
+    with patch("wordscaper.vision.popups.time.sleep"):
+        mode.ui.clear_popups(native,first,guard=lambda:None,retry_state=retry)
+        mode.ui.clear_popups(native,same,guard=lambda:None,retry_state=retry)
+    native.tap.assert_called_once()
+    x,y = native.tap.call_args.args[1]
+    assert abs(x-360)<10 and abs(y-1356)<10
+    assert retry.blocked[0][0].label=="NO THANKS"
+
+    # Intervening numbered play must re-arm the same dismissal.
+    before,wheel,_ = example()
+    newer = before.copy()
+    newer.info["native_frame_id"] = 2
+    keys = Mock()
+    keys.wait_to_start.side_effect = [True,False]
+    native.capture.return_value = before
+    native.capture_fresh.side_effect = [newer,second,same]
+    native.swipe_points.return_value = "submitted"
+    monkeypatch.setattr(mode.ui,"PopupRetryState",lambda:retry)
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
+                 "detect_level_button","completion_level"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    monkeypatch.setattr(mode,"identify",lambda *a:(774,wheel,("BRASS",)))
+    monkeypatch.setattr(mode.ui,"_same_play_surface",lambda *a:True)
+    with patch("wordscaper.device.answer_list.time.sleep"):
+        mode.play(native,SimpleNamespace(max_words=1,tesseract_cmd=None),Event(),keys,[{}])
+        mode.ui.clear_popups(native,first,guard=lambda:None,retry_state=retry)
+    assert native.tap.call_count==2
+    assert native.tap.call_args.args[1]==(x,y)

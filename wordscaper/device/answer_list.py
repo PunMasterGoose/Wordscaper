@@ -255,6 +255,9 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                     control.list_pending = set(queue.pending)
                     control.sent(word,verdict,path,time.monotonic()-started,False)
                 if sent or verdict=="match":
+                    # A swipe on the revalidated wheel separates popup visits.
+                    # Identical offers can return many levels later.
+                    popup.reset()
                     count += 1
                     status = "submitted" if sent else "verified"
                     print(f"Key {level} {status} {word}. {len(queue.pending)} left.",flush=True)
