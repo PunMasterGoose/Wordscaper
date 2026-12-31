@@ -112,7 +112,7 @@ def test_list_loop_no_grid_or_navigation_between_words(monkeypatch):
         mode.play(native,args,stop,keys,[{}])
     calls = native.swipe_points.call_args_list
     assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS"]
-    assert all(c.kwargs["require_preview"] for c in calls)
+    assert [c.kwargs["require_preview"] for c in calls]==[False,False,True]
     assert calls[1].kwargs["waypoint_hold"]==calls[0].kwargs["waypoint_hold"]
     assert calls[0].kwargs["duration"] < .6
     assert calls[2].kwargs["waypoint_hold"]>calls[0].kwargs["waypoint_hold"]
@@ -128,7 +128,7 @@ def test_transient_wheel_animation_skips_navigation(monkeypatch):
     keys.wait_to_start.side_effect = [True,False]
     native.capture.return_value = before
     native.capture_fresh.return_value = newer
-    native.swipe_points.return_value = "match"
+    native.swipe_points.return_value = "submitted"
     for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
                  "detect_level_button","completion_level"]:
         monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
@@ -142,3 +142,79 @@ def test_transient_wheel_animation_skips_navigation(monkeypatch):
     assert surface.call_count==5
     mode.ui.detect_level_button.assert_called_once()
     assert mode.ui.detect_circled_close.call_count==3
+
+
+def test_key_pass_releases_without_reading_or_claiming_match():
+    before,wheel,_ = example()
+    d = device()
+    d.capture_fresh = Mock(side_effect=AssertionError("unexpected preview"))
+    with patch("wordscaper.device.native_ios.time.sleep"),patch(
+            "wordscaper.vision.preview.SelectionPreview",side_effect=AssertionError):
+        assert mode.submit(d,before,[g.center for g in wheel],wheel,"BRASS",False,lambda:None)=="submitted"
+    assert d.send.call_args.args[1]=="up"
+    assert d.released_selection is None
+
+
+def test_full_key_reacquired_and_verified_after_quiet_interval(monkeypatch):
+    before,wheel,_ = example()
+    newer = before.copy()
+    newer.info["native_frame_id"] = 2
+    native,keys,stop = Mock(),Mock(),Event()
+    keys.wait_to_start.side_effect = [True,False]
+    native.capture.return_value = before
+    native.capture_fresh.return_value = newer
+    native.swipe_points.side_effect = ["submitted","submitted","unknown","match","match"]
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
+                 "detect_level_button","completion_level"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    identify = Mock(return_value=(42,wheel,("BRASS","BASS")))
+    monkeypatch.setattr(mode,"identify",identify)
+    monkeypatch.setattr(mode.ui,"_same_play_surface",lambda *a:True)
+    clock = iter(range(0,1000,5))
+    with patch("wordscaper.device.answer_list.time.sleep"),patch(
+            "wordscaper.device.answer_list.time.monotonic",side_effect=clock),patch.object(
+            mode.ui,"build_wheel_path",wraps=mode.ui.build_wheel_path) as build:
+        mode.play(native,SimpleNamespace(max_words=4,tesseract_cmd=None),stop,keys,[{}])
+    assert identify.call_count==2 and build.call_count==4
+    calls = native.swipe_points.call_args_list
+    assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS","BASS","BRASS"]
+    assert [c.kwargs["require_preview"] for c in calls]==[False,False,True,True,True]
+
+
+@pytest.mark.parametrize("variable,index,count,letters",[
+    ("WORDSCAPER_W_ZIP",2,6,"AGGEDW"),
+    ("WORDSCAPER_BUBBLES_ZIP",7,7,"RASTDEN"),
+])
+def test_recorded_slot_paths(variable,index,count,letters):
+    path = os.getenv(variable)
+    if not path:
+        pytest.skip(variable)
+    with zipfile.ZipFile(path) as z:
+        frames = json.loads(z.read("session.json"))["frames"]
+        with z.open(frames[index]["path"]) as file:
+            image = mode.ui.pil_to_bgr(Image.open(file).convert("RGB"))
+    wheel = mode.read_key_slots(image,count)
+    assert sorted(g.letter for g in wheel)==sorted(letters)
+    assert mode.complete_wheel(wheel,image)
+    assert not mode.read_key_slots(image,13-count)
+    assert not mode.read_key_slots(image[:-1],count)
+    if count==6:
+        path = mode.ui.build_wheel_path("WAGGED",wheel)
+        assert len(set(path))==6
+        assert path[0][0]<230
+
+
+def test_popup_or_changed_wheel_blocks_key_pass(monkeypatch):
+    before,wheel,_ = example()
+    newer = before.copy()
+    newer.info["native_frame_id"] = 2
+    native,keys,stop = Mock(),Mock(),Event()
+    native.capture.side_effect = [before,before,before,mode.StopRequested()]
+    native.capture_fresh.return_value = newer
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_level_button","completion_level"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    monkeypatch.setattr(mode.ui,"detect_circled_close",Mock(side_effect=[None,(30,30)]))
+    monkeypatch.setattr(mode,"identify",lambda *a:(42,wheel,("BRASS","BASS")))
+    monkeypatch.setattr(mode.ui,"_same_play_surface",Mock(side_effect=[True,False,True,True]))
+    mode.play(native,SimpleNamespace(max_words=0,tesseract_cmd=None),stop,keys,[{}])
+    native.swipe_points.assert_not_called()

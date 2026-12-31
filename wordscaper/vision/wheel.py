@@ -582,3 +582,47 @@ def detect_wheel_letters(
         cache.put(cache_key,best)
     return best
 
+
+
+# Native portrait reference points, clockwise from the top. Read actual
+# glyph bounds inside each window so shuffled letters keep their identity.
+_KEY_SLOTS = {
+    5: ((359,1026),(503,1134),(448,1303),(273,1303),(219,1134)),
+    6: ((361,955),(498,1039),(498,1199),(360,1279),(222,1199),(221,1039)),
+    7: ((360,946),(492,1013),(525,1156),(434,1271),(286,1271),(196,1156),(227,1013)),
+}
+
+
+def read_key_slots(image, count, cmd=None):
+    """Return a complete candidate ring or defer to the general detector."""
+    if count not in _KEY_SLOTS or image.shape[:2] != (1561,720):
+        return []
+    slots = _KEY_SLOTS[count]
+    gray = cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    dark = _wheel_text_polarity(gray,.755 if count==5 else .72) == "dark"
+    boxes = []
+    for cx,cy in slots:
+        patch = gray[cy-56:cy+56,cx-60:cx+60]
+        mask = patch<55 if dark else patch>200
+        stats = cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
+        candidates = [(int(x),int(y),int(w),int(h)) for x,y,w,h,area in stats
+                      if 0<x and 0<y and x+w<120 and y+h<112 and area>300
+                      and 55<=h<=95 and 8<=w<=112
+                      and abs(x+w/2-60)<=12 and abs(y+h/2-56)<=12]
+        if len(candidates)!=1:
+            return []
+        x,y,w,h = candidates[0]
+        boxes.append((cx-60+x,cy-56+y,w,h))
+    pytesseract.pytesseract.tesseract_cmd = resolve_tesseract_cmd(cmd,required=True)
+    readings = _read_glyph_batch(image,boxes)
+    if not readings or len(readings)!=count:
+        return []
+    wheel = []
+    for box,reading in zip(boxes,readings):
+        result = _correct_glyph_shape(image,box,reading)
+        if result is None:
+            result = _correct_glyph_shape(image,box,_read_single_glyph(image,box))
+        if not result:
+            return []
+        wheel.append(WheelLetter(result[0],*box,result[1]))
+    return wheel

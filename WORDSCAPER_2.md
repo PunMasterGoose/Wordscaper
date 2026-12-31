@@ -14,17 +14,19 @@ board. In answer-list mode the dashboard shows pending words.
 
 ## Answer-list mode
 
-The batch launcher selects `--answer-list`. The bot checks the level and
-wheel, then plays the answer key in order. It skips crossword reconstruction
-and tile color checks. It holds each swipe until the selection preview matches
-the entire word. Press F12 to pause or Esc to exit and release the touch.
+The batch launcher selects `--answer-list`. On a numbered level the bot
+checks the wheel against the full answer key, including repeated letters.
+At 720 × 1561 it first reads the known five-, six- or seven-letter positions.
+Other layouts and failed slot reads use the regular wheel detector. The bot
+builds all paths before touching the wheel, then checks for a fresh, unchanged
+wheel and a close button before each swipe. F12 pauses and Esc exits.
 
-If the preview cannot be verified, the bot tries to undo the selection by
-retracing the path before lifting. It keeps that word pending and retries
-more slowly. The hold limit is 3 seconds normally and 6 seconds on careful
-passes. A visible prefix extends the limit to 12 seconds for delayed video.
-A matching preview confirms the spelling only. If the list is exhausted and
-the screen stays stable for 10 seconds, the bot repeats the full key slowly.
+The first pass releases without reading the word bubble. A successful lift
+counts as submitted, so an input miss may go unnoticed until the end of the
+list. After 10 seconds on the same stable screen, the bot rereads the wheel,
+rebuilds the paths and replays the full key slowly with exact preview checks.
+It retraces unverified selections and keeps them pending. A matching preview
+confirms spelling only. Neither pass needs crossword or tile color detection.
 
 Start from home for reliable identification. When a countdown hides the
 number, a unique wheel or a recent local board with the same letters can

@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--max-words", type=int, default=1,
                      help="stop after this many confirmed words per F12 run; 0 enables perpetual recovery and play")
     ios.add_argument("--level", type=int, help="initial answer key for an already open puzzle, verified against the wheel")
-    ios.add_argument("--answer-list", action="store_true", help="play the answer key with held preview verification")
+    ios.add_argument("--answer-list", action="store_true", help="play the answer key with a fast first pass and preview-verified recovery")
     ios.add_argument("--legacy-play", action="store_true",
                      help="use the original Lab perpetual controller without local history")
     ios.add_argument("--geometry-first", action="store_true",

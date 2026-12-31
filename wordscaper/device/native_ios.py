@@ -81,7 +81,7 @@ class NativeIOS(_TransportNativeIOS):
         start_hold=0.14,
         fast=False,
         target=None, wheel=None, accelerate=False,
-        waypoint_hold=0.0, end_hold=.10, require_preview=False, word_drop=False,
+        waypoint_hold=0.0, end_hold=.10, require_preview=False, word_drop=False, key_pass=False,
     ):
         self._pending_preview = None
         self.last_preview_text = None
@@ -117,7 +117,10 @@ class NativeIOS(_TransportNativeIOS):
             total_duration *= .65 if accelerate else .80
         delay = max(0.015, total_duration / max(1, total_steps))
         preview = None
-        if target and wheel and (require_preview or os.getenv("WORDSCAPER_PREVIEW") != "0"):
+        if key_pass and (require_preview or word_drop or not target or not wheel
+                         or frame.info.get("native_frame_id") is None):
+            raise ValueError("Fast key pass requires a live numbered wheel without preview.")
+        if not key_pass and target and wheel and (require_preview or os.getenv("WORDSCAPER_PREVIEW") != "0"):
             from wordscaper.vision.preview import SelectionPreview, WordDropPreview
             reader = WordDropPreview if word_drop else SelectionPreview
             preview = reader(frame, wheel, target)
@@ -126,7 +129,7 @@ class NativeIOS(_TransportNativeIOS):
         verdict = "unknown"
         current = normalized[0]
         started = False
-        mode = "careful" if waypoint_hold else (("accelerated" if accelerate else "fast") if fast else "classic")
+        mode = "key pass" if key_pass else "careful" if waypoint_hold else (("accelerated" if accelerate else "fast") if fast else "classic")
         print(f"Native word swipe ({mode}): " + " -> ".join(f"({x:.3f},{y:.3f})" for x, y in normalized), flush=True)
         try:
             guard()
@@ -216,6 +219,8 @@ class NativeIOS(_TransportNativeIOS):
         else:
             if started:
                 self.send(current, self.end_event)
+            if key_pass:
+                return "submitted"
             released = time.monotonic()
             if require_preview:
                 if verdict == "match":
