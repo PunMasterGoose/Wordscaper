@@ -101,7 +101,7 @@ def test_list_loop_no_grid_or_navigation_between_words(monkeypatch):
     keys.wait_to_start.side_effect = [True,False]
     native.capture.return_value = before
     native.capture_fresh.return_value = newer
-    native.swipe_points.side_effect = ["unknown","match","match"]
+    native.swipe_points.return_value = "submitted"
     for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
                  "detect_level_button","completion_level"]:
         monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
@@ -111,11 +111,10 @@ def test_list_loop_no_grid_or_navigation_between_words(monkeypatch):
     with patch("wordscaper.device.answer_list.time.sleep"):
         mode.play(native,args,stop,keys,[{}])
     calls = native.swipe_points.call_args_list
-    assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS"]
-    assert [c.kwargs["require_preview"] for c in calls]==[False,False,True]
+    assert [c.kwargs["target"] for c in calls]==["BRASS","BASS"]
+    assert [c.kwargs["require_preview"] for c in calls]==[False,False]
     assert calls[1].kwargs["waypoint_hold"]==calls[0].kwargs["waypoint_hold"]
     assert calls[0].kwargs["duration"] < .6
-    assert calls[2].kwargs["waypoint_hold"]>calls[0].kwargs["waypoint_hold"]
     mode.ui.detect_level_button.assert_called_once()
     mode.ui.completion_level.assert_called_once()
 
@@ -155,7 +154,7 @@ def test_key_pass_releases_without_reading_or_claiming_match():
     assert d.released_selection is None
 
 
-def test_full_key_reacquired_and_verified_after_quiet_interval(monkeypatch):
+def test_three_cached_passes_without_bubble_or_navigation(monkeypatch):
     before,wheel,_ = example()
     newer = before.copy()
     newer.info["native_frame_id"] = 2
@@ -163,7 +162,7 @@ def test_full_key_reacquired_and_verified_after_quiet_interval(monkeypatch):
     keys.wait_to_start.side_effect = [True,False]
     native.capture.return_value = before
     native.capture_fresh.return_value = newer
-    native.swipe_points.side_effect = ["submitted","submitted","unknown","match","match"]
+    native.swipe_points.return_value = "submitted"
     for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
                  "detect_level_button","completion_level"]:
         monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
@@ -174,13 +173,14 @@ def test_full_key_reacquired_and_verified_after_quiet_interval(monkeypatch):
     with patch("wordscaper.device.answer_list.time.sleep"),patch(
             "wordscaper.device.answer_list.time.monotonic",side_effect=clock),patch.object(
             mode.ui,"build_wheel_path",wraps=mode.ui.build_wheel_path) as build:
-        mode.play(native,SimpleNamespace(max_words=4,tesseract_cmd=None),stop,keys,[{}])
-    assert identify.call_count==2 and build.call_count==4
+        mode.play(native,SimpleNamespace(max_words=6,tesseract_cmd=None),stop,keys,[{}])
+    assert identify.call_count==1 and build.call_count==2
     mode.ui.detect_level_button.assert_called_once()
     mode.ui.completion_level.assert_called_once()
     calls = native.swipe_points.call_args_list
-    assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS","BASS","BRASS"]
-    assert [c.kwargs["require_preview"] for c in calls]==[False,False,True,True,True]
+    assert [c.kwargs["target"] for c in calls]==["BRASS","BASS"]*3
+    assert all(c.kwargs["key_pass"] and not c.kwargs["require_preview"] for c in calls)
+    assert all(c.kwargs["waypoint_hold"]==.02 for c in calls)
 
 
 @pytest.mark.parametrize("variable,index,count,letters",[
@@ -268,22 +268,44 @@ def test_piggy_bank_can_return_after_play(monkeypatch):
     assert native.tap.call_args.args[1]==(x,y)
 
 
-def test_replay_prioritizes_disturbed_contacts_and_preserves_every_answer():
-    queue = mode.Checklist(("BEG","GEL","ONE","BLOG","GLOBE"))
-    queue.submitted()
-    queue.submitted()
-    queue.disturbed()
-    queue.submitted()
-    queue.submitted(.15)
-    queue.submitted()
-    frame = Image.new("RGB",(200,400),"black")
-    assert not queue.ready(frame,1)
-    assert not queue.ready(frame,10.99)
-    assert queue.ready(frame,11)
-    assert list(queue.pending)==["GEL","BLOG","BEG","ONE","GLOBE"]
-    while queue.pending:
-        assert queue.careful
-        queue.finish("match")
+def test_replay_deadline_from_last_release_each_pass():
+    queue = mode.KeyLoop(("ELM","ORE","REM","LORE"))
+    for start in (0,8,16):
+        assert queue.ready(start)
+        for i,word in enumerate(queue.answers):
+            assert queue.pending[0]==word
+            queue.submitted(start+i)
+        assert not queue.ready(start+7.999)
+        assert queue.ready(start+8)
+        assert tuple(queue.pending)==queue.answers
+
+
+def test_level_885_replays_without_preview():
+    path = os.getenv("WORDSCAPER_885_ZIP")
+    if not path:
+        pytest.skip("Set WORDSCAPER_885_ZIP to the 064506 session")
+    with zipfile.ZipFile(path) as z:
+        events = [json.loads(line) for line in z.read("events.jsonl").splitlines()]
+        actions = [x for x in events if x["event"]=="action_start" and x.get("word")]
+        records = json.loads(z.read("session.json"))["frames"]
+        with z.open(records[39]["path"]) as file:
+            frame = Image.open(file).convert("RGB")
+        frame.info.update(records[39])
+    wheel = mode.ui.detect_wheel_letters(mode.ui.pil_to_bgr(frame),require_ring=True)
+    queue = mode.KeyLoop(tuple(x["word"] for x in actions[:12]))
+    assert queue.answers[:4]==("ELM","ORE","REM","LORE")
+    d = device()
+    d.capture_fresh = Mock(side_effect=AssertionError("no held reads"))
+    with patch("wordscaper.device.native_ios.time.sleep"),patch(
+            "wordscaper.vision.preview.SelectionPreview",side_effect=AssertionError):
+        for start in (0,17,34):
+            assert queue.ready(start)
+            for i,word in enumerate(queue.answers):
+                points = mode.ui.build_wheel_path(word,wheel)
+                assert mode.submit(d,frame,points,wheel,word,False,lambda:None)=="submitted"
+                assert d.send.call_args.args[1]=="up"
+                queue.submitted(start+i)
+    assert sum(c.args[1]=="up" for c in d.send.call_args_list)==36
 
 
 def test_delayed_frame_gets_one_more_wheel_check_before_navigation(monkeypatch):
@@ -308,3 +330,25 @@ def test_delayed_frame_gets_one_more_wheel_check_before_navigation(monkeypatch):
     assert native.swipe_points.call_count==2
     assert native.capture_fresh.call_count==3
     mode.ui.detect_level_button.assert_called_once()
+
+
+def test_completion_during_replay_wait_stops_the_loop(monkeypatch):
+    frame,wheel,_ = example()
+    fresh = frame.copy()
+    fresh.info["native_frame_id"] = 2
+    native,keys,stop = Mock(),Mock(),Event()
+    native.capture.return_value = frame
+    native.capture_fresh.return_value = fresh
+    native.swipe_points.return_value = "submitted"
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
+                 "detect_level_button"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    monkeypatch.setattr(mode.ui,"special_screen_hints",lambda frame:(False,False))
+    monkeypatch.setattr(mode.ui,"completion_level",Mock(side_effect=[None,885]))
+    monkeypatch.setattr(mode.ui,"skip_completion",Mock(side_effect=lambda *a,**k:stop.set()))
+    monkeypatch.setattr(mode,"identify",lambda *a:(885,wheel,("BRASS",)))
+    monkeypatch.setattr(mode.ui,"_same_play_surface",Mock(side_effect=[True,True,True,False]))
+    with patch("wordscaper.device.answer_list.time.sleep"):
+        mode.play(native,SimpleNamespace(max_words=0,tesseract_cmd=None),stop,keys,[{}])
+    native.swipe_points.assert_called_once()
+    mode.ui.skip_completion.assert_called_once()

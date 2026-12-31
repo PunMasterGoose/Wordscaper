@@ -23,13 +23,12 @@ Other layouts and failed slot reads use the regular wheel detector. The bot
 builds all paths before touching the wheel, then checks for a fresh, unchanged
 wheel and a close button before each swipe. F12 pauses and Esc exits.
 
-The first pass releases without reading the word bubble. A successful lift
-counts as submitted, so an input miss may go unnoticed until the end of the
-list. After 10 seconds on the same stable screen, the bot rereads the wheel,
-rebuilds the paths and replays the full key slowly with exact preview checks.
-Recovery tries words exposed to slow video or a prolonged wheel interruption
-first. It retraces unverified selections and keeps them pending. A matching preview
-confirms spelling only. Neither pass needs crossword or tile color detection.
+Every numbered pass uses the same swipe speed and catalog order. The bot
+releases each gesture without reading the word bubble or retracing a path.
+Submitted means attempted. Five seconds after the last swipe, the full key
+starts again if the same wheel is still present. Background animations do
+not restart the timer. A changed wheel or popup interrupts the loop for
+normal screen recognition. No crossword or tile color checks are needed.
 
 The dashboard and console report swipe rate, recovery swipe rate and average
 CPU cores used by the bot process in roughly one-minute windows. CPU excludes

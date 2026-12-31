@@ -11,19 +11,40 @@ from .bank_first import complete_wheel, exact_catalog_entry
 from .native_ios import PauseRequested, StopRequested
 from .reliability import Session
 from .supervisor import Phase
-from wordscaper.vision.preview import SelectionPreview
 from wordscaper.solver.answer_bank import entries_for_wheel, entries_for_level
 from wordscaper.vision.wheel import read_key_slots
 from wordscaper.vision.red_crossword import compact_countdown, red_numbered_level
 
 
 @dataclass
+class KeyLoop:
+    """Repeat a numbered key in catalog order until the surface changes."""
+    answers: tuple
+    pending: deque = field(init=False)
+    replay_at: float = 0.0
+    passes: int = 0
+
+    def __post_init__(self):
+        self.pending = deque(self.answers)
+
+    def submitted(self, now):
+        self.pending.popleft()
+        if not self.pending:
+            self.replay_at = now + 5.0
+            self.passes += 1
+
+    def ready(self, now):
+        if not self.pending and now >= self.replay_at:
+            self.pending.extend(self.answers)
+        return bool(self.pending)
+
+
+@dataclass
 class Checklist:
+    """Word Drop has no numbered key and still uses its own preview."""
     answers: tuple
     pending: deque = field(init=False)
     retries: set[str] = field(default_factory=set,init=False)
-    suspect: set[str] = field(default_factory=set,init=False)
-    last_attempt: str | None = field(default=None,init=False)
     quiet_since: float | None = None
     baseline: object = None
 
@@ -41,18 +62,6 @@ class Checklist:
             self.retries.add(self.pending[0])
             self.pending.rotate(-1)
 
-    def submitted(self, interval=0):
-        # Successful lift is an attempt, never evidence of a match.
-        if self.careful:
-            raise ValueError("Recovery needs an exact preview")
-        self.last_attempt = self.pending.popleft()
-        if isinstance(interval,(int,float)) and interval>=.10:
-            self.suspect.add(self.last_attempt)
-
-    def disturbed(self):
-        if self.last_attempt is not None:
-            self.suspect.add(self.last_attempt)
-
     def ready(self, frame, now):
         if self.pending:
             return True
@@ -66,11 +75,7 @@ class Checklist:
             return False
         if now-self.quiet_since < 10:
             return False
-        # Prioritize interrupted or low-FPS contacts without removing any
-        # answers. Only the game advancing can end the recovery pass early.
-        self.pending.extend(sorted(self.answers,key=lambda w:w not in self.suspect))
-        self.suspect.clear()
-        self.last_attempt = None
+        self.pending.extend(self.answers)
         self.quiet_since = self.baseline = None
         self.retries.update(self.answers)
         print("Same screen for 10 seconds. Replaying the full key carefully.",flush=True)
@@ -175,14 +180,14 @@ class BonusList:
 
 
 def submit(native,fresh,path,wheel,word,slow,guard,*,word_drop=False):
-    if slow:
+    if word_drop and slow:
         minimum,segment,start,waypoint = .45,.23,.24,.11
     elif word_drop:
         minimum,segment,start,waypoint = .45,.15,.16,.04
     else:
         minimum,segment,start,waypoint = .30,.105,.12,.02
     return native.swipe_points(fresh,path,guard=guard,target=word,wheel=wheel,
-        require_preview=slow or word_drop,key_pass=not (slow or word_drop),
+        require_preview=word_drop,key_pass=not word_drop,
         word_drop=word_drop,duration=max(minimum,(len(path)-1)*segment),
         start_hold=start,waypoint_hold=waypoint)
 
@@ -237,7 +242,6 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 # A delayed capture can consume the entire settle window.
                 # Check one later frame before paying for a navigation scan.
                 check_return = False
-                queue.disturbed()
                 later = native.capture_fresh(frame,timeout=.25)
                 guard()
                 if later is not None and later.info.get("native_frame_id",-1)>frame.info.get("native_frame_id",-1):
@@ -245,23 +249,14 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                     image = ui.pil_to_bgr(frame)
                     on_wheel = ui._same_play_surface(reference,image,wheel,None)
             if on_wheel and (queue.pending or ui.detect_circled_close(frame) is None):
-                exhausted = not queue.pending
-                if not queue.ready(frame,time.monotonic()):
-                    time.sleep(.15)
-                    continue
-                if exhausted:
-                    # The same idle ring has been visible for ten seconds.
-                    # Re-read it directly, falling back to full routing on doubt.
-                    found = identify(frame,image,entries,level,control,cmd)
-                    if not found or found[0]!=level or found[2]!=queue.answers:
-                        reference = None
+                if not queue.pending:
+                    now = time.monotonic()
+                    if not queue.ready(now):
+                        time.sleep(min(.15,queue.replay_at-now))
                         continue
-                    wheel = found[1]
-                    paths = {word:ui.build_wheel_path(word,wheel) for word in queue.answers}
-                    reference = image
+                    print(f"Key {level} still open. Starting pass {queue.passes+1}.",flush=True)
                     if control:
                         control.list_pending = set(queue.pending)
-                    continue
                 word = queue.pending[0]
                 path = paths[word]
                 fresh = native.capture_fresh(frame,timeout=.8)
@@ -273,44 +268,28 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if ui.detect_circled_close(fresh) is not None:
                     reference = None
                     continue
-                # A lingering selection can hide strokes in the next
-                # baseline. Wait for it to clear before starting a drag.
-                previous = getattr(native,"released_selection",None)
-                if queue.careful and isinstance(previous,SelectionPreview) and previous.read(fresh)==previous.target:
-                    time.sleep(.06)
-                    continue
                 guard()
-                slow = queue.careful
                 started = time.monotonic()
-                verdict = submit(native,fresh,path,wheel,word,slow,guard)
-                sent = not slow and verdict=="submitted"
-                if sent:
-                    queue.submitted(fresh.info.get("native_frame_interval",0))
-                else:
-                    queue.finish(verdict)
+                submit(native,fresh,path,wheel,word,False,guard)
+                released = time.monotonic()
+                # A completed gesture is an attempt. Never infer a fill.
+                verdict = "resubmitted" if queue.passes else "submitted"
+                queue.submitted(released)
                 record.sent(word,record.attempts.get(word,0)+1,verdict)
                 if control:
                     control.list_pending = set(queue.pending)
-                    control.sent(word,verdict,path,time.monotonic()-started,False)
-                if sent or verdict=="match":
-                    # A swipe on the revalidated wheel separates popup visits.
-                    # Identical offers can return many levels later.
-                    popup.reset()
-                    count += 1
-                    status = "submitted" if sent else "verified"
-                    print(f"Key {level} {status} {word}. {len(queue.pending)} left.",flush=True)
-                    if args.max_words and count>=args.max_words:
-                        active = False
-                else:
-                    print(f"Keeping {word} pending. Retrying at careful speed.",flush=True)
+                    control.sent(word,verdict,path,released-started,False)
+                popup.reset()
+                count += 1
+                print(f"Key {level} {verdict} {word}. {len(queue.pending)} left.",flush=True)
+                if args.max_words and count>=args.max_words:
+                    active = False
                 check_return = bool(queue.pending)
-                settle_until = time.monotonic()+.85 if check_return else 0.0
-                time.sleep(.08 if sent and queue.pending else .12 if verdict=="match" and queue.pending else .42 if slow else .30)
+                settle_until = released+.85 if check_return else 0.0
+                time.sleep(.08 if check_return else .30)
                 continue
 
             # Only handle navigation when the wheel is absent or changed.
-            if queue is not None:
-                queue.baseline = None
             if (ui.detect_star_rush_timeout(frame,cmd) is not None or
                     (ui.prize_dash_panel(frame) is not None and ui.detect_prize_dash(frame,cmd) is not None)
                     or ui.detect_circled_close(frame) is not None):
@@ -388,8 +367,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             if control and not control.bind(number,ring,record):
                 continue
             if queue is None or number!=level or queue.answers!=words:
-                queue = Checklist(words)
-                print(f"LEVEL {number} | {len(words)} answers | fast pass, verified recovery",flush=True)
+                queue = KeyLoop(words)
+                print(f"LEVEL {number} | {len(words)} answers | coordinate swipes, 5s replay",flush=True)
             if control:
                 control.list_pending = set(queue.pending)
                 control.enter(Phase.BANK)
