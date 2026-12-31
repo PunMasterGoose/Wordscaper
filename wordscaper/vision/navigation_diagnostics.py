@@ -58,7 +58,7 @@ class NavigationMonitor:
         self.ocr_calls = self.ocr_hits = 0
         # Publish before OCR, not when it finally returns. Limit PNG writes
         # during quick animation polling while still showing the latest state.
-        if self.started-self.last_image >= .4:
+        if self.started-self.last_image >= 1.2:
             if self._atomic("navigation_live.png", lambda p: frame.save(
                     p, format="PNG", compress_level=1)):
                 self.last_image = self.started

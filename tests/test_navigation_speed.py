@@ -70,3 +70,24 @@ class NavigationOCRTests(TestCase):
             state=json.loads((root/"navigation_timing.json").read_text())
             self.assertFalse(state["running"])
             self.assertIsInstance(state["elapsed_seconds"],float)
+
+
+def test_packed_close_scan_all_byte_offsets_and_ambiguity():
+    from PIL import ImageDraw
+    from wordscaper.vision.popups import detect_circled_close
+
+    def screen(*centers):
+        frame = Image.new("RGB",(480,960),"#192043")
+        draw = ImageDraw.Draw(frame)
+        for x in centers:
+            draw.ellipse((x-26,174,x+26,226),outline="white",width=3)
+            for sign in (-1,1):
+                draw.line((x-12,200+sign*12,x+12,200-sign*12),fill="white",width=4)
+        return frame
+
+    for x in (*range(41,49),450):
+        target = detect_circled_close(screen(x))
+        assert target.label=="CIRCLED X"
+        assert abs(target.center[0]-x)<=1 and abs(target.center[1]-200)<=1
+    assert detect_circled_close(screen(41,450)) is None
+    assert detect_circled_close(screen()) is None

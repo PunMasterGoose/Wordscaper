@@ -25,8 +25,13 @@ The first pass releases without reading the word bubble. A successful lift
 counts as submitted, so an input miss may go unnoticed until the end of the
 list. After 10 seconds on the same stable screen, the bot rereads the wheel,
 rebuilds the paths and replays the full key slowly with exact preview checks.
-It retraces unverified selections and keeps them pending. A matching preview
+Recovery tries words exposed to slow video or a prolonged wheel interruption
+first. It retraces unverified selections and keeps them pending. A matching preview
 confirms spelling only. Neither pass needs crossword or tile color detection.
+
+The dashboard and console report swipe rate, recovery swipe rate and average
+CPU cores used by the bot process in roughly one-minute windows. CPU excludes
+separate OCR processes. A paused interval can lower the next reported rate.
 
 Start from home for reliable identification. When a countdown hides the
 number, a unique wheel or a recent local board with the same letters can

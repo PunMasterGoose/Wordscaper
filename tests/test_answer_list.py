@@ -176,6 +176,8 @@ def test_full_key_reacquired_and_verified_after_quiet_interval(monkeypatch):
             mode.ui,"build_wheel_path",wraps=mode.ui.build_wheel_path) as build:
         mode.play(native,SimpleNamespace(max_words=4,tesseract_cmd=None),stop,keys,[{}])
     assert identify.call_count==2 and build.call_count==4
+    mode.ui.detect_level_button.assert_called_once()
+    mode.ui.completion_level.assert_called_once()
     calls = native.swipe_points.call_args_list
     assert [c.kwargs["target"] for c in calls]==["BRASS","BASS","BRASS","BASS","BRASS"]
     assert [c.kwargs["require_preview"] for c in calls]==[False,False,True,True,True]
@@ -264,3 +266,45 @@ def test_piggy_bank_can_return_after_play(monkeypatch):
         mode.ui.clear_popups(native,first,guard=lambda:None,retry_state=retry)
     assert native.tap.call_count==2
     assert native.tap.call_args.args[1]==(x,y)
+
+
+def test_replay_prioritizes_disturbed_contacts_and_preserves_every_answer():
+    queue = mode.Checklist(("BEG","GEL","ONE","BLOG","GLOBE"))
+    queue.submitted()
+    queue.submitted()
+    queue.disturbed()
+    queue.submitted()
+    queue.submitted(.15)
+    queue.submitted()
+    frame = Image.new("RGB",(200,400),"black")
+    assert not queue.ready(frame,1)
+    assert not queue.ready(frame,10.99)
+    assert queue.ready(frame,11)
+    assert list(queue.pending)==["GEL","BLOG","BEG","ONE","GLOBE"]
+    while queue.pending:
+        assert queue.careful
+        queue.finish("match")
+
+
+def test_delayed_frame_gets_one_more_wheel_check_before_navigation(monkeypatch):
+    before,wheel,_ = example()
+    newer = before.copy()
+    newer.info["native_frame_id"] = 2
+    native,keys,stop = Mock(),Mock(),Event()
+    keys.wait_to_start.side_effect = [True,False]
+    native.capture.return_value = before
+    last = newer.copy()
+    last.info["native_frame_id"] = 3
+    native.capture_fresh.side_effect = [newer,newer,last]
+    native.swipe_points.return_value = "submitted"
+    for name in ["detect_star_rush_timeout","prize_dash_panel","detect_circled_close",
+                 "detect_level_button","completion_level"]:
+        monkeypatch.setattr(mode.ui,name,Mock(return_value=None))
+    monkeypatch.setattr(mode,"identify",lambda *a:(42,wheel,("BRASS","BASS")))
+    monkeypatch.setattr(mode.ui,"_same_play_surface",Mock(side_effect=[True,True,False,True,True]))
+    with patch("wordscaper.device.answer_list.time.sleep"),patch(
+            "wordscaper.device.answer_list.time.monotonic",side_effect=range(100)):
+        mode.play(native,SimpleNamespace(max_words=2,tesseract_cmd=None),stop,keys,[{}])
+    assert native.swipe_points.call_count==2
+    assert native.capture_fresh.call_count==3
+    mode.ui.detect_level_button.assert_called_once()

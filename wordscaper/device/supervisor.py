@@ -131,6 +131,10 @@ class Supervisor:
         self.run = str(time.time_ns())
         self.start = self.activity = self.board_start = clock()
         self.last_display = -100
+        self.sample_start = self.start
+        self.cpu_start = time.process_time()
+        self.sample_inputs = self.sample_replays = 0
+        self.performance = {}
         self.level = self.expected = self.opened = self.record = None
         self.surface = None
         self.wheel = ""
@@ -160,6 +164,17 @@ class Supervisor:
         metrics = None
         if now-self.last_display >= 1 or kind in ("state","clear","stall"):
             self.last_display = now
+            window = now-self.sample_start
+            if window>=60:
+                cpu = time.process_time()
+                self.performance = {
+                    "Swipes/min": round(60*(self.inputs-self.sample_inputs)/window,1),
+                    "Recovery swipes/min": round(60*self.sample_replays/window,1),
+                    "Bot CPU cores": round((cpu-self.cpu_start)/window,2),
+                }
+                print(f"Performance over {window:.0f}s | {self.performance} | video {self.fps} fps",flush=True)
+                self.cpu_start,self.sample_start = cpu,now
+                self.sample_inputs,self.sample_replays = self.inputs,0
             n = len(self.cleared)
             elapsed = max(.001,now-self.start)
             metrics = {"Updated":time.strftime("%H:%M:%S"),"State":self.phase.value,
@@ -171,7 +186,7 @@ class Supervisor:
                        "Recovery stage":self.stage,"Manual pauses":self.pauses,
                        "Video FPS":self.fps,"Unconfirmed":", ".join(sorted(
                            getattr(self,"list_pending",self.record.answers-self.record.confirmed))) if self.record else "—",
-                       "Dropped writes":self.history.dropped}
+                       "Dropped writes":self.history.dropped,**self.performance}
         if metrics or kind:
             self.history.put((self.run,time.time(),self.level,self.wheel,kind,payload,metrics))
 
@@ -262,6 +277,8 @@ class Supervisor:
             self.enter(Phase.BANK)
         self.health.append(verdict=="mismatch" or delayed or seconds>3)
         self.inputs += 1
+        if hasattr(self,"list_pending") and verdict!="submitted":
+            self.sample_replays += 1
         self.matches += verdict=="match"
         self.log(verdict or "unknown",dict(word=word,path=path,seconds=round(seconds,3),
                                           delayed=delayed,words=self.record.snapshot()))

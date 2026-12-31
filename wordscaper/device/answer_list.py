@@ -22,6 +22,8 @@ class Checklist:
     answers: tuple
     pending: deque = field(init=False)
     retries: set[str] = field(default_factory=set,init=False)
+    suspect: set[str] = field(default_factory=set,init=False)
+    last_attempt: str | None = field(default=None,init=False)
     quiet_since: float | None = None
     baseline: object = None
 
@@ -39,11 +41,17 @@ class Checklist:
             self.retries.add(self.pending[0])
             self.pending.rotate(-1)
 
-    def submitted(self):
+    def submitted(self, interval=0):
         # Successful lift is an attempt, never evidence of a match.
         if self.careful:
             raise ValueError("Recovery needs an exact preview")
-        self.pending.popleft()
+        self.last_attempt = self.pending.popleft()
+        if isinstance(interval,(int,float)) and interval>=.10:
+            self.suspect.add(self.last_attempt)
+
+    def disturbed(self):
+        if self.last_attempt is not None:
+            self.suspect.add(self.last_attempt)
 
     def ready(self, frame, now):
         if self.pending:
@@ -58,7 +66,11 @@ class Checklist:
             return False
         if now-self.quiet_since < 10:
             return False
-        self.pending.extend(self.answers)
+        # Prioritize interrupted or low-FPS contacts without removing any
+        # answers. Only the game advancing can end the recovery pass early.
+        self.pending.extend(sorted(self.answers,key=lambda w:w not in self.suspect))
+        self.suspect.clear()
+        self.last_attempt = None
         self.quiet_since = self.baseline = None
         self.retries.update(self.answers)
         print("Same screen for 10 seconds. Replaying the full key carefully.",flush=True)
@@ -191,6 +203,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     active = active or bool(startup and startup.consume_start())
     queue = reference = None
     settle_until = 0.0
+    check_return = False
     level = None
     count = 0
     def guard():
@@ -212,17 +225,37 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             on_wheel = reference is not None and ui._same_play_surface(reference,image,wheel,None)
             # Let a released wheel return to idle before running expensive
             # navigation OCR. Never swipe during an uncertain transition.
-            if not on_wheel and reference is not None and time.monotonic()<settle_until:
-                time.sleep(.05)
-                continue
+            if not on_wheel and reference is not None and check_return:
+                if time.monotonic()<settle_until:
+                    time.sleep(.05)
+                    continue
+                # A delayed capture can consume the entire settle window.
+                # Check one later frame before paying for a navigation scan.
+                check_return = False
+                queue.disturbed()
+                later = native.capture_fresh(frame,timeout=.25)
+                guard()
+                if later is not None and later.info.get("native_frame_id",-1)>frame.info.get("native_frame_id",-1):
+                    frame = later
+                    image = ui.pil_to_bgr(frame)
+                    on_wheel = ui._same_play_surface(reference,image,wheel,None)
             if on_wheel and (queue.pending or ui.detect_circled_close(frame) is None):
                 exhausted = not queue.pending
                 if not queue.ready(frame,time.monotonic()):
                     time.sleep(.15)
                     continue
                 if exhausted:
-                    # Reacquire the wheel and rebuild all paths for recovery.
-                    reference = None
+                    # The same idle ring has been visible for ten seconds.
+                    # Re-read it directly, falling back to full routing on doubt.
+                    found = identify(frame,image,entries,level,control,cmd)
+                    if not found or found[0]!=level or found[2]!=queue.answers:
+                        reference = None
+                        continue
+                    wheel = found[1]
+                    paths = {word:ui.build_wheel_path(word,wheel) for word in queue.answers}
+                    reference = image
+                    if control:
+                        control.list_pending = set(queue.pending)
                     continue
                 word = queue.pending[0]
                 path = paths[word]
@@ -247,7 +280,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 verdict = submit(native,fresh,path,wheel,word,slow,guard)
                 sent = not slow and verdict=="submitted"
                 if sent:
-                    queue.submitted()
+                    queue.submitted(fresh.info.get("native_frame_interval",0))
                 else:
                     queue.finish(verdict)
                 record.sent(word,record.attempts.get(word,0)+1,verdict)
@@ -265,7 +298,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                         active = False
                 else:
                     print(f"Keeping {word} pending. Retrying at careful speed.",flush=True)
-                settle_until = time.monotonic()+.85 if queue.pending else 0.0
+                check_return = bool(queue.pending)
+                settle_until = time.monotonic()+.85 if check_return else 0.0
                 time.sleep(.08 if sent and queue.pending else .12 if verdict=="match" and queue.pending else .42 if slow else .30)
                 continue
 
@@ -329,6 +363,15 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
                 time.sleep(.4)
                 continue
+            # Never launch wheel OCR or generic popup OCR on an obsolete
+            # animation if the original wheel has since returned.
+            if reference is not None and queue.pending:
+                later = native.capture_fresh(frame,timeout=.25)
+                guard()
+                if later is not None and later.info.get("native_frame_id",-1)>frame.info.get("native_frame_id",-1):
+                    latest = ui.pil_to_bgr(later)
+                    if ui._same_play_surface(reference,latest,wheel,None):
+                        continue
             found = identify(frame,image,entries,hint,control,cmd)
             if not found:
                 ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
@@ -347,6 +390,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 control.enter(Phase.BANK)
             hint = level = number
             wheel,reference = ring,image
+            check_return = False
         except PauseRequested:
             active = args._perpetual_active = False
             reference = None

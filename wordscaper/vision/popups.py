@@ -132,32 +132,41 @@ def detect_circled_close(frame):
     high = cv2.max(cv2.max(r,g),b)
     light = (low >= 165) & (high-low <= 65)
     near = cv2.dilate(light.astype(np.uint8),None) > 0
-    best = []
-    for radius in range(10, 47):
-        # Test the same four cardinal gaps and diagonals on contiguous
-        # slices. Only surviving centers need coordinate arrays and rim tests.
-        pad = radius + 1
-        if 2 * pad >= min(height, width):
-            break
-        def shifted(mask, dx, dy):
-            return mask[pad+dy:height-pad+dy, pad+dx:width-pad+dx]
+    # Pack horizontal pixels eight at a time. Precompute each possible
+    # bit offset once, then every translated mask is just a byte slice.
+    def offsets(mask):
+        return [np.packbits(mask[:,i:],axis=1) for i in range(8)]
 
-        keep = shifted(light, 0, 0).copy()
-        for fraction in (.46, .70):
-            d = max(3, round(radius * fraction))
-            keep &= ~(shifted(light, d, 0) | shifted(light, -d, 0)
-                      | shifted(light, 0, d) | shifted(light, 0, -d))
-        for fraction in (.29, .44):
-            d = max(2, round(radius * fraction))
-            for dx, dy in ((-d,-d), (d,-d), (-d,d), (d,d)):
-                keep &= shifted(near, dx, dy)
-        if not keep.any():
+    white, nearby = offsets(light), offsets(near)
+    best = []
+    for radius in range(10,47):
+        pad = radius+1
+        if 2*pad >= min(height,width):
+            break
+        span = width-2*pad
+        columns = (span+7)//8
+        def shifted(bank,dx,dy):
+            start,offset = divmod(pad+dx,8)
+            return bank[offset][pad+dy:height-pad+dy,start:start+columns]
+
+        keep = shifted(white,0,0).copy()
+        for fraction in (.46,.70):
+            d = max(3,round(radius*fraction))
+            keep &= ~(shifted(white,d,0) | shifted(white,-d,0)
+                      | shifted(white,0,d) | shifted(white,0,-d))
+        for fraction in (.29,.44):
+            d = max(2,round(radius*fraction))
+            for dx,dy in ((-d,-d),(d,-d),(-d,d),(d,d)):
+                keep &= shifted(nearby,dx,dy)
+        cells = cv2.findNonZero(keep)
+        if cells is None:
             continue
-        y, x = np.nonzero(keep)
-        if not len(x):
-            continue
-        x += pad
-        y += pad
+        byte,row = cells.reshape(-1,2).T
+        active = np.unpackbits(keep[row,byte,None],axis=1)
+        index,bit = np.nonzero(active)
+        col = byte[index]*8+bit
+        valid = col<span
+        y,x = row[index[valid]]+pad,col[valid]+pad
 
         # Any accepted 24-point rim has at most ONE missing near sample.
         # Test eight of those same points first; failing two is a provably

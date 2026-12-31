@@ -172,3 +172,19 @@ def test_manual_pause_does_not_reconnect_or_resume(tmp_path,monkeypatch):
     assert not args._perpetual_active and args._control.phase == Phase.PAUSED
     native.tap.assert_not_called()
     native.swipe_points.assert_not_called()
+
+
+def test_performance_windows_do_not_accumulate(monkeypatch):
+    now = [0]
+    monkeypatch.setattr("wordscaper.device.supervisor.time.process_time",lambda:now[0]/2)
+    control = Supervisor(Mock(slow=set(),dropped=0),clock=lambda:now[0])
+    control.inputs = 60
+    control.sample_replays = 4
+    now[0] = 60
+    control.log()
+    assert control.performance=={"Swipes/min":60,"Recovery swipes/min":4,"Bot CPU cores":.5}
+    control.inputs += 23
+    now[0] = 120
+    control.log()
+    assert control.performance["Swipes/min"]==23
+    assert control.performance["Recovery swipes/min"]==0
