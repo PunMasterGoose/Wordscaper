@@ -307,6 +307,50 @@ class Hotkeys:
             raise PauseRequested
 
 
+class BufferedHotkeys(Hotkeys):
+    """Keep one F12 edge across USB startup, OCR and other blocking work."""
+
+    def __init__(self):
+        super().__init__()
+        self._done = threading.Event()
+        self._escape = threading.Event()
+        self._lock = threading.Lock()
+        self._pending = False
+        self._thread = threading.Thread(target=self._listen,name="Wordscaper controls",daemon=True)
+
+    def _sample(self):
+        if super().stopped():
+            self._escape.set()
+        if super().f12_pressed():
+            with self._lock:
+                if self._pending:
+                    return
+                self._pending = True
+            print("F12 received. Request queued.",flush=True)
+
+    def _listen(self):
+        while not self._done.is_set():
+            self._sample()
+            self._done.wait(.01)
+
+    def f12_pressed(self):
+        with self._lock:
+            pending,self._pending = self._pending,False
+            return pending
+
+    def stopped(self):
+        return self._escape.is_set() or super().stopped()
+
+    def __enter__(self):
+        self._thread.start()
+        print("F12 listener active. Press once to start after game verification.",flush=True)
+        return self
+
+    def __exit__(self,*exc):
+        self._done.set()
+        self._thread.join()
+
+
 def native_tunnel_options(args, tunnel_class):
     """Keep USB defaults intact; Wi-Fi must be explicitly selected and paired."""
     options = {"serial": args.ios_udid, "remotepairing_fallback": False}
@@ -335,6 +379,7 @@ async def run_session(args):
     stop = threading.Event()
     Path("diagnostics").mkdir(parents=True, exist_ok=True)
     async with UserspaceRsdTunnel(**native_tunnel_options(args, UserspaceRsdTunnel)) as rsd:
+        controls = getattr(args, "_answer_controls", None)
         startup = getattr(args, "startup", None)
         was_playing = getattr(args, "_perpetual_active", False)
         launch_requested = startup is not None and startup.needs_launch(was_playing)
@@ -393,7 +438,7 @@ async def run_session(args):
                     # switch to another app cancels the launch request.
                     from .supervisor import numbered_game, Phase
                     from phonebotcore import launch_game
-                    keys = Hotkeys()
+                    keys = controls or Hotkeys()
                     current = await asyncio.to_thread(numbered_game,frame,args.tesseract_cmd,control)
                     if keys.stopped():
                         args._perpetual_active = False
@@ -415,7 +460,7 @@ async def run_session(args):
                     if launch_ok:
                         from phonebotcore import wait_for_game
                         from wordscaper.vision.startup import game_screen_ready
-                        startup_keys = Hotkeys()
+                        startup_keys = controls or Hotkeys()
                         print("AutoLaunch: waiting for a verified game screen.", flush=True)
                         last_checked = [frame]
                         def recognize_screen(image):
@@ -454,9 +499,15 @@ async def run_session(args):
                         else:
                             if control:
                                 control.failure("startup screen unconfirmed",last_checked[0])
-                            print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
-                                  "open Wordscapes and press F12 when ready.", flush=True)
                     args._perpetual_active = startup.finish_launch(bool(recognized), was_playing)
+                    if controls is not None and not was_playing:
+                        # Never carry an early start onto an unverified app.
+                        # Autostart already consumes the initial start intent.
+                        if not recognized or startup.pending_start:
+                            controls.f12_pressed()
+                    if not recognized and not recovery_launch:
+                        print("AutoLaunch: game screen not confirmed. Leaving play in standby; "
+                              "open Wordscapes and press F12 when ready.", flush=True)
                     if recovery_launch and not recognized:
                         control.enter(Phase.WATCH)
                         args._perpetual_active = True
@@ -502,6 +553,17 @@ def run_native(args):
 
 
 def _run_connections(args):
+    if not getattr(args,"answer_list",False):
+        return _connection_loop(args)
+    with BufferedHotkeys() as controls:
+        args._answer_controls = controls
+        try:
+            return _connection_loop(args)
+        finally:
+            del args._answer_controls
+
+
+def _connection_loop(args):
     transport = getattr(args, "ios_transport", "usb")
     if transport == "wifi" and not args.ios_udid:
         raise SystemExit("Wi-Fi requires --udid for the previously paired iPhone.")
@@ -551,10 +613,10 @@ def _run_connections(args):
                     "(play state preserved; F12 resumes if paused; Esc exits).",
                     flush=True,
                 )
-                hotkeys = Hotkeys()
+                hotkeys = getattr(args,"_answer_controls",None) or Hotkeys()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    if control and hotkeys.f12_pressed():
+                    if control and getattr(args,"_perpetual_active",False) and hotkeys.f12_pressed():
                         args._perpetual_active = False
                         control.launch = False
                     if hotkeys.stopped():

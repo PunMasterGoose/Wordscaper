@@ -123,7 +123,7 @@ class CLIStartupTest(TestCase):
 
 class NativeSessionTest(IsolatedAsyncioTestCase):
     async def _run(self, *, mode, launch_error=False, recognized="Level 236 home button",
-                   reconnect=None):
+                   reconnect=None, controls=None):
         from wordscaper.device import native_ios, runner
         calls=[]
         ports={}
@@ -175,6 +175,7 @@ class NativeSessionTest(IsolatedAsyncioTestCase):
         args=SimpleNamespace(ios_udid=None,ios_port=0,ios_width=720,
                              tesseract_cmd=None,startup=state,
                              _perpetual_active=bool(reconnect))
+        args._answer_controls = controls
         keys=Mock(); keys.stopped.return_value=False
         with patch.dict(sys.modules,modules), \
              patch.object(native_ios,"VideoReader",Reader), \
@@ -188,6 +189,13 @@ class NativeSessionTest(IsolatedAsyncioTestCase):
         self.assertEqual(ports["reader"], ports["server"])
         self.assertEqual(args.ios_port, 0)
         return calls,state,args
+
+    async def test_buffered_start_only_survives_verified_standby(self):
+        for mode,screen,discard in [(False,"home",False),(False,None,True),(True,"home",True)]:
+            controls=Mock()
+            controls.stopped.return_value=False
+            await self._run(mode=mode,recognized=screen,controls=controls)
+            self.assertEqual(controls.f12_pressed.call_count,int(discard))
 
     async def test_launch_then_video_then_verified_autostart(self):
         calls,state,args=await self._run(mode=True)
@@ -264,3 +272,69 @@ class RunnerAutoStartTest(TestCase):
         bank.assert_called_once()
         keys.wait_to_start.assert_not_called()
         self.assertFalse(state.consume_start())
+
+
+class BufferedControlsTest(TestCase):
+    def test_press_during_startup_and_short_pause_between_guards(self):
+        from wordscaper.device import native_ios as ios
+        down = set()
+        user = SimpleNamespace(GetAsyncKeyState=lambda vk:0x8000 if vk in down else 0)
+        with patch.object(ios.ctypes,"windll",SimpleNamespace(user32=user),create=True):
+            keys = ios.BufferedHotkeys()
+            stop = Event()
+            down.add(keys.VK_F12)
+            keys._sample()
+            keys._sample()
+            down.clear()
+            keys._sample()
+            self.assertTrue(keys.wait_to_start(stop))
+            keys.guard(stop)
+            down.add(keys.VK_F12)
+            keys._sample()
+            down.clear()
+            keys._sample()
+            with self.assertRaises(ios.PauseRequested):
+                keys.guard(stop)
+            keys.guard(stop)
+            down.add(keys.VK_ESCAPE)
+            keys._sample()
+            down.clear()
+            with self.assertRaises(ios.StopRequested):
+                keys.guard(stop)
+
+    def test_held_key_and_repeated_start_requests(self):
+        from wordscaper.device import native_ios as ios
+        down = {ios.Hotkeys.VK_F12}
+        user = SimpleNamespace(GetAsyncKeyState=lambda vk:0x8000 if vk in down else 0)
+        with patch.object(ios.ctypes,"windll",SimpleNamespace(user32=user),create=True):
+            keys = ios.BufferedHotkeys()
+            keys._sample()
+            self.assertFalse(keys.f12_pressed())
+            for _ in range(3):
+                down.clear()
+                keys._sample()
+                down.add(keys.VK_F12)
+                keys._sample()
+            self.assertTrue(keys.f12_pressed())
+            keys._sample()
+            self.assertFalse(keys.f12_pressed())
+
+    def test_listener_spans_connection_loop_and_joins_on_error(self):
+        from wordscaper.device import native_ios as ios
+        args = SimpleNamespace(answer_list=True)
+        sampled = Event()
+        def read(vk):
+            if vk==ios.Hotkeys.VK_ESCAPE:
+                sampled.set()
+            return 0
+        def connection(args):
+            self.assertTrue(sampled.wait(1))
+            self.listener = args._answer_controls._thread
+            raise RuntimeError("disconnect")
+        user = SimpleNamespace(GetAsyncKeyState=read)
+        with patch.object(ios.ctypes,"windll",SimpleNamespace(user32=user),create=True), \
+             patch.object(ios,"_connection_loop",side_effect=connection), \
+             self.assertRaisesRegex(RuntimeError,"disconnect"):
+            ios._run_connections(args)
+        self.assertFalse(self.listener.is_alive())
+        self.assertFalse(hasattr(args,"_answer_controls"))

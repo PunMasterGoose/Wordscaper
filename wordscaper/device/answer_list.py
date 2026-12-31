@@ -208,6 +208,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     count = 0
     def guard():
         keys.guard(stop)
+    if active and control:
+        control.enter(Phase.SCAN)
     print("Answer list ready. F12 starts/pauses. Esc exits.",flush=True)
     while not stop.is_set():
         try:
@@ -216,6 +218,9 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                     break
                 active = True
                 count = 0
+                if control:
+                    control.enter(Phase.SCAN)
+                print("Playing. Scanning Wordscapes now. F12 pauses.",flush=True)
             args._perpetual_active = args.max_words==0
             guard()
             frame = native.capture()

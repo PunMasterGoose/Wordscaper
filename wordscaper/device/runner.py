@@ -828,6 +828,8 @@ def run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
 
 
 def _run_interactive(native: NativeIOS, args, stop, *, controls=None) -> None:
+    if controls is None:
+        controls = getattr(args,"_answer_controls",None)
     hotkeys = Hotkeys() if controls is None else controls
     dictionary_path = Path(args.dictionary)
     if not dictionary_path.exists():

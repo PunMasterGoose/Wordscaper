@@ -4,7 +4,9 @@ Use the existing Windows Lab checkout and Python environment with the installed
 dictionary, Tesseract and native iPhone dependencies. Enable **Start DNS with
 puzzle bots** in Phone Network and unlock the connected iPhone. Double-click
 `Start_Wordscaper_2.bat`. It opens Wordscapes, records a Lab session and waits
-for F12. F12 toggles play and Esc exits. To start automatically after verified
+for F12. Once the console says `F12 listener active`, press F12 once.
+The request stays queued through USB setup and game verification. If verification
+fails, open the game manually and press F12 again. F12 toggles play and Esc exits. To start automatically after verified
 launch, run `py -m wordscaper.cli ios --autostart --answer-list --max-words 0 --record-session`.
 
 Open `diagnostics/wordscaper/live.html` locally in a browser. It refreshes every
