@@ -384,7 +384,12 @@ async def run_session(args):
         was_playing = getattr(args, "_perpetual_active", False)
         launch_requested = startup is not None and startup.needs_launch(was_playing)
         control = getattr(args, "_control", None)
-        recovery_launch = bool(control and was_playing and startup and control.launch)
+        # Reconnecting answer-list play must never pull a different app
+        # out of the foreground. The new worker verifies the live screen.
+        verify_resume = was_playing and getattr(args,"_verify_resume",False)
+        if verify_resume:
+            launch_requested = False
+        recovery_launch = bool(not verify_resume and control and was_playing and startup and control.launch)
         if control and was_playing:
             launch_requested = False
             control.launch = False
@@ -602,9 +607,15 @@ def _connection_loop(args):
                         "Check that the iPhone is unlocked, trusted by Windows, in Developer Mode, "
                         "and paired. See README.md > Native iPhone mode."
                     ) from exc
-                if not reconnecting and not isinstance(exc, NativeConnectionLost):
+                # Windows can abort the asyncio socket callback directly,
+                # before the screen service wraps it as NativeConnectionLost.
+                active_list = bool(getattr(args,"answer_list",False) and
+                                   getattr(args,"_perpetual_active",False))
+                if (not reconnecting and not isinstance(exc, NativeConnectionLost)
+                        and not (active_list and isinstance(exc,(asyncio.InvalidStateError,ConnectionError)))):
                     raise
                 reconnecting = True
+                args._verify_resume = active_list
                 recording = getattr(args,"_launch_recording",None)
                 if recording is not None:
                     import traceback
@@ -621,9 +632,11 @@ def _connection_loop(args):
                 hotkeys = getattr(args,"_answer_controls",None) or Hotkeys()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    if control and getattr(args,"_perpetual_active",False) and hotkeys.f12_pressed():
-                        args._perpetual_active = False
-                        control.launch = False
+                    if getattr(args,"_perpetual_active",False) and hotkeys.f12_pressed():
+                        args._perpetual_active = args._verify_resume = False
+                        if control:
+                            control.launch = False
+                        print("Paused during reconnect. F12 resumes.",flush=True)
                     if hotkeys.stopped():
                         args._perpetual_active = False
                         return

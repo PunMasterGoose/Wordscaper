@@ -269,6 +269,31 @@ def submit(native,fresh,path,wheel,word,slow,guard,*,word_drop=False):
         start_hold=start,waypoint_hold=waypoint)
 
 
+def _resume_ready(native,stop,keys,entries,hint,control,cmd):
+    """Passive reconnect gate. Never reuse a frame or gesture from the old stream."""
+    from wordscaper.vision.startup import game_screen_ready
+    print("Reconnected. Waiting for Wordscapes before resuming.",flush=True)
+    while not stop.is_set():
+        keys.guard(stop)
+        frame = native.capture()
+        try:
+            ready = game_screen_ready(frame,cmd)
+            if not ready and hint:
+                ready = quick_board(frame,ui.pil_to_bgr(frame),entries,hint,control,cmd)
+        except ValueError:
+            ready = None
+        except RuntimeError as exc:
+            if type(exc) is not RuntimeError or str(exc)!="Tesseract process timeout":
+                raise
+            ready = None
+        keys.guard(stop)
+        if ready:
+            print("Wordscapes verified. Resuming from a fresh scan.",flush=True)
+            return
+        stop.wait(1)
+    raise StopRequested
+
+
 def play(native,args,stop,keys,entries,*,lexicon=None):
     if not entries:
         raise ValueError("Answer-list play needs an answer bank.")
@@ -304,6 +329,22 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
 
     def guard():
         keys.guard(stop)
+    if active and getattr(args,"_verify_resume",False):
+        if control:
+            control.enter(Phase.WATCH)
+        try:
+            _resume_ready(native,stop,keys,entries,hint,control,cmd)
+        except PauseRequested:
+            active = args._perpetual_active = False
+            if control:
+                control.enter(Phase.PAUSED)
+            print("Paused during verification. F12 resumes.",flush=True)
+        except StopRequested:
+            if keys.stopped():
+                args._perpetual_active = False
+            return
+        args._verify_resume = False
+        activity()
     if active and control:
         control.enter(Phase.SCAN)
     print("Answer list ready. F12 starts/pauses. Esc exits.",flush=True)
@@ -544,4 +585,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             print(f"Answer list waiting: {exc}",flush=True)
             reference = None
             time.sleep(.45)
-    args._perpetual_active = False
+    # stop belongs to the video session. Its teardown also stops the
+    # worker, but only user input should cancel perpetual play intent.
+    if not stop.is_set() or keys.stopped() or not active or args.max_words:
+        args._perpetual_active = False
