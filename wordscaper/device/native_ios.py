@@ -605,6 +605,11 @@ def _connection_loop(args):
                 if not reconnecting and not isinstance(exc, NativeConnectionLost):
                     raise
                 reconnecting = True
+                recording = getattr(args,"_launch_recording",None)
+                if recording is not None:
+                    import traceback
+                    recording.recorder.event("reconnect",exception_type=type(exc).__name__,
+                                             traceback=traceback.format_exc())
                 if control:
                     control.log("reconnect",type(exc).__name__)
                     control.failure("native reconnect",error_type=type(exc).__name__)

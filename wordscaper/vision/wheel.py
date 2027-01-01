@@ -593,8 +593,7 @@ _KEY_SLOTS = {
 }
 
 
-def read_key_slots(image, count, cmd=None):
-    """Return a complete candidate ring or defer to the general detector."""
+def _slot_boxes(image, count):
     if count not in _KEY_SLOTS or image.shape[:2] != (1561,720):
         return []
     slots = _KEY_SLOTS[count]
@@ -613,6 +612,14 @@ def read_key_slots(image, count, cmd=None):
             return []
         x,y,w,h = candidates[0]
         boxes.append((cx-60+x,cy-56+y,w,h))
+    return boxes
+
+
+def read_key_slots(image, count, cmd=None):
+    """Return a complete candidate ring or defer to the general detector."""
+    boxes = _slot_boxes(image,count)
+    if not boxes:
+        return []
     pytesseract.pytesseract.tesseract_cmd = resolve_tesseract_cmd(cmd,required=True)
     readings = _read_glyph_batch(image,boxes)
     if not readings or len(readings)!=count:

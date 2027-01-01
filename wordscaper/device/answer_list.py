@@ -102,6 +102,38 @@ def recent_level(control, letters):
         return row[0]
 
 
+@dataclass
+class NavigationHealth:
+    slow_since: float | None = None
+    samples: int = 0
+    popup_at: float = 0
+
+    def observe(self, args, interval, now, idle):
+        # The transport already publishes a rolling median. Only sample
+        # outside active play, never reconnect for a single slow frame.
+        if not interval or interval < .2:
+            self.slow_since = None
+            self.samples = 0
+            self.popup_at = 0
+            return
+        if self.slow_since is None or now-self.slow_since > idle:
+            self.samples = 0
+            self.slow_since = now
+        self.samples += 1
+        if (not args.max_words and idle>=30 and self.samples>=3 and
+                now-self.slow_since>=20 and now>=getattr(args,"_refresh_after",0)):
+            args._refresh_after = now+180
+            raise ui.NativeConnectionLost("Sustained slow video during idle navigation. Refreshing stream")
+
+    def allow_popup(self, now):
+        if self.slow_since is None:
+            return True
+        if now < self.popup_at:
+            return False
+        self.popup_at = now+5
+        return True
+
+
 class EntranceRetry(ui.LevelOpenRetry):
     """Keep a verified target across slow transitions without pausing play."""
     def reset(self):
@@ -243,6 +275,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
     cmd = args.tesseract_cmd
     control = getattr(args,"_control",None)
     session = Session(supervisor=control)
+    health = NavigationHealth()
     retry = EntranceRetry()
     popup = ui.PopupRetryState()
     bonus = BonusList()
@@ -291,7 +324,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             image = ui.pil_to_bgr(frame)
             if control:
                 control.tick(frame)
-            idle = time.monotonic()-last_activity
+            now = time.monotonic()
+            idle = now-last_activity
             independent_scan = stalled and idle>=recovery_at
             if not stalled and idle>=30:
                 stalled = True
@@ -367,6 +401,7 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 continue
 
             # Only handle navigation when the wheel is absent or changed.
+            health.observe(args,frame.info.get("native_frame_interval"),now,idle)
             if (ui.detect_star_rush_timeout(frame,cmd) is not None or
                     (ui.prize_dash_panel(frame) is not None and ui.detect_prize_dash(frame,cmd) is not None)
                     or ui.detect_circled_close(frame) is not None):
@@ -411,9 +446,11 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 if retry.retry_at and retry.waiting(button.level,time.monotonic()):
                     time.sleep(.4)
                     continue
+                rows = entries_for_level(entries,button.level)
+                slots = len(rows[0].get("wheel","")) if len(rows)==1 else None
                 try:
                     _,opened = ui.open_level_if_visible(native,frame,guard=guard,button=button,
-                        tesseract_cmd=cmd,resync_home=conflict,retry_state=retry)
+                        tesseract_cmd=cmd,resync_home=conflict,retry_state=retry,slot_count=slots)
                 except ValueError:
                     if retry.level==button.level and retry.failures and not conflict:
                         hint = retry.level
@@ -462,7 +499,8 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 # supervisor and exact catalog checks in the independent scan.
                 found = identify(frame,image,entries,None,control,cmd)
             if not found:
-                ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
+                if health.allow_popup(now):
+                    ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
                 time.sleep(.45)
                 continue
             number,ring,words = found
@@ -481,7 +519,19 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
             hint = level = number
             wheel,reference = ring,image
             check_return = False
+        except RuntimeError as exc:
+            if type(exc) is not RuntimeError or str(exc)!="Tesseract process timeout":
+                raise
+            import traceback
+            recording = getattr(args,"_launch_recording",None)
+            if recording is not None:
+                recording.recorder.event("ocr_timeout",level=hint,traceback=traceback.format_exc())
+            print("OCR timed out. Retrying on a fresh frame.",flush=True)
+            reference = None
+            check_return = False
+            time.sleep(.5)
         except PauseRequested:
+            health = NavigationHealth()
             retry.reset()
             active = args._perpetual_active = False
             reference = None

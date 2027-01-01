@@ -33,7 +33,7 @@ from wordscaper.vision.popups import (clear_popups, detect_circled_close, PopupR
 from wordscaper.vision.tesseract import resolve_tesseract_cmd
 from wordscaper.vision.results import collect_completion
 from wordscaper.vision.navigation_ocr import read_navigation_pixels
-from wordscaper.vision.wheel import detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
+from wordscaper.vision.wheel import _slot_boxes, detect_wheel_letters, WheelReadCache, NoPlayableWheel, valid_wheel_ring
 from wordscaper.device.numbered_queue import NumberedQueue
 from wordscaper.device.bank_first import (BankFirstState, VerifiedBoardWords, play_bank_first,
                                            same_identity, bank_navigation_ready, board_anchors,
@@ -639,7 +639,7 @@ class LevelOpenRetry:
 
 
 def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=None,
-                          already_scanned=False, retry_state=None, resync_home=False):
+                          already_scanned=False, retry_state=None, resync_home=False, slot_count=None):
     """Reconfirm the label, use one bounded contact profile, verify transition."""
     if button is None and not already_scanned:
         button = detect_level_button(pil_to_bgr(frame), tesseract_cmd=tesseract_cmd)
@@ -718,7 +718,10 @@ def open_level_if_visible(native, frame, *, guard, tesseract_cmd=None, button=No
             raise ValueError("Screen size changed while opening level.")
         if np.mean(cv2.absdiff(original, patch)) < 8:
             continue
-        if detect_level_button(image, tesseract_cmd=tesseract_cmd) is None:
+        # A complete physical ring after a verified tap ends the wait.
+        # It cannot authorize a swipe. The caller still reads every letter.
+        if ((slot_count and _slot_boxes(image,slot_count)) or
+                detect_level_button(image, tesseract_cmd=tesseract_cmd) is None):
             # Avoid building anchors mid-animation. Compare only the grid
             # and wheel, ignoring timer changes and moving header artwork.
             time.sleep(.22)

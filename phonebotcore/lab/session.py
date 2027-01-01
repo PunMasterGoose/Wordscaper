@@ -392,7 +392,10 @@ def record_session(device, root, *, max_frames=120):
         with redirect_stdout(RecordingConsole(transport, sys.stdout)):
             yield transport
     except BaseException as exc:
+        import traceback
         reason = f"interrupted: {type(exc).__name__}"
+        recorder.event("exception",exception_type=type(exc).__name__,
+                       message=str(exc),traceback=traceback.format_exc())
         raise
     finally:
         if transport.pending:
