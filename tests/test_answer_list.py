@@ -352,3 +352,30 @@ def test_completion_during_replay_wait_stops_the_loop(monkeypatch):
         mode.play(native,SimpleNamespace(max_words=0,tesseract_cmd=None),stop,keys,[{}])
     native.swipe_points.assert_called_once()
     mode.ui.skip_completion.assert_called_once()
+    # The first call locates the initial board. The results frame should
+    # skip home detection and generic popup OCR entirely.
+    mode.ui.detect_level_button.assert_called_once()
+    assert mode.ui.completion_level.call_count==2
+
+
+def test_compact_results_animation_and_post_skip_screens():
+    path = os.getenv("WORDSCAPER_2108_ZIP")
+    if not path:
+        pytest.skip("Supply the 050308 transition recording")
+    with zipfile.ZipFile(path) as archive:
+        frames = json.loads(archive.read("session.json"))["frames"]
+        def read(i):
+            with archive.open(frames[i]["path"]) as stream:
+                return Image.open(stream).convert("RGB")
+        for index,level in [(0,2108),(46,2109),(72,2110),(73,2110)]:
+            assert mode.ui._verified_skip(read(index),None)==(level,(360,1196))
+        # Reward animation with only the skip prompt, home, and live wheel.
+        for index in (1,7,76,71):
+            assert mode.ui._verified_skip(read(index),None) is None
+        # Recheck the settled frame after the heading has moved upward.
+        native = Mock()
+        native.capture.side_effect = [read(73),read(7)]
+        with patch.object(mode.ui,"detect_level_button",return_value=SimpleNamespace(level=2111)):
+            mode.ui.skip_completion(native,2110,guard=lambda:None,perpetual=True)
+        native.tap.assert_called_once()
+        assert native.tap.call_args.args[1]==(360,1196)

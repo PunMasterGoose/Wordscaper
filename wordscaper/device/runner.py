@@ -440,6 +440,9 @@ def _skip_prompt_level(frame, tesseract_cmd=None, band=(.777, .824)):
     headings = [white_text(.16, .18, .84, .27),
                 white_text(.10, .34, .90, .47)]
     if band[0] < .77:
+        # The compact results heading rises as the medal appears. Keep
+        # the original crops for the opening animation and older layouts.
+        headings.insert(0, white_text(.16, .15, .84, .27))
         headings.append(white_text(.10, .23, .90, .326))
     headings = [mask for mask in headings if .025 < mask.mean() < .40]
     if not headings:

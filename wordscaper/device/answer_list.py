@@ -329,6 +329,16 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
 
     def guard():
         keys.guard(stop)
+
+    def finish_level(finished):
+        nonlocal hint,queue,reference,level
+        if control:
+            control.clear(finished)
+        activity()
+        hint = finished+1
+        queue = reference = level = None
+        ui.skip_completion(native,finished,guard=guard,tesseract_cmd=cmd,popup_retry=popup,perpetual=True)
+
     if active and getattr(args,"_verify_resume",False):
         if control:
             control.enter(Phase.WATCH)
@@ -451,6 +461,13 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                     continue
                 time.sleep(.35)
                 continue
+            # Results can disappear before home/bonus OCR finishes. Check
+            # once on a changed surface after the last word, behind modals.
+            checked_results = (queue is not None and not queue.pending and
+                               level is not None and not bonus.active)
+            if checked_results and ui.completion_level(frame,cmd)==level:
+                finish_level(level)
+                continue
             # Some runs replace the next numbered button with a mandatory
             # bonus. Check its two labels before ordinary home/result OCR.
             counter,entrance = ui.special_screen_hints(frame)
@@ -510,15 +527,11 @@ def play(native,args,stop,keys,entries,*,lexicon=None):
                 elif conflict:
                     time.sleep(.2)
                 continue
-            finished = None if found else ui.completion_level(frame,cmd)
-            if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
-                if control:
-                    control.clear(finished)
-                activity()
-                hint = finished+1
-                queue = reference = level = None
-                ui.skip_completion(native,finished,guard=guard,tesseract_cmd=cmd,popup_retry=popup,perpetual=True)
-                continue
+            if not found and not checked_results:
+                finished = ui.completion_level(frame,cmd)
+                if finished is not None and (finished == (level or hint) or (level is None and hint is None)):
+                    finish_level(finished)
+                    continue
             if bonus.active:
                 # A transient counter miss must not start numbered play.
                 ui.clear_popups(native,frame,guard=guard,tesseract_cmd=cmd,retry_state=popup)
